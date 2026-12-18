@@ -1,0 +1,28 @@
+#!/bin/sh
+# Installs the newest yt-dlp (with its challenge solver) beside the image's own, like TubeArchivist's
+# TA_AUTO_UPDATE_YTDLP: `release` or `nightly` (pre-releases). Usage: tubekeep-ytdlp-update release|nightly
+# The copy lives in the library (it survives restarts) as versions/<stamp>, and `current` is switched to it in
+# one rename, so a yt-dlp already running never sees a half-installed one. A failed install changes nothing:
+# the previous copy, or the image's, stays in use.
+set -eu
+mode="${1:-release}"
+base="${TUBEKEEP_LIBRARY:-/library}/.tubekeep/yt-dlp"
+case "$mode" in
+  release) pre="" ;;
+  nightly) pre="--pre" ;;
+  *) echo "tubekeep-ytdlp-update: release or nightly, not $mode" >&2; exit 2 ;;
+esac
+mkdir -p "$base/versions"
+new="$base/versions/$(date -u +%Y%m%d%H%M%S)"
+if ! /opt/tools/bin/python -m pip install --quiet --disable-pip-version-check --no-cache-dir \
+    --target "$new" --upgrade $pre "yt-dlp[default]" >"$base/last-update.log" 2>&1; then
+  rm -rf "$new"
+  echo "yt-dlp update failed (see $base/last-update.log); the current one stays" >&2
+  exit 1
+fi
+rm -f "$base/current.tmp"
+ln -s "versions/${new##*/}" "$base/current.tmp"
+/opt/tools/bin/python -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$base/current.tmp" "$base/current"
+# Keep this one and the one before (a download may still be running from it).
+ls -1d "$base"/versions/* | sort | sed '$d' | sed '$d' | xargs -r rm -rf
+echo "yt-dlp $(PYTHONPATH="$new" /opt/tools/bin/python -m yt_dlp --version) ($mode)"

@@ -1,0 +1,35 @@
+[package]
+name = "tubekeep"
+description = "A self-hosted YouTube archive and watch-later library: the server and the command line."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+rust-version.workspace = true
+
+[[bin]]
+name = "tubekeep"
+path = "src/main.rs"
+
+[dependencies]
+tubekeep-core.workspace = true
+tubekeep-ytdlp.workspace = true
+tubekeep-files.workspace = true
+tubekeep-store.workspace = true
+tubekeep-jobs.workspace = true
+tubekeep-jellyfin.workspace = true
+tubekeep-server.workspace = true
+tubekeep-ta.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+rpassword = "7"
+
+# musl's own allocator is slow under many small allocations (JSON, SQLite); the static build uses mimalloc.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
+
+
+
+[lints]
+workspace = true

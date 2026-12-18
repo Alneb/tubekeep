@@ -1,0 +1,18 @@
+/target/
+**/__pycache__/
+*.db
+*.db-wal
+*.db-shm
+/scratch/
+
+# local notes, never published
+/docs/private/
+/docs/memory/
+
+# editor / tooling state
+/.claude
+/.idea
+/.vscode
+*.swp
+
+/docs/scripts/

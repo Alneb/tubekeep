@@ -1,0 +1,62 @@
+// Pure helpers of the extension (no browser APIs), shared with the web UI's share sheet and unit-tested by
+// web/test/unit.mjs. The server parses links itself; these only decide what to offer and how to read answers.
+
+const ID = /^[\w-]{11}$/;
+
+/** The video id of a YouTube video link (watch, youtu.be, shorts, live, embed), else null. */
+export function videoId(link) {
+  if (ID.test(link || "")) return link;
+  let u;
+  try {
+    u = new URL(link);
+  } catch {
+    return null;
+  }
+  const host = u.hostname.replace(/^(www|m|music)\./, "");
+  if (host === "youtu.be") return ID.test(u.pathname.slice(1)) ? u.pathname.slice(1) : null;
+  if (host !== "youtube.com" && host !== "youtube-nocookie.com") return null;
+  const v = u.searchParams.get("v");
+  if (u.pathname === "/watch" && ID.test(v || "")) return v;
+  const m = u.pathname.match(/^\/(shorts|live|embed)\/([\w-]{11})$/);
+  return m ? m[2] : null;
+}
+
+/** `https://tube.example/` → `https://tube.example`; null when it is not an http(s) address. */
+export function serverOrigin(text) {
+  let u;
+  try {
+    u = new URL((text || "").trim().includes("://") ? text.trim() : `https://${(text || "").trim()}`);
+  } catch {
+    return null;
+  }
+  if (!/^https?:$/.test(u.protocol) || !u.hostname) return null;
+  return u.origin + u.pathname.replace(/\/+$/, ""); // a sub-path deployment keeps its path
+}
+
+/**
+ * What an API answer means. `type`/`status` from fetch with `redirect: "manual"`; `json` is the parsed body or null.
+ * - `signin`: a redirect (a sign-in proxy such as Authelia sends one to its portal) or 401 (tubekeep's own login);
+ * - `error`: anything else that is not a JSON success, with the server's text when it gave one.
+ */
+export function judge({ type, status, json, isJson }) {
+  if (type === "opaqueredirect" || status === 0 || (status >= 300 && status < 400) || status === 401) return { kind: "signin" };
+  if (status === 403) return { kind: "error", text: json?.error || "this account may not add videos (administrators only)" };
+  if (status >= 200 && status < 300 && !isJson && status !== 204) return { kind: "error", text: "that address answered, but not as tubekeep (check the address in the options)" };
+  if (status < 200 || status >= 300) return { kind: "error", text: json?.error || `the server answered ${status}` };
+  return { kind: "ok", json };
+}
+
+/** One add's answer (`POST /api/v1/queue`) as a line for people. */
+export function addOutcome(json, keep) {
+  if (json?.queued?.length) {
+    const on = keep === "watch-later" ? " It is on your Watch later list." : "";
+    return { kind: "queued", text: `Queued.${on}${json.run_refused ? ` Not started yet: ${json.run_refused}` : ""}` };
+  }
+  const why = json?.skipped?.[0]?.reason || "nothing to add";
+  const known = { "already in the library": "Already in the library.", "already in the queue": "Already in the queue." }[why];
+  if (known) return { kind: "kept", text: `${known}${keep === "watch-later" ? " It is on your Watch later list." : ""}` };
+  return { kind: "error", text: `Not added: ${why}` };
+}
+
+/** Link patterns of YouTube, for the context menu. */
+export const YOUTUBE_LINKS = ["*://*.youtube.com/*", "*://youtube.com/*", "*://youtu.be/*", "*://*.youtube-nocookie.com/*"];

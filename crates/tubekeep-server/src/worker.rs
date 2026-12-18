@@ -1,0 +1,369 @@
+//! The runner inside the server: one OS thread that runs downloads and refreshes one at a time (the same
+//! `tubekeep_jobs` code as the CLI, under the same library lock), publishes every [`Event`] to SSE
+//! subscribers, and keeps a [`Status`] snapshot for clients that connect mid-run.
+//!
+//! Requests that arrive while a task runs are queued and coalesced (ten "run the queue" clicks are one run;
+//! refresh ids are merged). A throttle answer from YouTube ([`RunEnd::BackOff`]) blocks new tasks until it
+//! expires: TA's rule, a bot wall must never be hammered.
+
+use serde::Serialize;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use tokio::sync::broadcast;
+use tubekeep_core::VideoId;
+use tubekeep_files::{Library, now_rfc3339};
+use tubekeep_jobs::{Config, Event, RunEnd, RunLock, Sources, Stage, Stop, unix_now};
+use tubekeep_store::Store;
+
+/// What the worker can be asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Task {
+    /// Drain the download queue.
+    Download,
+    /// Refresh these videos; empty = whatever the schedule says is due.
+    Refresh(Vec<VideoId>),
+    /// Scan these subscriptions; empty = every active one. With auto-start on, what it queued is downloaded next.
+    Scan(Vec<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Download,
+    Refresh,
+    Scan,
+}
+
+/// The video being worked on, as far as the events have told.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Current {
+    pub id: VideoId,
+    pub title: String,
+    pub stage: Option<Stage>,
+    pub fraction: Option<f64>,
+    pub speed: Option<f64>,
+    pub eta_seconds: Option<u64>,
+}
+
+/// A snapshot for `GET /api/v1/tasks` and the first SSE message.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Status {
+    pub running: Option<TaskKind>,
+    /// Tasks waiting behind the running one.
+    pub queued: usize,
+    pub current: Option<Current>,
+    pub last_end: Option<RunEnd>,
+    /// Unix seconds: no task starts before this (YouTube throttled the last run).
+    pub blocked_until: Option<i64>,
+    /// The last problem outside a run (lock held by the CLI, index unreadable…).
+    pub problem: Option<String>,
+}
+
+pub struct Worker {
+    tx: Mutex<Sender<Task>>,
+    stop: Arc<Mutex<Stop>>,
+    status: Arc<Mutex<Status>>,
+    events: broadcast::Sender<Event>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Worker {
+    pub fn start(
+        library: Library,
+        db: PathBuf,
+        sources: Arc<dyn Sources + Send + Sync>,
+        config: Config,
+        transcripts: Arc<crate::transcripts::Indexer>,
+    ) -> Result<Worker, String> {
+        let store = Store::open(&db).map_err(|e| format!("{}: {e}", db.display()))?;
+        let (tx, rx) = channel();
+        let (events, _) = broadcast::channel(256);
+        let w = Worker {
+            tx: Mutex::new(tx),
+            stop: Arc::new(Mutex::new(Stop::new())),
+            status: Arc::new(Mutex::new(Status::default())),
+            events: events.clone(),
+        };
+        let shared = Shared { stop: Arc::clone(&w.stop), status: Arc::clone(&w.status), events, transcripts };
+        std::thread::Builder::new()
+            .name("tubekeep-runner".into())
+            .spawn(move || shared.thread(&rx, &store, &library, &*sources, &config))
+            .map_err(|e| format!("runner thread: {e}"))?;
+        Ok(w)
+    }
+
+    /// Queues a task. Refused while YouTube's back-off is in force.
+    pub fn submit(&self, task: Task) -> Result<(), String> {
+        let mut st = lock(&self.status);
+        if let Some(until) = st.blocked_until {
+            if unix_now() < until {
+                return Err(format!("YouTube throttled the last run; nothing starts before unix time {until}"));
+            }
+            st.blocked_until = None;
+        }
+        lock(&self.tx).send(task).map_err(|_| "the runner thread has ended".to_owned())?;
+        st.queued += 1;
+        Ok(())
+    }
+
+    /// Stops the running task (yt-dlp is killed; partial files stay and are resumed next time).
+    pub fn stop(&self) {
+        lock(&self.stop).request();
+    }
+
+    pub fn status(&self) -> Status {
+        lock(&self.status).clone()
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+}
+
+/// The thread's side of the worker.
+struct Shared {
+    stop: Arc<Mutex<Stop>>,
+    status: Arc<Mutex<Status>>,
+    events: broadcast::Sender<Event>,
+    transcripts: Arc<crate::transcripts::Indexer>,
+}
+
+impl Shared {
+    fn thread(&self, rx: &Receiver<Task>, store: &Store, library: &Library, sources: &dyn Sources, config: &Config) {
+        while let Ok(first) = rx.recv() {
+            // Everything queued meanwhile joins: downloads become one run, refresh ids merge.
+            let mut tasks = vec![first];
+            tasks.extend(rx.try_iter());
+            lock(&self.status).queued = 0;
+            for task in coalesce(tasks) {
+                let queued = self.one(&task, store, library, sources, config);
+                // A scan that queued something starts the downloads when the library says so (TA's auto_start).
+                let auto = library.load_settings().map(|s| s.subscriptions.auto_start).unwrap_or(false);
+                if matches!(task, Task::Scan(_)) && queued > 0 && auto && lock(&self.status).blocked_until.is_none() {
+                    self.one(&Task::Download, store, library, sources, config);
+                }
+            }
+        }
+    }
+
+    /// Runs one task; returns how many videos a scan queued (0 for the others).
+    fn one(&self, task: &Task, store: &Store, library: &Library, sources: &dyn Sources, config: &Config) -> u32 {
+        let _held = match RunLock::acquire(&library.run_lock()) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("[runner] {e}");
+                lock(&self.status).problem = Some(e.to_string());
+                return 0;
+            }
+        };
+        let stop = Stop::new();
+        *lock(&self.stop) = stop.clone();
+        let kind = match task {
+            Task::Download => TaskKind::Download,
+            Task::Refresh(_) => TaskKind::Refresh,
+            Task::Scan(_) => TaskKind::Scan,
+        };
+        {
+            let mut st = lock(&self.status);
+            st.running = Some(kind);
+            st.problem = None;
+        }
+        eprintln!("[runner] {kind:?} started");
+        // Settings are read per task, so a change in the UI applies to the next run without a restart.
+        let settings = library.load_settings().unwrap_or_else(|e| {
+            eprintln!("[runner] {e}; running with the default settings");
+            tubekeep_core::Settings::default()
+        });
+        let config = config.clone().with_settings(settings.downloads.clone());
+        let config = &config;
+        let mut finished: Option<(usize, usize)> = None;
+        let mut emit = |e: Event| {
+            if let Event::RunFinished { done, failed, .. } = &e {
+                finished = Some((*done, *failed));
+            }
+            self.publish(e);
+        };
+        let mut queued = 0;
+        let result = match task {
+            Task::Download => tubekeep_jobs::run(store, library, sources, config, &stop, &mut emit),
+            Task::Scan(ids) => tubekeep_jobs::scan(store, library, sources, &settings.subscriptions, config.pause, &stop, ids, &mut emit)
+                .map(|(end, n)| {
+                    queued = n;
+                    end
+                }),
+            Task::Refresh(ids) => {
+                let scheduled = ids.is_empty();
+                let ids = if ids.is_empty() {
+                    store
+                        .refresh_candidates()
+                        .map(|c| tubekeep_jobs::due(&c, unix_now(), &config.refresh).into_iter().map(|(id, _)| id).collect())
+                } else {
+                    Ok(ids.clone())
+                };
+                ids.map_err(tubekeep_jobs::JobError::from)
+                    .and_then(|ids| tubekeep_jobs::refresh(store, library, sources, config, &stop, &ids, &mut emit))
+                    // The channels and playlists due come after the videos, while YouTube is still answering.
+                    .and_then(|end| {
+                        if !scheduled || end != tubekeep_jobs::RunEnd::Drained {
+                            return Ok(end);
+                        }
+                        let (end, r) = tubekeep_jobs::refresh_collections(store, library, sources, config, &stop)?;
+                        eprintln!("[refresh] {} channels and {} playlists looked at again", r.channels, r.playlists);
+                        for n in r.notes {
+                            eprintln!("[refresh] {n}");
+                        }
+                        Ok(end)
+                    })
+            }
+        };
+        if kind == TaskKind::Download && finished.is_some_and(|(done, _)| done > 0) {
+            crate::jellyfin::scan_after_downloads(library);
+        }
+        // New or refreshed videos may have new subtitles: the transcript index catches up on its own thread.
+        if kind != TaskKind::Scan && finished.is_some_and(|(done, _)| done > 0) {
+            self.transcripts.poke();
+        }
+        crate::notify::after_task(
+            &settings.notifications,
+            kind,
+            result.as_ref().ok(),
+            finished,
+            result.as_ref().err().map(ToString::to_string),
+        );
+        let mut st = lock(&self.status);
+        st.running = None;
+        st.current = None;
+        match result {
+            Ok(end) => {
+                eprintln!("[runner] {kind:?} ended: {end:?}");
+                if let RunEnd::BackOff { until, .. } = end {
+                    st.blocked_until = Some(until);
+                }
+                st.last_end = Some(end);
+            }
+            Err(e) => {
+                eprintln!("[runner] {kind:?} failed: {e}");
+                st.problem = Some(e.to_string());
+            }
+        }
+        if let Err(e) = store.write_state_file(&library.state_file(), &now_rfc3339()) {
+            eprintln!("[runner] state export failed: {e}");
+            st.problem = Some(format!("state export: {e}"));
+        }
+        queued
+    }
+
+    /// Updates the snapshot, then fans the event out (nobody listening is fine).
+    fn publish(&self, e: Event) {
+        {
+            let mut st = lock(&self.status);
+            match &e {
+                Event::ItemStarted { id, title } => {
+                    st.current =
+                        Some(Current { id: id.clone(), title: title.clone(), stage: None, fraction: None, speed: None, eta_seconds: None });
+                }
+                Event::Stage { stage, .. } => {
+                    if let Some(c) = &mut st.current {
+                        c.stage = Some(*stage);
+                    }
+                }
+                Event::Progress { fraction, speed, eta_seconds, .. } => {
+                    if let Some(c) = &mut st.current {
+                        (c.fraction, c.speed, c.eta_seconds) = (*fraction, *speed, *eta_seconds);
+                    }
+                }
+                Event::ItemDone { .. } | Event::ItemFailed { .. } | Event::ItemWaiting { .. } => st.current = None,
+                _ => {}
+            }
+        }
+        let _ = self.events.send(e);
+    }
+}
+
+/// Merges waiting requests, keeping the order of first appearance: at most one download run; all explicit
+/// refresh ids in one refresh, then one "what is due" refresh if any was asked ("due" may not contain the
+/// explicit ids, so neither absorbs the other).
+fn coalesce(tasks: Vec<Task>) -> Vec<Task> {
+    let mut out: Vec<Task> = Vec::new();
+    let mut due = false;
+    let mut ids: BTreeSet<VideoId> = BTreeSet::new();
+    let mut download = false;
+    let mut scan_all = false;
+    let mut scan_ids: Vec<String> = Vec::new();
+    let mut order: Vec<TaskKind> = Vec::new();
+    for t in tasks {
+        match t {
+            Task::Scan(v) => {
+                if v.is_empty() {
+                    scan_all = true;
+                }
+                for id in v {
+                    if !scan_ids.contains(&id) {
+                        scan_ids.push(id);
+                    }
+                }
+                if !order.contains(&TaskKind::Scan) {
+                    order.push(TaskKind::Scan);
+                }
+            }
+            Task::Download => {
+                download = true;
+                if !order.contains(&TaskKind::Download) {
+                    order.push(TaskKind::Download);
+                }
+            }
+            Task::Refresh(v) => {
+                if v.is_empty() {
+                    due = true;
+                }
+                ids.extend(v);
+                if !order.contains(&TaskKind::Refresh) {
+                    order.push(TaskKind::Refresh);
+                }
+            }
+        }
+    }
+    for k in order {
+        match k {
+            TaskKind::Download if download => out.push(Task::Download),
+            TaskKind::Refresh => {
+                if !ids.is_empty() {
+                    out.push(Task::Refresh(ids.iter().cloned().collect()));
+                }
+                if due {
+                    out.push(Task::Refresh(Vec::new()));
+                }
+            }
+            TaskKind::Download => {}
+            // "Everything" covers the named ones (all active ones; a paused one named alone is scanned alone).
+            TaskKind::Scan if scan_all => out.push(Task::Scan(Vec::new())),
+            TaskKind::Scan => out.push(Task::Scan(scan_ids.clone())),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Task, coalesce};
+
+    #[test]
+    fn requests_coalesce() {
+        let a: tubekeep_core::VideoId = "jNQXAC9IVRw".parse().expect("id");
+        let b: tubekeep_core::VideoId = "dQw4w9WgXcQ".parse().expect("id");
+        let got = coalesce(vec![
+            Task::Download,
+            Task::Refresh(vec![a.clone()]),
+            Task::Download,
+            Task::Refresh(vec![b.clone(), a.clone()]),
+            Task::Refresh(vec![]),
+        ]);
+        assert_eq!(got, vec![Task::Download, Task::Refresh(vec![b, a]), Task::Refresh(vec![])]);
+        assert_eq!(coalesce(vec![Task::Download, Task::Download]), vec![Task::Download]);
+    }
+}

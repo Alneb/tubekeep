@@ -1,0 +1,671 @@
+//! The only crate that knows yt-dlp: its flags, its JSON and its error text.
+//!
+//! yt-dlp is spawned as a separate program (pinned in the Docker image together with yt-dlp-ejs, quickjs-ng and ffmpeg; never vendored). When
+//! YouTube changes and yt-dlp breaks, the fix is a yt-dlp update; the [`YtError`] enum makes that failure
+//! one clear, typed message instead of a queue full of mysterious errors.
+//!
+//! Two operations:
+//! - [`YtDlp::probe`]: `yt-dlp -J` → [`Probe`] (the raw JSON plus a typed [`VideoInfo`] view of it);
+//! - [`YtDlp::download`]: everything for one video into a work directory, reporting [`Progress`].
+//!   Moving the files into the library is `tubekeep-files`' job, not this crate's.
+
+use serde_json::Value;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+use tubekeep_core::{Availability, ChannelId, CommentLimits, DownloadSettings, Dubs, VideoId, VideoKind};
+
+mod error;
+mod info;
+mod listing;
+pub use error::{CookieReason, Retry, YtError, classify};
+pub use info::{AudioDub, SubTrack, VideoInfo};
+pub use listing::{Listed, Listing};
+
+/// Which JavaScript engine yt-dlp uses to solve YouTube's challenges. Without one, YouTube hides most
+/// formats ("n challenge solving failed").
+///
+/// Default **QuickJS** (quickjs-ng, ~200 KiB): far smaller than deno, and enough for yt-dlp's challenges.
+/// yt-dlp enables only deno by default, so the choice is always passed explicitly (`--no-js-runtimes
+/// --js-runtimes <name>[:path]`): the runtime in use never depends on what happens to be installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsRuntime {
+    QuickJs { path: Option<PathBuf> },
+    Deno { path: Option<PathBuf> },
+    Node { path: Option<PathBuf> },
+}
+
+impl JsRuntime {
+    fn arg(&self) -> String {
+        let (name, path) = match self {
+            JsRuntime::QuickJs { path } => ("quickjs", path),
+            JsRuntime::Deno { path } => ("deno", path),
+            JsRuntime::Node { path } => ("node", path),
+        };
+        match path {
+            Some(p) => format!("{name}:{}", p.display()),
+            None => name.to_owned(),
+        }
+    }
+}
+
+/// How to run yt-dlp.
+#[derive(Debug, Clone)]
+pub struct YtDlp {
+    /// The program; `yt-dlp` from `PATH` by default.
+    pub program: PathBuf,
+    pub js_runtime: JsRuntime,
+    /// Let yt-dlp fetch its challenge-solver script from GitHub at run time (`--remote-components
+    /// ejs:github`). Not needed when the `yt-dlp-ejs` package is installed next to yt-dlp — the better choice
+    /// in the Docker image, since then nothing is fetched at run time.
+    pub fetch_solver: bool,
+    /// A Netscape cookies file, for age-gated or members-only videos. Used only while the file exists (the
+    /// server points this at `<library>/.tubekeep/cookies.txt`, which Settings → Cookies uploads or removes).
+    /// yt-dlp writes rotated cookies back into it, as TA does with its stored cookie.
+    pub cookies: Option<PathBuf>,
+    /// Without a cookies file: a cookie jar of tubekeep's own, so consecutive calls look like one visitor
+    /// rather than a new one each time. Started afresh when older than [`SESSION_COOKIES_MAX_AGE`] (TA's
+    /// `cookie_temp`: 30 minutes).
+    pub session_cookies: Option<PathBuf>,
+}
+
+/// How long the session cookie jar is reused (TA: `cookie_temp` expires after 30 minutes).
+pub const SESSION_COOKIES_MAX_AGE: Duration = Duration::from_secs(30 * 60);
+
+impl Default for YtDlp {
+    fn default() -> Self {
+        YtDlp {
+            program: "yt-dlp".into(),
+            js_runtime: JsRuntime::QuickJs { path: None },
+            fetch_solver: true,
+            cookies: None,
+            session_cookies: None,
+        }
+    }
+}
+
+impl YtDlp {
+    /// The cookie file for the next call: the user's if it exists, else the session jar (a stale jar is
+    /// removed first, so yt-dlp starts a fresh one), else none.
+    pub fn cookie_file(&self) -> Option<PathBuf> {
+        if let Some(c) = &self.cookies
+            && c.is_file()
+        {
+            return Some(c.clone());
+        }
+        let jar = self.session_cookies.as_ref()?;
+        let stale =
+            std::fs::metadata(jar).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() > SESSION_COOKIES_MAX_AGE);
+        if stale {
+            let _ = std::fs::remove_file(jar);
+        }
+        if let Some(dir) = jar.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        Some(jar.clone())
+    }
+
+    /// Arguments added to every call.
+    fn common_args(&self) -> Vec<String> {
+        let mut a = vec!["--no-js-runtimes".to_owned(), "--js-runtimes".to_owned(), self.js_runtime.arg()];
+        if self.fetch_solver {
+            a.extend(["--remote-components".to_owned(), "ejs:github".to_owned()]);
+        }
+        a
+    }
+}
+
+/// `yt-dlp -J` for one video: the complete JSON (kept verbatim as the archive's source of truth) and the
+/// typed fields tubekeep acts on.
+#[derive(Debug, Clone)]
+pub struct Probe {
+    pub json: Value,
+    pub info: VideoInfo,
+}
+
+/// What to fetch for one video, decided from its [`Probe`] before anything is downloaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadPlan {
+    pub video: VideoId,
+    /// Manual subtitle languages to keep (all of them; includes `live_chat` for streams).
+    pub manual_langs: Vec<String>,
+    /// Automatic-caption languages to keep: the video's own language and the extra languages of the settings,
+    /// each only where no manual track exists in that language (yt-dlp writes one file per language).
+    pub auto_langs: Vec<String>,
+    /// Dubs to keep next to the original audio (yt-dlp `language` codes), as the settings choose them.
+    pub dub_langs: Vec<String>,
+    /// The probe's JSON saved to a file: the download loads it (`--load-info-json`) instead of asking YouTube
+    /// again, which halves the page loads per video. yt-dlp itself goes back to the URL when the saved stream
+    /// addresses no longer work.
+    pub info_json: Option<PathBuf>,
+    pub settings: DownloadSettings,
+    /// From the probe: lets a video with few comments keep all of them, replies included.
+    pub comment_count: Option<u64>,
+    /// Only the best audio stream: no video is fetched and nothing is merged (podcasts, music).
+    pub audio_only: bool,
+}
+
+/// What an audio-only download asks for: AAC in M4A where YouTube has it (plays everywhere), else the best audio.
+pub const AUDIO_ONLY_FORMAT: &str = "bestaudio[ext=m4a]/bestaudio/best";
+
+impl DownloadPlan {
+    /// Chooses the subtitle tracks from what the video offers: every manual track, and automatic captions
+    /// as the settings say.
+    pub fn new(info: &VideoInfo, settings: DownloadSettings) -> DownloadPlan {
+        // The video's own language counts as asked for: its subtitles are the ones closest to what is said.
+        let own: Vec<&str> = info.language.iter().chain(&info.original_audio).map(|l| base_lang(l)).collect();
+        let keep = |l: &str| {
+            l == "live_chat"
+                || settings.subtitle_langs.is_empty()
+                || own.iter().any(|o| o.eq_ignore_ascii_case(base_lang(l)))
+                || settings.subtitle_langs.iter().any(|w| w.trim().eq_ignore_ascii_case(l) || w.trim().eq_ignore_ascii_case(base_lang(l)))
+        };
+        let manual_langs: Vec<String> = info.manual_subs.iter().map(|t| t.lang.clone()).filter(|l| keep(l)).collect();
+        let has_manual = |l: &str| manual_langs.iter().any(|m| base_lang(m) == base_lang(l));
+        let mut auto_langs: Vec<String> = Vec::new();
+        if settings.auto_captions_original_language {
+            auto_langs.extend(info.original_auto_caption_langs().into_iter().filter(|l| !has_manual(l)));
+        }
+        for want in &settings.auto_caption_langs {
+            let want = want.trim();
+            if want.is_empty() || has_manual(want) || auto_langs.iter().any(|l| base_lang(l) == base_lang(want)) {
+                continue;
+            }
+            // The exact code first (`pt-BR`), else the first track of that language (`zh` → `zh-Hans`).
+            let track = info.auto_subs.iter().find(|t| t.lang.eq_ignore_ascii_case(want)).or_else(|| {
+                info.auto_subs.iter().find(|t| base_lang(&t.lang).eq_ignore_ascii_case(base_lang(want)) && !t.lang.ends_with("-orig"))
+            });
+            if let Some(t) = track {
+                auto_langs.push(t.lang.clone());
+            }
+        }
+        let dub_langs = pick_dubs(info, &settings);
+        DownloadPlan {
+            video: info.id.clone(),
+            manual_langs,
+            auto_langs,
+            dub_langs,
+            info_json: None,
+            settings,
+            comment_count: info.comment_count,
+            audio_only: false,
+        }
+    }
+
+    /// The `-f` value: the settings' format, with the chosen dubs merged in as extra audio streams when its first
+    /// choice merges (`bv*+ba`); the plain format stays as the fallback, so a dub that fails to match never
+    /// stops the download.
+    fn format(&self) -> String {
+        let f = &self.settings.format;
+        let first = f.split('/').next().unwrap_or(f);
+        if self.dub_langs.is_empty() || !first.contains('+') {
+            return f.clone();
+        }
+        let extra: String = self.dub_langs.iter().map(|l| format!("+ba[language={l}]")).collect();
+        format!("{first}{extra}/{f}")
+    }
+
+    /// The arguments to fetch only this plan's subtitle tracks, from its saved JSON ([`info_json`](Self::info_json),
+    /// which it needs: no page load), into `work_dir`. Spaced out like at a download.
+    pub fn subtitle_args(&self, work_dir: &Path, cookies: Option<&Path>) -> Vec<String> {
+        let langs: Vec<&str> = self.manual_langs.iter().chain(&self.auto_langs).map(String::as_str).collect();
+        let mut a: Vec<String> = vec![
+            "--skip-download".into(),
+            "--no-colors".into(),
+            "-o".into(),
+            format!("{}/%(id)s.%(ext)s", work_dir.display()),
+            "--write-subs".into(),
+            "--sub-format".into(),
+            "json3/srv3/vtt/best".into(),
+            "--sub-langs".into(),
+            langs.join(","),
+        ];
+        if !self.auto_langs.is_empty() {
+            a.push("--write-auto-subs".into());
+        }
+        if langs.len() > 2 {
+            a.extend(["--sleep-subtitles".into(), "2".into()]);
+        }
+        if let Some(c) = cookies {
+            a.extend(["--cookies".into(), c.display().to_string()]);
+        }
+        match &self.info_json {
+            Some(p) => a.extend(["--load-info-json".into(), p.display().to_string()]),
+            None => a.push(watch_url(&self.video)),
+        }
+        a
+    }
+
+    /// The full argument list for the download (without the program and `common_args`).
+    pub fn args(&self, work_dir: &Path, cookies: Option<&Path>) -> Vec<String> {
+        let s = &self.settings;
+        let mut a: Vec<String> = vec![
+            "--no-playlist".into(),
+            "--newline".into(),
+            "--no-colors".into(),
+            // One JSON object per progress tick, tagged so it cannot be confused with other output.
+            "--progress-template".into(),
+            format!("download:{PROGRESS_TAG}%(progress)j"),
+            "-o".into(),
+            format!("{}/%(id)s.%(ext)s", work_dir.display()),
+            "-f".into(),
+            if self.audio_only { AUDIO_ONLY_FORMAT.into() } else { self.format() },
+            "--write-info-json".into(),
+            "--write-description".into(),
+            "--write-thumbnail".into(),
+            "--embed-chapters".into(),
+        ];
+        if s.embed_metadata {
+            a.extend(["--embed-metadata".into(), "--embed-thumbnail".into()]);
+            // The whole info.json as an attachment: Matroska only (yt-dlp skips it with a warning elsewhere).
+            if !self.audio_only && s.container == tubekeep_core::Container::Mkv {
+                a.push("--embed-info-json".into());
+            }
+        }
+        // Audio only: `-x` keeps the stream as it is (no re-encoding) in its own audio container, so the file is
+        // .m4a or .opus, never a .webm that could be mistaken for a video.
+        if self.audio_only {
+            a.push("-x".into());
+        }
+        // Video choices (merging, sort order, extra audio tracks) mean nothing for a single audio stream.
+        if !self.audio_only {
+            a.extend(["--merge-output-format".into(), s.container.ext().into()]);
+            if !s.format_sort.is_empty() {
+                a.extend(["-S".into(), s.format_sort.clone()]);
+            }
+            if !self.dub_langs.is_empty() || s.dubs_wanted() == Dubs::All {
+                a.push("--audio-multistreams".into());
+                // The original audio comes first (`ba` prefers it); only it is the default track, or players
+                // pick a dub at random (the merge marks every track default).
+                a.extend(["--postprocessor-args".into(), "Merger+ffmpeg_o:-disposition:a 0 -disposition:a:0 default".into()]);
+            }
+        }
+        if let Some(kib) = s.rate_limit_kib {
+            a.extend(["--limit-rate".into(), format!("{kib}K")]);
+        }
+        if let Some(kib) = s.throttled_rate_kib {
+            a.extend(["--throttled-rate".into(), format!("{kib}K")]);
+        }
+        if let Some(url) = &s.pot_provider_url {
+            a.extend(["--extractor-args".into(), format!("youtubepot-bgutilhttp:base_url={url}")]);
+        }
+        let langs: Vec<&str> = self.manual_langs.iter().chain(&self.auto_langs).map(String::as_str).collect();
+        if !langs.is_empty() {
+            a.push("--write-subs".into());
+            if !self.auto_langs.is_empty() {
+                a.push("--write-auto-subs".into());
+            }
+            // Originals with timing detail first (json3/srv3), anything else otherwise.
+            a.extend(["--sub-format".into(), "json3/srv3/vtt/best".into()]);
+            a.extend(["--sub-langs".into(), langs.join(",")]);
+            // Several caption files in a row are what YouTube rate-limits first (HTTP 429): space them out.
+            if langs.len() > 2 {
+                a.extend(["--sleep-subtitles".into(), "2".into()]);
+            }
+        }
+        if s.comments.max > 0 {
+            a.extend(comment_args(&s.comments, s.comments.max, self.comment_count));
+        }
+        if let Some(c) = cookies {
+            a.extend(["--cookies".into(), c.display().to_string()]);
+        }
+        match &self.info_json {
+            Some(p) => a.extend(["--load-info-json".into(), p.display().to_string()]),
+            None => a.push(watch_url(&self.video)),
+        }
+        a
+    }
+}
+
+/// A comment pass to run with a metadata call: the limits, the cap for this pass, the count YouTube gave.
+#[derive(Debug, Clone, Copy)]
+pub struct CommentPass<'a> {
+    pub limits: &'a CommentLimits,
+    pub cap: u32,
+    pub known: Option<u64>,
+}
+
+/// yt-dlp's arguments for a comment pass capped at `cap`: the extractor limits, and a pause between requests
+/// (`--sleep-requests` applies to every request of the extraction, the comment pages included).
+pub fn comment_args(limits: &CommentLimits, cap: u32, known: Option<u64>) -> Vec<String> {
+    let mut a = vec!["--write-comments".to_owned(), "--extractor-args".to_owned(), limits.extractor_value(cap, known)];
+    if limits.pause_ms > 0 {
+        a.extend(["--sleep-requests".to_owned(), format!("{:.3}", f64::from(limits.pause_ms) / 1000.0)]);
+    }
+    a
+}
+
+/// The marker in front of each progress line (see `--progress-template`).
+const PROGRESS_TAG: &str = "tkprog ";
+
+/// One progress report from a running download.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Progress {
+    /// `downloading`, `finished`, … as yt-dlp says it.
+    pub status: String,
+    pub downloaded_bytes: u64,
+    /// Exact or estimated total, when yt-dlp knows it.
+    pub total_bytes: Option<u64>,
+    /// Bytes per second.
+    pub speed: Option<f64>,
+    pub eta_seconds: Option<u64>,
+    /// The file being written (video stream, audio stream, subtitle, …).
+    pub filename: Option<String>,
+}
+
+impl Progress {
+    /// Parses one `--progress-template` line; `None` for any other output line.
+    pub fn parse_line(line: &str) -> Option<Progress> {
+        let v: Value = serde_json::from_str(line.strip_prefix(PROGRESS_TAG)?).ok()?;
+        let u = |k: &str| v.get(k).and_then(Value::as_f64).map(|f| f.max(0.0) as u64);
+        Some(Progress {
+            status: v.get("status").and_then(Value::as_str).unwrap_or("").to_owned(),
+            downloaded_bytes: u("downloaded_bytes").unwrap_or(0),
+            total_bytes: u("total_bytes").or_else(|| u("total_bytes_estimate")),
+            speed: v.get("speed").and_then(Value::as_f64),
+            eta_seconds: u("eta"),
+            filename: v.get("filename").and_then(Value::as_str).map(str::to_owned),
+        })
+    }
+
+    /// 0.0–1.0 when the total is known.
+    pub fn fraction(&self) -> Option<f64> {
+        self.total_bytes.filter(|t| *t > 0).map(|t| (self.downloaded_bytes as f64 / t as f64).min(1.0))
+    }
+}
+
+/// The canonical watch URL for an id (tracking parameters never reach yt-dlp).
+pub fn watch_url(id: &VideoId) -> String {
+    format!("https://www.youtube.com/watch?v={id}")
+}
+
+/// The dubs the settings ask for. `Human` keeps only tracks YouTube names "dubbed" (people's work), never its
+/// AI's "dubbed-auto" nor an unlabelled one; `All` keeps every one but audio descriptions. `dub_langs`, when set,
+/// narrows either to those languages.
+fn pick_dubs(info: &VideoInfo, s: &DownloadSettings) -> Vec<String> {
+    let policy = s.dubs_wanted();
+    wanted_dubs(info, s)
+        .filter(|d| match policy {
+            Dubs::Off => false,
+            Dubs::Human => d.auto == Some(false),
+            Dubs::All => true,
+        })
+        .map(|d| d.lang.clone())
+        .collect()
+}
+
+/// The dubs in the languages the settings name (all when none), audio descriptions left out.
+fn wanted_dubs<'a>(info: &'a VideoInfo, s: &'a DownloadSettings) -> impl Iterator<Item = &'a info::AudioDub> {
+    let wanted = |lang: &str| {
+        s.dub_langs.is_empty()
+            || s.dub_langs.iter().any(|w| w.trim().eq_ignore_ascii_case(lang) || w.trim().eq_ignore_ascii_case(base_lang(lang)))
+    };
+    info.dubs.iter().filter(move |d| !d.descriptive && wanted(&d.lang))
+}
+
+/// With "made by people", the wanted dubs YouTube's answer did not label this time (the label is only on some
+/// copies of a track): left out, and worth telling.
+pub fn unlabelled_dubs(info: &VideoInfo, s: &DownloadSettings) -> Vec<String> {
+    if s.dubs_wanted() != Dubs::Human {
+        return Vec::new();
+    }
+    wanted_dubs(info, s).filter(|d| d.auto.is_none()).map(|d| d.lang.clone()).collect()
+}
+
+/// `en-US` → `en`, `de-orig` → `de`.
+fn base_lang(l: &str) -> &str {
+    l.split(['-', '_']).next().unwrap_or(l)
+}
+
+impl YtDlp {
+    fn command(&self) -> Command {
+        let mut c = Command::new(&self.program);
+        c.args(self.common_args());
+        c.stdin(Stdio::null());
+        c
+    }
+
+    /// Fetches the metadata of one video without downloading it.
+    pub fn probe(&self, video: &VideoId) -> Result<Probe, YtError> {
+        self.dump_json(video, &[])
+    }
+
+    /// The probe before a download: with `comments`, the same page load also fetches them, so the download can
+    /// run from this JSON alone ([`DownloadPlan::info_json`]).
+    pub fn probe_for_download(&self, video: &VideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
+        let extra = comments.map(|c| comment_args(c.limits, c.cap, c.known)).unwrap_or_default();
+        let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
+        self.dump_json(video, &extra)
+    }
+
+    /// Like [`probe`](Self::probe), for a refresh: only the metadata matters, so a missing format (or an
+    /// unsolved JS challenge, which only hides formats) must not fail it. With `comments`, the same call also
+    /// fetches comments (the JSON then has a `comments` array): one page load instead of two.
+    pub fn probe_metadata(&self, video: &VideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
+        let mut extra = vec!["--ignore-no-formats-error".to_owned()];
+        if let Some(c) = comments {
+            extra.extend(comment_args(c.limits, c.cap, c.known));
+        }
+        let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
+        self.dump_json(video, &extra)
+    }
+
+    fn dump_json(&self, video: &VideoId, extra: &[&str]) -> Result<Probe, YtError> {
+        let mut c = self.command();
+        c.args(["-J", "--no-playlist"]).args(extra);
+        if let Some(ck) = self.cookie_file() {
+            c.arg("--cookies").arg(ck);
+        }
+        c.arg(watch_url(video));
+        let out = c.output().map_err(|e| YtError::NotInstalled(format!("{}: {e}", self.program.display())))?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() {
+            return Err(classify(&stderr));
+        }
+        let json: Value =
+            serde_json::from_slice(&out.stdout).map_err(|e| YtError::BadOutput(format!("yt-dlp -J did not print JSON: {e}")))?;
+        let info = VideoInfo::from_json(&json)?;
+        Ok(Probe { json, info })
+    }
+
+    /// Downloads one video with every sidecar into `work_dir` (created if missing), calling `on_progress`
+    /// for each progress line. On failure the error is classified from yt-dlp's own messages.
+    ///
+    /// `cancelled` is polled about ten times a second; when it turns true yt-dlp is killed and
+    /// [`YtError::Cancelled`] returned. The partial files stay in `work_dir`, and yt-dlp resumes them on the
+    /// next attempt (`.part` files are continued by default). Known gap: an ffmpeg that yt-dlp started for
+    /// the final merge is not in our hands and finishes on its own.
+    pub fn download(
+        &self,
+        plan: &DownloadPlan,
+        work_dir: &Path,
+        cancelled: &dyn Fn() -> bool,
+        mut on_progress: impl FnMut(Progress),
+    ) -> Result<(), YtError> {
+        std::fs::create_dir_all(work_dir).map_err(|e| YtError::Io(format!("{}: {e}", work_dir.display())))?;
+        let mut child = self
+            .command()
+            .args(plan.args(work_dir, self.cookie_file().as_deref()))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| YtError::NotInstalled(format!("{}: {e}", self.program.display())))?;
+
+        // Both pipes are drained on their own threads, so a chatty yt-dlp never blocks on a full pipe and
+        // this thread stays free to watch `cancelled`. Progress lines come back over a channel.
+        let mut stderr = child.stderr.take().ok_or_else(|| YtError::Io("no stderr pipe".into()))?;
+        let err_thread = std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = stderr.read_to_string(&mut s);
+            s
+        });
+        let stdout = child.stdout.take().ok_or_else(|| YtError::Io("no stdout pipe".into()))?;
+        let (tx, rx) = mpsc::channel();
+        let out_thread = std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(p) = Progress::parse_line(&line)
+                    && tx.send(p).is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let status = loop {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(p) => on_progress(p),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                // stdout closed: yt-dlp is exiting; wait for it below.
+                Err(mpsc::RecvTimeoutError::Disconnected) => break child.wait().map_err(|e| YtError::Io(e.to_string()))?,
+            }
+            if cancelled() {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_thread.join();
+                let _ = err_thread.join();
+                return Err(YtError::Cancelled);
+            }
+        };
+        let _ = out_thread.join();
+        let stderr = err_thread.join().unwrap_or_default();
+        if status.success() { Ok(()) } else { Err(classify(&stderr)) }
+    }
+}
+
+impl YtDlp {
+    /// Fetches only the plan's subtitle tracks into `work_dir` ([`DownloadPlan::subtitle_args`]).
+    pub fn fetch_subtitles(&self, plan: &DownloadPlan, work_dir: &Path) -> Result<(), YtError> {
+        std::fs::create_dir_all(work_dir).map_err(|e| YtError::Io(format!("{}: {e}", work_dir.display())))?;
+        let out = self
+            .command()
+            .args(plan.subtitle_args(work_dir, self.cookie_file().as_deref()))
+            .output()
+            .map_err(|e| YtError::NotInstalled(format!("{}: {e}", self.program.display())))?;
+        if out.status.success() { Ok(()) } else { Err(classify(&String::from_utf8_lossy(&out.stderr))) }
+    }
+}
+
+/// Re-exported for callers that only hold a channel id from elsewhere.
+pub fn channel_url(id: &ChannelId) -> String {
+    format!("https://www.youtube.com/channel/{id}")
+}
+
+/// Kept public for the store and the CLI, which map yt-dlp's words to tubekeep's types.
+pub fn availability_of(json: &Value) -> Availability {
+    Availability::from_ytdlp(json.get("availability").and_then(Value::as_str))
+}
+
+pub fn kind_of(json: &Value) -> VideoKind {
+    info::kind_of(json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_lines() {
+        let p = Progress::parse_line(
+            r#"tkprog {"status":"downloading","downloaded_bytes":512,"total_bytes_estimate":2048,"speed":100.5,"eta":15,"filename":"/w/x.f137.mp4"}"#,
+        )
+        .expect("a progress line");
+        assert_eq!(p.downloaded_bytes, 512);
+        assert_eq!(p.total_bytes, Some(2048));
+        assert_eq!(p.fraction(), Some(0.25));
+        assert_eq!(p.eta_seconds, Some(15));
+        assert!(Progress::parse_line("[download] 25% of 2KiB").is_none());
+        assert!(Progress::parse_line("tkprog not json").is_none());
+    }
+
+    #[test]
+    fn js_runtime_is_always_explicit() {
+        let y = YtDlp::default();
+        assert_eq!(y.common_args()[..3], ["--no-js-runtimes", "--js-runtimes", "quickjs"]);
+        let y = YtDlp { js_runtime: JsRuntime::QuickJs { path: Some("/usr/bin/qjs".into()) }, fetch_solver: false, ..YtDlp::default() };
+        assert_eq!(y.common_args(), ["--no-js-runtimes", "--js-runtimes", "quickjs:/usr/bin/qjs"]);
+    }
+
+    #[test]
+    fn plan_args() {
+        let info = VideoInfo::from_json(&info::tests::fixture()).expect("fixture");
+        let plan = DownloadPlan::new(&info, DownloadSettings::default());
+        assert_eq!(plan.manual_langs, ["en", "live_chat"]);
+        assert_eq!(plan.auto_langs, ["fr-orig"], "orig-language auto captions, none duplicating a manual one");
+        let args = plan.args(Path::new("/w"), None);
+        let joined = args.join(" ");
+        assert!(joined.contains("--merge-output-format mkv"));
+        assert!(joined.contains("--sub-langs en,live_chat,fr-orig"));
+        assert!(joined.contains("--write-auto-subs"));
+        assert!(joined.contains("youtube:max_comments=1000,all,all,10;comment_sort=top"), "comment count unknown: capped per thread");
+        assert!(joined.contains("--sleep-requests 0.500"));
+        assert_eq!(args.last().map(String::as_str), Some("https://www.youtube.com/watch?v=jNQXAC9IVRw"));
+        assert!(!joined.contains("--cookies"));
+
+        let loaded = DownloadPlan { info_json: Some("/w/x.probe.json".into()), ..plan.clone() }.args(Path::new("/w"), None);
+        assert_eq!(loaded[loaded.len() - 2..], ["--load-info-json", "/w/x.probe.json"], "the saved probe, not the URL");
+        assert!(!loaded.iter().any(|a| a.contains("youtube.com/watch")));
+        let subs =
+            DownloadPlan { info_json: Some("/w/x.probe.json".into()), ..plan.clone() }.subtitle_args(Path::new("/w"), None).join(" ");
+        assert!(
+            subs.starts_with("--skip-download") && subs.contains("--write-subs") && subs.ends_with("--load-info-json /w/x.probe.json"),
+            "{subs}"
+        );
+        let audio = DownloadPlan { audio_only: true, ..plan }.args(Path::new("/w"), None).join(" ");
+        assert!(audio.contains(&format!("-f {AUDIO_ONLY_FORMAT}")), "{audio}");
+        assert!(!audio.contains("--merge-output-format") && !audio.contains(" -S "), "nothing to merge or sort");
+        assert!(audio.contains(" -x "), "extracted into an audio container");
+        assert!(audio.contains("--sub-langs en,live_chat,fr-orig"), "subtitles, comments and the rest are kept as usual");
+    }
+
+    #[test]
+    fn dubs_and_more_caption_languages() {
+        let info = VideoInfo::from_json(&info::tests::fixture()).expect("fixture");
+        let plan = |s: DownloadSettings| DownloadPlan::new(&info, s);
+        let off = plan(DownloadSettings::default());
+        assert!(off.dub_langs.is_empty());
+        let a = off.args(Path::new("/w"), None).join(" ");
+        assert!(a.contains("-f bv*+ba/b ") && !a.contains("--audio-multistreams"), "{a}");
+
+        let human = plan(DownloadSettings { dubs: Dubs::Human, ..DownloadSettings::default() });
+        assert_eq!(human.dub_langs, ["fr-FR", "ja"], "people's dub only: not the AI's, not an unlabelled one, no audio description");
+        let a = human.args(Path::new("/w"), None).join(" ");
+        assert!(
+            a.contains("-f bv*+ba+ba[language=fr-FR]+ba[language=ja]/bv*+ba/b ")
+                && a.contains("--audio-multistreams")
+                && a.contains("Merger+ffmpeg_o:-disposition:a 0 -disposition:a:0 default"),
+            "{a}"
+        );
+
+        let all = plan(DownloadSettings { dubs: Dubs::All, dub_langs: vec!["es".into(), "de".into()], ..DownloadSettings::default() });
+        assert_eq!(all.dub_langs, ["es-US", "de"], "a bare language matches its regions");
+        assert_eq!(unlabelled_dubs(&info, &human.settings), ["de"], "unlabelled, so not known to be people's");
+        let only_fr = DownloadSettings { dubs: Dubs::Human, dub_langs: vec!["fr".into()], ..DownloadSettings::default() };
+        assert!(unlabelled_dubs(&info, &only_fr).is_empty(), "a language not asked for is no news");
+        assert!(unlabelled_dubs(&info, &all.settings).is_empty(), "\"all\" keeps unlabelled ones anyway");
+        let legacy = plan(DownloadSettings { audio_multistreams: true, ..DownloadSettings::default() });
+        assert_eq!(legacy.dub_langs, ["es-US", "fr-FR", "de", "it", "ja"], "the old switch means every dub");
+        let single = plan(DownloadSettings { dubs: Dubs::Human, format: "best".into(), ..DownloadSettings::default() });
+        let sa = single.args(Path::new("/w"), None);
+        let f = sa.iter().position(|x| x == "-f").map(|i| sa[i + 1].as_str());
+        assert_eq!(f, Some("best"), "a format that merges nothing is left alone");
+
+        let subs = plan(DownloadSettings {
+            auto_caption_langs: vec!["en".into(), "de".into(), "pt-BR".into(), "fr".into(), "xx".into()],
+            ..DownloadSettings::default()
+        });
+        assert_eq!(
+            subs.auto_langs,
+            ["fr-orig", "de", "pt"],
+            "en has a manual track, fr is the original, pt-BR falls back to pt, xx is not offered"
+        );
+        let only = DownloadSettings { subtitle_langs: vec!["de".into()], ..DownloadSettings::default() };
+        assert_eq!(plan(only.clone()).manual_langs, ["en", "live_chat"], "en is the video's own language: kept");
+        let foreign = VideoInfo { original_audio: None, language: None, ..info.clone() };
+        assert_eq!(DownloadPlan::new(&foreign, only).manual_langs, ["live_chat"], "a language not asked for is left out");
+        let subs = plan(DownloadSettings { auto_caption_langs: vec!["de".into(), "pt".into()], ..DownloadSettings::default() });
+        let a = subs.args(Path::new("/w"), None).join(" ");
+        assert!(a.contains("--sub-langs en,live_chat,fr-orig,de,pt") && a.contains("--sleep-subtitles 2"), "{a}");
+    }
+}

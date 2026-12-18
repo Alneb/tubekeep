@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><link rel="stylesheet" href="style.css" /><title>tubekeep</title>
+<style>body { width: 340px; padding: 12px; } .video { margin-top: 10px; } .title { font-weight: 600; margin-bottom: 8px; }
+.video .row button { flex: 1; }</style></head>
+<body>
+  <div class="row"><h1 class="grow"><span class="logo"><svg width="8" height="8" viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z" fill="currentColor"/></svg></span>tubekeep</h1>
+    <a id="open" class="sub" target="_blank" hidden>Open</a> <a id="opts" class="sub" href="#">Options</a></div>
+
+  <div id="setup" class="box video" hidden><p id="setup-text"></p><button class="primary" id="setup-btn">Open the options</button></div>
+
+  <div id="video" class="box video" hidden>
+    <div class="title" id="title"></div>
+    <div class="row"><button data-keep="watch-later" title="Download it and put it on your Watch later list">Watch later</button><button data-keep="archive" title="Download it">Add</button></div>
+    <p id="said" class="sub" hidden></p>
+  </div>
+  <p id="novideo" class="sub" hidden>Open a YouTube video to add it, or right-click any YouTube link → Add to tubekeep.</p>
+
+  <div id="signin" class="box video" hidden><p>Sign in to tubekeep first (your usual sign-in page opens).</p><button class="primary" id="signin-btn">Sign in</button></div>
+
+  <section id="status" hidden>
+    <h2>Now</h2><div id="now" class="sub"></div>
+    <h2>Queue <span id="counts" class="sub"></span></h2><ul id="queue"></ul>
+  </section>
+  <p id="problem" class="bad" hidden></p>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

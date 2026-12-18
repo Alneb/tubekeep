@@ -1,0 +1,149 @@
+// The player's pure logic: SponsorBlock decisions, keys, captions, description links. `npm test`.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { askAt, highlight, muteAt, skipFrom } from "../src/lib/player/sponsorblock.js";
+import { keyAction, stepSpeed } from "../src/lib/player/keys.js";
+import { cueIndex, cuesAt, parseVtt, pieces, preferredTrack } from "../src/lib/text.js";
+
+const seg = (uuid, category, start_s, end_s) => ({ uuid, category, start_s, end_s });
+const defaults = { sponsor: "skip", selfpromo: "skip", intro: "show", filler: "mute", outro: "ask" };
+const actionOf = (c) => defaults[c] ?? "show";
+
+test("skips when the playhead is anywhere inside, not only at the start", () => {
+  const s = [seg("a", "sponsor", 10, 20)];
+  assert.equal(skipFrom(s, 9.9, actionOf), null);
+  assert.equal(skipFrom(s, 10, actionOf).to, 20);
+  assert.equal(skipFrom(s, 15.3, actionOf).to, 20, "a seek into the middle still skips (TubeArchivist's 0.3 s window missed this)");
+  assert.equal(skipFrom(s, 19.97, actionOf), null, "at the end it is over: no loop");
+  assert.equal(skipFrom(s, 20, actionOf), null);
+});
+
+test("touching and overlapping skips are one jump; other categories follow their action", () => {
+  const s = [seg("a", "sponsor", 10, 20), seg("b", "selfpromo", 20, 30), seg("c", "sponsor", 25, 40), seg("d", "intro", 0, 5)];
+  const r = skipFrom(s, 12, actionOf);
+  assert.equal(r.to, 40);
+  assert.deepEqual(r.segments.map((x) => x.uuid), ["a", "b", "c"]);
+  assert.equal(skipFrom(s, 2, actionOf), null, "intro is set to show");
+});
+
+test("undo lets a segment play", () => {
+  const s = [seg("a", "sponsor", 10, 20)];
+  assert.equal(skipFrom(s, 12, actionOf, new Set(["a"])), null);
+});
+
+test("mute, ask and the highlight point", () => {
+  const s = [seg("f", "filler", 50, 60), seg("o", "outro", 90, 100), seg("h", "poi_highlight", 33, 33)];
+  assert.ok(muteAt(s, 55, actionOf));
+  assert.ok(!muteAt(s, 61, actionOf));
+  assert.equal(askAt(s, 95, actionOf).uuid, "o");
+  assert.equal(highlight(s).start_s, 33);
+  assert.equal(skipFrom([seg("h", "poi_highlight", 33, 33)], 33, () => "skip"), null, "a point is never skipped");
+});
+
+test("keys are YouTube's, and never taken from a text field or a browser shortcut", () => {
+  const k = (key, extra = {}) => keyAction({ key, target: { tagName: "DIV" }, ...extra });
+  assert.deepEqual(k("k"), { do: "toggle" });
+  assert.deepEqual(k("j"), { do: "seekBy", by: -10 });
+  assert.deepEqual(k("ArrowRight"), { do: "seekBy", by: 5 });
+  assert.deepEqual(k("7"), { do: "seekTo", fraction: 0.7 });
+  assert.deepEqual(k(">"), { do: "speed", dir: 1 });
+  assert.equal(k("k", { target: { tagName: "INPUT" } }), null);
+  assert.equal(k("f", { ctrlKey: true }), null);
+  assert.equal(k(" ", { target: { tagName: "BUTTON" } }), null, "space on a button clicks the button");
+  assert.equal(k("x"), null);
+});
+
+test("speed steps stay within 0.25–3", () => {
+  assert.equal(stepSpeed(1, 1), 1.25);
+  assert.equal(stepSpeed(1, -1), 0.75);
+  assert.equal(stepSpeed(3, 1), 3);
+  assert.equal(stepSpeed(0.25, -1), 0.25);
+  assert.equal(stepSpeed(1.1, -1), 1, "an odd rate snaps to the next offered one");
+});
+
+test("WebVTT as tubekeep writes it", () => {
+  const cues = parseVtt("WEBVTT\n\n00:00:01.200 --> 00:00:03.360\nAll right, so here we are\nelephants\n\n2\n00:05.318 --> 00:07.974 align:start\n<c>the cool</c> thing\n\nNOTE hi\n");
+  assert.deepEqual(cues, [
+    { start: 1.2, end: 3.36, text: "All right, so here we are\nelephants" },
+    { start: 5.318, end: 7.974, text: "the cool thing" },
+  ]);
+  assert.deepEqual(cuesAt(cues, 2).map((c) => c.start), [1.2]);
+  assert.deepEqual(cuesAt(cues, 4), []);
+  assert.equal(cueIndex(cues, 4), 0);
+  assert.equal(cueIndex(cues, 0.5), -1);
+});
+
+test("descriptions: links and timestamps", () => {
+  assert.deepEqual(pieces("Intro 0:00, part 1:02:03 see https://x.org/a.", 4000), [
+    { text: "Intro " },
+    { time: 0, text: "0:00" },
+    { text: ", part " },
+    { time: 3723, text: "1:02:03" },
+    { text: " see " },
+    { link: "https://x.org/a" },
+    { text: "." },
+  ]);
+  assert.deepEqual(pieces("at 12:30 pm", 300), [{ text: "at " }, { text: "12:30" }, { text: " pm" }], "past the end: not a timestamp");
+  assert.deepEqual(pieces("1:75"), [{ text: "1:75" }]);
+  assert.deepEqual(pieces(""), []);
+});
+
+test("the first subtitle track: last choice, the video's language, the browser's, any manual one", () => {
+  const subs = [{ lang: "de", auto: false }, { lang: "en", auto: false }, { lang: "fr", auto: true }];
+  assert.equal(preferredTrack(subs, null, "fr.auto", ["en-US"]), "fr.auto");
+  assert.equal(preferredTrack(subs, "de", "", ["en-US"]), "de");
+  assert.equal(preferredTrack(subs, null, "", ["en-US", "de"]), "en");
+  assert.equal(preferredTrack(subs, null, "gone", ["ja"]), "de");
+  assert.equal(preferredTrack([{ lang: "fr", auto: true }], null, "", []), "fr.auto");
+  assert.equal(preferredTrack([], null, "", []), "");
+});
+
+// ── the share sheet (lib/share.js) ──
+import { sharedLink, videoId } from "../src/lib/share.js";
+
+test("finds the shared link wherever the sending app put it", () => {
+  assert.equal(sharedLink({ text: "https://youtu.be/dQw4w9WgXcQ?si=abc" }), "https://youtu.be/dQw4w9WgXcQ?si=abc");
+  assert.equal(sharedLink({ title: "A video", text: "Watch this: https://youtu.be/dQw4w9WgXcQ." }), "https://youtu.be/dQw4w9WgXcQ");
+  assert.equal(sharedLink({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", text: "x https://other.example" }), "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+  assert.equal(sharedLink({ text: " dQw4w9WgXcQ " }), "dQw4w9WgXcQ");
+  assert.equal(sharedLink({ title: "no link here" }), null);
+  assert.equal(sharedLink({}), null);
+});
+
+test("knows a video link from a channel or a foreign one", () => {
+  assert.equal(videoId("https://youtu.be/dQw4w9WgXcQ?si=abc"), "dQw4w9WgXcQ");
+  assert.equal(videoId("https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=4"), "dQw4w9WgXcQ");
+  assert.equal(videoId("https://www.youtube.com/shorts/dQw4w9WgXcQ"), "dQw4w9WgXcQ");
+  assert.equal(videoId("https://www.youtube.com/@someone/videos"), null);
+  assert.equal(videoId("https://evil.example/watch?v=dQw4w9WgXcQ"), null);
+});
+
+// ── the browser extension's pure helpers (extension/lib.js) ──
+import { addOutcome, judge, serverOrigin } from "../../extension/lib.js";
+
+test("the server's address, however it is typed", () => {
+  assert.equal(serverOrigin("tube.example"), "https://tube.example");
+  assert.equal(serverOrigin(" https://tube.example/ "), "https://tube.example");
+  assert.equal(serverOrigin("http://10.0.0.5:8090"), "http://10.0.0.5:8090");
+  assert.equal(serverOrigin("https://example.org/tube/"), "https://example.org/tube", "a sub-path deployment keeps its path");
+  assert.equal(serverOrigin("ftp://x"), null);
+  assert.equal(serverOrigin(""), null);
+});
+
+test("a sign-in proxy's redirect and tubekeep's own 401 both mean: sign in", () => {
+  assert.equal(judge({ type: "opaqueredirect", status: 0 }).kind, "signin");
+  assert.equal(judge({ type: "basic", status: 302 }).kind, "signin");
+  assert.equal(judge({ type: "basic", status: 401, isJson: true, json: { error: "sign in" } }).kind, "signin");
+  assert.match(judge({ type: "basic", status: 403, isJson: true, json: null }).text, /administrators/);
+  assert.match(judge({ type: "basic", status: 200, isJson: false }).text, /not as tubekeep/, "an HTML page at that address is not success");
+  assert.equal(judge({ type: "basic", status: 500, isJson: true, json: { error: "boom" } }).text, "boom");
+  assert.deepEqual(judge({ type: "basic", status: 200, isJson: true, json: { queued: [] } }), { kind: "ok", json: { queued: [] } });
+});
+
+test("an add's answer in words", () => {
+  assert.equal(addOutcome({ queued: ["x"], skipped: [], run_refused: null }, "archive").text, "Queued.");
+  assert.equal(addOutcome({ queued: [], skipped: [{ target: "x", reason: "already in the library" }] }, "archive").kind, "kept");
+  assert.match(addOutcome({ queued: [], skipped: [{ target: "x", reason: "channels and playlists arrive with subscriptions" }] }).text, /^Not added: channels/);
+  assert.equal(addOutcome({ queued: [], skipped: [{ target: "x", reason: "already in the queue" }] }, "watch-later").text, "Already in the queue. It is on your Watch later list.");
+  assert.match(addOutcome({ queued: ["x"], skipped: [], run_refused: "YouTube asked to slow down" }, "watch-later").text, /Watch later list\. Not started yet/);
+});

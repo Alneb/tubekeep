@@ -1,0 +1,98 @@
+# Getting videos in: the browser extension and the phone
+
+Two ways to send a YouTube video to tubekeep without opening it: a browser extension (Firefox and Chrome, one
+code base in `extension/`) and, on a phone, tubekeep's own share sheet (see [UI.md](UI.md#the-share-sheet)).
+Both offer the same two buttons, **Watch later** (download it and put it on your own Watch later list) and
+**Add** (just download it); every download is kept. Both use `POST /api/v1/queue`
+([API.md](API.md)), so adding a video twice is harmless: the second time answers "Already in the library".
+
+## What the extension does
+
+- **A small bar on YouTube's video and shorts pages** (bottom left, faint until hovered): *Watch later* ·
+  *Add* · ✕ (hides it on that tab). It sits in its own shadow root at a fixed place, so YouTube's markup,
+  which changes often, cannot break it. YouTube navigates without reloading; the bar follows (its
+  `yt-navigate-finish` event, and a check of the address every second). It can be switched off in the options.
+- **The context menu** on any YouTube link, on any site (*Add to tubekeep → Add to my Watch later / Just add*), and on a
+  video page itself. The answer comes as a notification.
+- **The toolbar popup**: the current tab's video with the two choices, what the runner is doing, and the first
+  items of the queue.
+- The toolbar badge shows the last answer for 5 seconds: ✓ sent or already kept, ! a problem, … waiting for
+  sign-in.
+
+Channels and playlists are refused by the server for now ("arrive with subscriptions"); the answer says so.
+
+## Signing in: the browser's own session
+
+TubeArchivist's companion extension sends an API token in an `Authorization` header; behind a sign-in proxy
+such as Authelia that request is redirected to the sign-in page unless the proxy lets the token through, which
+is the likely reason it "does not work well". This extension does not need that:
+
+- every request goes to the server with the browser's cookies (`credentials: "include"`) and the host
+  permission for the server's address, which the options page asks for when the address is saved. Whatever
+  signs the user in to the web UI, the proxy's session cookie or tubekeep's own login, signs in the extension
+  too. No token, no proxy rule, nothing to rotate;
+- requests are made with `redirect: "manual"`: a redirect (the proxy sending us to its portal) or a 401
+  (tubekeep's own login) means **sign in**, never "error";
+- then the send is **parked**, a tab opens on tubekeep (the proxy shows its sign-in page there), and once
+  tubekeep knows who we are the parked sends go out by themselves, with a notification. "Knows" is seen two
+  ways: the tab loads a tubekeep page again (the proxy redirects back after sign-in), or a poll of
+  `/api/v1/me` every 2.5 s succeeds (tubekeep's own sign-in form does not reload the page). Parked sends are
+  dropped after 10 minutes without a sign-in;
+- an **API token** can still be set in the options (`Bearer tk_…`, a *queue only* token is enough), for setups
+  where requests reach tubekeep without a cookie, for example a proxy rule that lets the API through.
+
+Any signed-in user may add videos; removing them from the queue and deleting stay with administrators.
+
+No CORS is involved: an extension with host permission is not bound by it, and tubekeep sends no CORS headers.
+
+## Permissions, and why
+
+| permission | why |
+|---|---|
+| `storage` | the address, the optional token, the bar on/off; parked sends (session storage, gone with the browser) |
+| `contextMenus` | *Add to tubekeep* on YouTube links and pages |
+| `notifications` | the answer to a context-menu send, and to a send that waited for sign-in |
+| `activeTab` | the popup reads the current tab's address, only when it is opened |
+| host permission for **your server only** | asked at run time (optional), so the install asks for nothing broad |
+| content script on `www.youtube.com`, `m.youtube.com` | the bar; it only reads the page's address |
+
+The extension never talks to YouTube or anyone else: only to the server you set.
+
+## Install
+
+From the source (until it is published in the browsers' stores):
+
+- **Chrome / Chromium / Edge**: `chrome://extensions` → *Developer mode* → *Load unpacked* → the `extension/`
+  folder.
+- **Firefox** (121 or newer): `about:debugging#/runtime/this-firefox` → *Load Temporary Add-on* → `extension/
+  manifest.json` (temporary: gone at restart). A permanent install needs the add-on signed by Mozilla
+  (`web-ext sign`, unlisted is enough).
+- A zip for either: `cd extension && zip -r ../tubekeep-extension.zip .`
+
+Then the options page opens from the popup: set the address you open tubekeep at, *Save and check*, allow the
+permission. "Connected as …" means it works; "Sign in …" means open tubekeep once in this browser.
+
+One manifest serves both browsers: `background.service_worker` for Chrome, `background.scripts` for Firefox
+(each ignores the other's key), `browser_specific_settings.gecko` for Firefox's add-on id.
+
+## Code
+
+- `extension/lib.js`: the pure parts (the video id of a link, the server address however typed, what an answer
+  means, an add's answer in words). Also imported by the web UI's share sheet: one copy.
+- `extension/background.js`: the only code that talks to the server; the context menu; parking and sending
+  after sign-in; the badge and notifications.
+- `extension/content.js`: the bar. `popup.*`, `options.*`, `style.css` (tubekeep's palette, light or dark with
+  the system). Icons are drawn by `web/scripts/icons.py`.
+
+## Tests
+
+- `npm test` in `web/` covers `lib.js` (addresses, redirect and 401 → sign in, a 200 HTML page is not success,
+  answers in words).
+- `npm run extension -- <base url> <name> <password> <video id>` in `web/`: the extension loaded into a full
+  Chromium (`CHROMIUM=…`, default the system one; Playwright's headless shell cannot load extensions) against the
+  real binary: the options check, a send while signed out (parked, tubekeep opens), signing in on tubekeep's form
+  and the send going out by itself, the popup's status and an immediate send, the bar on a YouTube page (YouTube
+  is faked by the test: it never contacts Google), and no bar on a page that is not a video. A copy of the
+  extension with the host permission already granted is used: a headless browser cannot click *Allow*.
+
+Not tested automatically: Firefox, and a real sign-in proxy.

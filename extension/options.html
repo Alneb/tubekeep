@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><link rel="stylesheet" href="style.css" /><title>tubekeep — options</title>
+<style>body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; } label { display: block; margin: 14px 0 4px; font-weight: 600; }
+.box { margin-top: 18px; }</style></head>
+<body>
+  <h1><span class="logo"><svg width="8" height="8" viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z" fill="currentColor"/></svg></span>tubekeep</h1>
+  <form id="form">
+    <label for="server">Address of your tubekeep</label>
+    <input id="server" type="url" placeholder="https://tube.example" required />
+    <p class="sub">The address you open the web UI at. The extension signs in the way the web UI does (your sign-in
+      page or tubekeep's own login): the browser's cookie goes with each request, so there is nothing else to set.</p>
+
+    <label><input id="pageButton" type="checkbox" /> Show the bar on YouTube's video pages</label>
+
+    <details><summary class="sub">API token (only if the cookie cannot reach tubekeep)</summary>
+      <label for="token">Token</label>
+      <input id="token" type="password" placeholder="tk_…" autocomplete="off" />
+      <p class="sub">Made in tubekeep → Settings → API tokens ("queue only" is enough). Needed only where requests
+        skip the sign-in page, for example a proxy rule that lets the API through without it.</p>
+    </details>
+    <p class="row"><button class="primary">Save and check</button><span id="said"></span></p>
+  </form>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

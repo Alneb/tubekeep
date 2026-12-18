@@ -1,0 +1,495 @@
+//! tubekeep's domain types. Everything else speaks in these, never in bare strings.
+//!
+//! The rule (house style, "make bugs compile errors"): an id is parsed ONCE, at the edge, into a newtype
+//! that cannot hold an invalid value. A `VideoId` in hand is always 11 characters of YouTube's alphabet,
+//! so the file layer can put it in a path and the store can use it as a key without re-checking.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::str::FromStr;
+
+pub mod jellyfin;
+pub mod playlist;
+pub mod query;
+mod subs;
+mod target;
+pub mod watch;
+pub use jellyfin::{JellyfinSettings, UserPair};
+pub use playlist::{Playlist, PlaylistEntry};
+pub use query::{Query, Scope};
+pub use subs::{BackupSettings, Limit, Limits, NotifySettings, ScheduleSettings, SubscriptionSettings, Tab};
+pub use target::{Target, parse_target};
+
+/// Why a string was refused as an id or a URL. Each variant says what was wrong, for the user.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum IdError {
+    #[error("not a YouTube video id (11 characters of A–Z a–z 0–9 - _): {0:?}")]
+    Video(String),
+    #[error("not a YouTube channel id (UC + 22 characters): {0:?}")]
+    Channel(String),
+    #[error("not a YouTube playlist id: {0:?}")]
+    Playlist(String),
+    #[error("not a YouTube URL or id tubekeep understands: {0:?}")]
+    Url(String),
+}
+
+/// YouTube's id alphabet (URL-safe base64).
+fn is_id_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+}
+
+/// Declares a validated string newtype: `FromStr`, `Display`, `as_str`, serde as a plain string (validated
+/// on the way in, so a corrupt database or JSON file cannot smuggle a bad id past the type).
+macro_rules! id_type {
+    ($(#[$doc:meta])* $name:ident, $err:ident, $valid:expr) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(String);
+
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+        impl FromStr for $name {
+            type Err = IdError;
+            fn from_str(s: &str) -> Result<Self, IdError> {
+                let valid: fn(&str) -> bool = $valid;
+                if valid(s) { Ok(Self(s.to_owned())) } else { Err(IdError::$err(s.to_owned())) }
+            }
+        }
+        impl TryFrom<String> for $name {
+            type Error = IdError;
+            fn try_from(s: String) -> Result<Self, IdError> {
+                s.parse()
+            }
+        }
+        impl From<$name> for String {
+            fn from(id: $name) -> String {
+                id.0
+            }
+        }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+id_type!(
+    /// A video id: exactly 11 characters of `[A-Za-z0-9_-]`.
+    VideoId,
+    Video,
+    |s| s.len() == 11 && s.chars().all(is_id_char)
+);
+id_type!(
+    /// A channel id: `UC` followed by 22 characters of `[A-Za-z0-9_-]`.
+    ChannelId,
+    Channel,
+    |s| s.len() == 24 && s.starts_with("UC") && s.chars().all(is_id_char)
+);
+id_type!(
+    /// A playlist id. Shape-based rather than a list of prefixes (PL, UU, OL, FL, RD, …): YouTube adds
+    /// prefixes over time, so any 2-letter uppercase prefix with 10–64 id characters after it is accepted.
+    PlaylistId,
+    Playlist,
+    |s| (12..=66).contains(&s.len()) && s.chars().take(2).all(|c| c.is_ascii_uppercase()) && s.chars().all(is_id_char)
+);
+
+/// How a video is kept. Every download is kept until someone deletes it: tubekeep never deletes on its own.
+/// New videos are always `Archive`; `WatchLater` is read from older sidecars and imports and means the same.
+/// (A person's *Watch later* list is separate per-user state.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "keep", rename_all = "snake_case")]
+pub enum Keep {
+    /// Keep forever; the point is that it may disappear from YouTube.
+    Archive,
+    /// Delete this many days after it was watched to the end. Promotable to `Archive` at any time.
+    WatchLater { delete_after_watched_days: u16 },
+}
+
+impl Keep {
+    /// The watch-later default: a week after watching.
+    pub const WATCH_LATER_DEFAULT: Keep = Keep::WatchLater { delete_after_watched_days: 7 };
+
+    /// Short text form, used by the CLI and the store: `archive` or `watch-later:<days>`.
+    pub fn to_code(self) -> String {
+        match self {
+            Keep::Archive => "archive".into(),
+            Keep::WatchLater { delete_after_watched_days } => format!("watch-later:{delete_after_watched_days}"),
+        }
+    }
+}
+
+impl FromStr for Keep {
+    type Err = String;
+    /// Accepts `archive`, `watch-later` (7 days) and `watch-later:<days>`.
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s.split_once(':') {
+            None if s == "archive" => Ok(Keep::Archive),
+            None if s == "watch-later" => Ok(Keep::WATCH_LATER_DEFAULT),
+            Some(("watch-later", days)) => days
+                .parse()
+                .map(|d| Keep::WatchLater { delete_after_watched_days: d })
+                .map_err(|_| format!("watch-later days must be a number 0–65535, got {days:?}")),
+            _ => Err(format!("keep must be `archive`, `watch-later` or `watch-later:<days>`, got {s:?}")),
+        }
+    }
+}
+
+/// Whether YouTube still serves a video. The archive's reason to exist is the day this stops being
+/// `Public`/`Unlisted`, so it is a first-class, typed state with the date it changed (kept by the store).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Availability {
+    Public,
+    Unlisted,
+    Private,
+    Deleted,
+    MembersOnly,
+    AgeRestricted,
+    RegionBlocked,
+    /// yt-dlp reported something tubekeep does not model yet; the raw text stays in the log.
+    Unknown,
+}
+
+impl Availability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Availability::Public => "public",
+            Availability::Unlisted => "unlisted",
+            Availability::Private => "private",
+            Availability::Deleted => "deleted",
+            Availability::MembersOnly => "members_only",
+            Availability::AgeRestricted => "age_restricted",
+            Availability::RegionBlocked => "region_blocked",
+            Availability::Unknown => "unknown",
+        }
+    }
+
+    /// From yt-dlp's `availability` field (`public`, `unlisted`, `private`, `premium_only`,
+    /// `subscriber_only`, `needs_auth`). Missing or new values map to `Unknown`, never to a guess.
+    pub fn from_ytdlp(s: Option<&str>) -> Availability {
+        match s {
+            Some("public") => Availability::Public,
+            Some("unlisted") => Availability::Unlisted,
+            Some("private") => Availability::Private,
+            Some("subscriber_only" | "premium_only") => Availability::MembersOnly,
+            Some("needs_auth") => Availability::AgeRestricted,
+            _ => Availability::Unknown,
+        }
+    }
+
+    pub const ALL: [Availability; 8] = [
+        Availability::Public,
+        Availability::Unlisted,
+        Availability::Private,
+        Availability::Deleted,
+        Availability::MembersOnly,
+        Availability::AgeRestricted,
+        Availability::RegionBlocked,
+        Availability::Unknown,
+    ];
+
+    pub fn parse(s: &str) -> Option<Availability> {
+        Availability::ALL.into_iter().find(|a| a.as_str() == s)
+    }
+}
+
+/// What kind of upload it is; decided from yt-dlp's metadata, used by the UI's tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoKind {
+    Video,
+    Short,
+    Live,
+}
+
+impl VideoKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VideoKind::Video => "video",
+            VideoKind::Short => "short",
+            VideoKind::Live => "live",
+        }
+    }
+    pub fn parse(s: &str) -> Option<VideoKind> {
+        [VideoKind::Video, VideoKind::Short, VideoKind::Live].into_iter().find(|k| k.as_str() == s)
+    }
+}
+
+/// The library's settings, kept in `<library>/.tubekeep/settings.json` (so they survive an index rebuild).
+/// Every field has a default: a partial or older file reads fine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Settings {
+    pub downloads: DownloadSettings,
+    pub subscriptions: SubscriptionSettings,
+    pub schedule: ScheduleSettings,
+    pub notifications: NotifySettings,
+    pub backups: BackupSettings,
+    pub jellyfin: JellyfinSettings,
+}
+
+impl Settings {
+    /// Refuses values that would be a mistake rather than a choice (a typo with three extra zeros).
+    pub fn check(&self) -> Result<(), String> {
+        self.downloads.comments.check()?;
+        self.downloads.check()?;
+        self.schedule.check()?;
+        self.jellyfin.check()?;
+        self.notifications.check()
+    }
+}
+
+/// Download settings (TA's `config.downloads`, typed). Defaults: see `docs/YOUTUBE.md`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DownloadSettings {
+    /// yt-dlp `-f`. Default: best video + best audio, else the best single file.
+    pub format: String,
+    /// yt-dlp `-S`, empty = yt-dlp's own order.
+    pub format_sort: String,
+    /// Container for merged streams. MKV keeps AV1/VP9 + Opus as served (no forced MP4 remux, unlike TA).
+    pub container: Container,
+    /// Also put the subtitles inside the video file (MKV, MP4, WebM), after the download; the separate subtitle
+    /// files stay.
+    pub embed_subtitles: bool,
+    /// Also write the title, channel, date, description and the thumbnail into the file's own tags (yt-dlp
+    /// `--embed-metadata --embed-thumbnail`), and in an MKV the whole info.json as an attachment
+    /// (`--embed-info-json`), for players and tools given only the file. The sidecars stay the source.
+    pub embed_metadata: bool,
+    /// Older switch for "every audio track"; `true` means [`Dubs::All`]. Use `dubs`.
+    pub audio_multistreams: bool,
+    /// Which other-language audio tracks (dubs) to keep next to the original one.
+    pub dubs: Dubs,
+    /// Only dubs in these languages (`es`, `pt-BR`; a bare language matches its regions too). Empty: every language.
+    pub dub_langs: Vec<String>,
+    /// Comments: how many, and when (see [`CommentLimits`]).
+    pub comments: CommentLimits,
+    /// Keep the automatic captions in the video's own language.
+    pub auto_captions_original_language: bool,
+    /// Subtitles written by people: only in these languages (`es`, `pt-BR`; a bare language takes its regions),
+    /// plus the video's own language. Empty: every one the video has. Each is a request.
+    pub subtitle_langs: Vec<String>,
+    /// Also keep automatic captions in these languages (YouTube's machine translation, `es`, `de`) where the video
+    /// has no subtitle written by a person in that language. Each one is a request: keep the list short.
+    pub auto_caption_langs: Vec<String>,
+    /// Speed cap in KiB/s, none = unlimited.
+    pub rate_limit_kib: Option<u32>,
+    /// Below this speed (KiB/s) yt-dlp assumes YouTube is throttling the stream and fetches a fresh URL
+    /// (`--throttled-rate`; TA's `throttledratelimit`). None = never.
+    pub throttled_rate_kib: Option<u32>,
+    /// A PO-token provider (the bgutil HTTP server, as TA's `pot_provider_url`): passed to yt-dlp's
+    /// `bgutil-ytdlp-pot-provider` plugin when set. Needs the plugin next to yt-dlp; ignored without it.
+    pub pot_provider_url: Option<String>,
+    /// Base pause between two requests to YouTube (two videos, two listings), in seconds; each pause is this
+    /// × [0.5, 1.5) (TA's `sleep_interval`, default 10 there too).
+    pub pause_seconds: u32,
+}
+
+impl DownloadSettings {
+    pub fn check(&self) -> Result<(), String> {
+        if let Some(u) = &self.pot_provider_url
+            && !(u.starts_with("http://") || u.starts_with("https://"))
+        {
+            return Err(format!("downloads.pot_provider_url must be an http(s) URL, not {u:?}"));
+        }
+        if self.pause_seconds > 3600 {
+            return Err(format!("downloads.pause_seconds is at most 3600, not {}", self.pause_seconds));
+        }
+        Ok(())
+    }
+}
+
+impl Default for DownloadSettings {
+    fn default() -> Self {
+        DownloadSettings {
+            format: "bv*+ba/b".into(),
+            format_sort: String::new(),
+            container: Container::Mkv,
+            embed_subtitles: false,
+            embed_metadata: false,
+            audio_multistreams: false,
+            dubs: Dubs::Off,
+            dub_langs: Vec::new(),
+            comments: CommentLimits::default(),
+            auto_captions_original_language: true,
+            auto_caption_langs: Vec::new(),
+            subtitle_langs: Vec::new(),
+            rate_limit_kib: None,
+            throttled_rate_kib: None,
+            pot_provider_url: None,
+            pause_seconds: 10,
+        }
+    }
+}
+
+/// Other-language audio tracks. YouTube marks each dub as made by people or generated by its AI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dubs {
+    /// Only the original audio.
+    #[default]
+    Off,
+    /// Dubs recorded by people; YouTube's automatic (AI) dubs are left out.
+    Human,
+    /// Every dub, the automatic ones too.
+    All,
+}
+
+impl DownloadSettings {
+    /// The dub choice, with the older `audio_multistreams` switch counted.
+    pub fn dubs_wanted(&self) -> Dubs {
+        if self.audio_multistreams { Dubs::All } else { self.dubs }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Container {
+    Mkv,
+    Mp4,
+}
+
+impl Container {
+    pub fn ext(self) -> &'static str {
+        match self {
+            Container::Mkv => "mkv",
+            Container::Mp4 => "mp4",
+        }
+    }
+}
+
+/// How comments are fetched: a light pass with the download, one deeper pass later, when the video has settled.
+///
+/// The cost model (yt-dlp 2026.10, measured on a real video, docs/COMMENTS.md): one request to YouTube brings a
+/// page of ~20 top-level comments, or the first ~10 replies of one thread. So top-level comments are the cheap
+/// ones, a thread's first 10 replies cost exactly one request, and deeper replies cost a request per 10.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommentLimits {
+    /// At download: at most this many comments (0: no comments at all, ever).
+    pub max: u32,
+    /// Replies kept per thread when the video has more comments than the cap; 10 = one request per thread.
+    /// When the video has fewer comments than the cap, every reply is kept.
+    pub replies_per_thread: u32,
+    pub sort: CommentSort,
+    /// The deeper pass: at most this many, merged into what was kept (0: never).
+    pub deep_max: u32,
+    /// The deeper pass runs at the first refresh this many days after publication (comments pile up in the
+    /// first days; by then most have arrived).
+    pub deep_after_days: u32,
+    /// Pause between two requests to YouTube while comments are fetched, in milliseconds.
+    pub pause_ms: u32,
+}
+
+impl Default for CommentLimits {
+    fn default() -> Self {
+        CommentLimits { max: 1000, replies_per_thread: 10, sort: CommentSort::Top, deep_max: 5000, deep_after_days: 7, pause_ms: 500 }
+    }
+}
+
+impl CommentLimits {
+    pub fn check(&self) -> Result<(), String> {
+        let within =
+            |what: &str, v: u32, max: u32| if v > max { Err(format!("comments.{what} is at most {max}, not {v}")) } else { Ok(()) };
+        within("max", self.max, 100_000)?;
+        within("deep_max", self.deep_max, 500_000)?;
+        within("replies_per_thread", self.replies_per_thread, 10_000)?;
+        within("deep_after_days", self.deep_after_days, 3650)?;
+        within("pause_ms", self.pause_ms, 60_000)?;
+        if self.deep_max > 0 && self.deep_max < self.max {
+            return Err(format!(
+                "comments.deep_max ({}) is the deeper pass: it cannot be below comments.max ({}); 0 turns it off",
+                self.deep_max, self.max
+            ));
+        }
+        Ok(())
+    }
+
+    /// yt-dlp's `youtube:max_comments=…` value for a pass capped at `cap`, given how many comments YouTube
+    /// says the video has (`None`: unknown). Parents are never limited: they are the cheap ones.
+    pub fn extractor_value(&self, cap: u32, known: Option<u64>) -> String {
+        let all_fit = known.is_some_and(|n| n <= u64::from(cap));
+        let per_thread = if all_fit { "all".to_owned() } else { self.replies_per_thread.to_string() };
+        format!("youtube:max_comments={cap},all,all,{per_thread};comment_sort={}", self.sort.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentSort {
+    Top,
+    New,
+}
+
+impl CommentSort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CommentSort::Top => "top",
+            CommentSort::New => "new",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comment_passes() {
+        let c = CommentLimits::default();
+        assert_eq!(
+            c.extractor_value(1000, Some(240)),
+            "youtube:max_comments=1000,all,all,all;comment_sort=top",
+            "everything fits: every reply"
+        );
+        assert_eq!(c.extractor_value(1000, Some(50_000)), "youtube:max_comments=1000,all,all,10;comment_sort=top");
+        assert_eq!(c.extractor_value(10_000, None), "youtube:max_comments=10000,all,all,10;comment_sort=top", "unknown: capped");
+        let old: DownloadSettings = serde_json::from_str(r#"{"comments": {"max": 50}}"#).expect("partial");
+        assert_eq!((old.comments.max, old.comments.deep_max), (50, 5000), "missing keys take their defaults");
+        assert!(Settings::default().check().is_ok());
+        let mut s = Settings::default();
+        s.downloads.comments.deep_max = 100;
+        assert!(s.check().is_err(), "deeper pass below the first");
+        s.downloads.comments.deep_max = 0;
+        assert!(s.check().is_ok(), "0 turns it off");
+        s.downloads.comments.pause_ms = 600_000;
+        assert!(s.check().is_err());
+    }
+
+    #[test]
+    fn video_ids() {
+        assert!("dQw4w9WgXcQ".parse::<VideoId>().is_ok());
+        assert!("dQw4w9WgXc".parse::<VideoId>().is_err(), "10 chars");
+        assert!("dQw4w9WgXc!".parse::<VideoId>().is_err(), "bad char");
+        assert!("dQw4w9WgXcQQ".parse::<VideoId>().is_err(), "12 chars");
+    }
+
+    #[test]
+    fn channel_and_playlist_ids() {
+        assert!("UCuAXFkgsw1L7xaCfnd5JJOw".parse::<ChannelId>().is_ok());
+        assert!("UXuAXFkgsw1L7xaCfnd5JJOw".parse::<ChannelId>().is_err());
+        assert!("PLbpi6ZahtOH6Blw3RGYpWkSByi_T7Rygb".parse::<PlaylistId>().is_ok());
+        assert!("UUuAXFkgsw1L7xaCfnd5JJOw".parse::<PlaylistId>().is_ok(), "uploads playlist");
+        assert!("pl_lowercase_prefix".parse::<PlaylistId>().is_err());
+    }
+
+    #[test]
+    fn ids_validate_through_serde() {
+        let bad: Result<VideoId, _> = serde_json::from_str("\"short\"");
+        assert!(bad.is_err(), "a corrupt file cannot smuggle a bad id in");
+    }
+
+    #[test]
+    fn keep_codes_round_trip() {
+        for k in [Keep::Archive, Keep::WATCH_LATER_DEFAULT, Keep::WatchLater { delete_after_watched_days: 30 }] {
+            assert_eq!(k.to_code().parse::<Keep>(), Ok(k));
+        }
+        assert!("forever".parse::<Keep>().is_err());
+        assert!("watch-later:x".parse::<Keep>().is_err());
+    }
+}

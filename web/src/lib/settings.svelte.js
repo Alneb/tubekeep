@@ -1,0 +1,63 @@
+// User preferences: ONE validated object in localStorage. Every key has its allowed values and a default, so a
+// stale or hand-edited entry can never put the UI in a state it does not know.
+const KEY = "tubekeep-settings";
+
+import { ACTIONS, CATEGORIES } from "./player/sponsorblock.js";
+import { SPEEDS } from "./player/keys.js";
+
+const SCHEMA = {
+  theme: { values: ["auto", "dark", "dim", "light"], default: "auto" },
+  navCollapsed: { values: [false, true], default: false },
+  // Playback
+  speed: { values: SPEEDS, default: 1 },
+  volume: { test: (v) => typeof v === "number" && v >= 0 && v <= 1, default: 1 },
+  muted: { values: [false, true], default: false },
+  theater: { values: [false, true], default: false },
+  autoplay: { values: [false, true], default: false },
+  // Listen without the picture (the thumbnail instead); audio-only files always look like this.
+  audioMode: { values: [false, true], default: false },
+  // Captions: the language last chosen ("" = off), their size and backdrop.
+  captions: { test: (v) => typeof v === "string" && /^[A-Za-z0-9_.-]{0,40}$/.test(v), default: "" },
+  captionSize: { values: ["small", "medium", "large", "huge"], default: "medium" },
+  captionBox: { values: [true, false], default: true },
+  // SponsorBlock: one action per category (a highlight is a point: only shown).
+  ...Object.fromEntries(
+    CATEGORIES.map((c) => [`sb_${c.id}`, { values: c.id === "poi_highlight" ? ["show"] : ACTIONS, default: c.default }]),
+  ),
+};
+
+const valid = (spec, v) => (spec.test ? spec.test(v) : spec.values.includes(v));
+
+function load() {
+  let raw = {};
+  try {
+    raw = JSON.parse(localStorage.getItem(KEY) || "{}") || {};
+  } catch {
+    raw = {};
+  }
+  const out = {};
+  for (const [k, spec] of Object.entries(SCHEMA)) out[k] = valid(spec, raw[k]) ? raw[k] : spec.default;
+  return out;
+}
+
+export const settings = $state(load());
+
+/** The values a setting takes, for pickers (undefined for free-form ones). */
+export const choices = (key) => SCHEMA[key]?.values;
+
+export function setSetting(key, value) {
+  const spec = SCHEMA[key];
+  if (!spec || !valid(spec, value)) throw new Error(`invalid setting ${key}=${value}`);
+  settings[key] = value;
+  localStorage.setItem(KEY, JSON.stringify(settings));
+  if (key === "theme") applyTheme();
+}
+
+const dark = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
+
+/** Sets <html data-theme>; "auto" follows the system and keeps following it. */
+export function applyTheme() {
+  const t = settings.theme === "auto" ? (dark && !dark.matches ? "light" : "dark") : settings.theme;
+  document.documentElement.dataset.theme = t;
+}
+dark?.addEventListener("change", () => settings.theme === "auto" && applyTheme());

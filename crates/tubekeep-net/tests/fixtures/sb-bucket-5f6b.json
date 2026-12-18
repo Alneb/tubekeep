@@ -1,0 +1,90 @@
+[
+ {
+  "videoID": "NrWK2j0n_cw",
+  "segments": [
+   {
+    "category": "intro",
+    "actionType": "skip",
+    "segment": [
+     0,
+     128.222
+    ],
+    "UUID": "24b3c90f8e17c0db54373e68600fa731df4cad8af4e50602d15c50f6265d84597",
+    "videoDuration": 5410.021,
+    "locked": 0,
+    "votes": 0,
+    "description": ""
+   },
+   {
+    "category": "preview",
+    "actionType": "skip",
+    "segment": [
+     0,
+     55
+    ],
+    "UUID": "739e1ebbb81d28d29ad1aca6133c92ee086f1e8efbdf295398dd51a00e2cbba67",
+    "videoDuration": 5410.021,
+    "locked": 0,
+    "votes": 0,
+    "description": ""
+   },
+   {
+    "category": "sponsor",
+    "actionType": "skip",
+    "segment": [
+     55.145,
+     140
+    ],
+    "UUID": "4f31f1aa90f1f9d8179be98bc4a8b0e8a993aea0cbb89a19c8707fc71b07550e7",
+    "videoDuration": 5410.021,
+    "locked": 0,
+    "votes": 0,
+    "description": ""
+   }
+  ]
+ },
+ {
+  "videoID": "fo88WJOma24",
+  "segments": [
+   {
+    "category": "intro",
+    "actionType": "skip",
+    "segment": [
+     0,
+     10.431
+    ],
+    "UUID": "cc7861398913e973a17ae7094ddf463a13e6ed2cc9e3110a0350caed74b65fca7",
+    "videoDuration": 2679.801,
+    "locked": 0,
+    "votes": -1,
+    "description": ""
+   },
+   {
+    "category": "outro",
+    "actionType": "skip",
+    "segment": [
+     2649.941,
+     2669.824
+    ],
+    "UUID": "8ff126478a7f596dc27b2250d9b1f195d0895b654e84866f2a96f381c6bb44d37",
+    "videoDuration": 2679.801,
+    "locked": 0,
+    "votes": 0,
+    "description": ""
+   },
+   {
+    "category": "selfpromo",
+    "actionType": "skip",
+    "segment": [
+     2677.3,
+     2679.801
+    ],
+    "UUID": "9c873529e25e84305fb44bc0fbc095aea73fd56d3c5a477231d54b75af0e1c097",
+    "videoDuration": 2679.801,
+    "locked": 0,
+    "votes": -1,
+    "description": ""
+   }
+  ]
+ }
+]

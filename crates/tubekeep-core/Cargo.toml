@@ -1,0 +1,19 @@
+[package]
+name = "tubekeep-core"
+description = "Domain types: ids that cannot be invalid, Keep, Availability, settings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

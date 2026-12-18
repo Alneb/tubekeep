@@ -1,0 +1,62 @@
+# Talking to YouTube: yt-dlp, pacing, errors, compared with TubeArchivist
+
+Everything tubekeep asks YouTube goes through `yt-dlp`, run as a separate program (`crates/tubekeep-ytdlp`). This
+page sets tubekeep's use side by side with TubeArchivist's, read from TA's source
+(`download/src/yt_dlp_base.py`, `yt_dlp_handler.py`, `queue.py`, `subscriptions.py`, `common/src/helper.py`,
+`appsettings/src/config.py`, `appsettings/src/reindex.py`; 2026-12-07 and 2026-12-18). Where we differ, it says why.
+The refresh and comment details are in REFRESH.md and COMMENTS.md; the scan in SUBSCRIPTIONS.md.
+
+## One request at a time, paced
+
+| | TubeArchivist | tubekeep |
+|---|---|---|
+| concurrency | one Celery worker per task type; a download and a reindex can overlap | one runner per library (OS file lock): downloads, refreshes and scans never overlap, CLI or server |
+| pause | `rand_sleep`: `sleep_interval` (default 10 s) × [0.5, 1.5), between videos, URLs and reindexed items | the same formula between videos, refreshes and listings |
+| within one video | yt-dlp's own pacing | the same, plus `--sleep-requests` (default 0.5 s) between comment pages |
+| speed | `limit_speed` → `ratelimit`; `throttledratelimit` → re-extract below it | `downloads.rate_limit_kib` → `--limit-rate`; `downloads.throttled_rate_kib` → `--throttled-rate` |
+
+## Sessions and tokens
+
+| | TubeArchivist | tubekeep |
+|---|---|---|
+| user cookie | uploaded in the UI (or by the browser extension), kept in Redis, written back after every call (YouTube rotates them); validated against the Liked list | uploaded in Settings → Cookies or `--cookies FILE`, kept as a file that yt-dlp reads and writes back itself |
+| no user cookie | `cookie_temp`: yt-dlp's jar kept for 30 minutes between calls | the same: `.tubekeep/session-cookies.txt`, renewed after 30 minutes |
+| PO token | `pot_provider_url` → bgutil HTTP provider (`youtubepot-bgutilhttp:base_url`); disabled otherwise | `downloads.pot_provider_url` → the same extractor argument, on downloads (where YouTube's streaming servers ask for it) |
+| JavaScript challenge | the image's yt-dlp with its bundled runtime | `--js-runtimes` passed explicitly (QuickJS by default, Deno or Node by choice), so the runtime never depends on what happens to be installed |
+| yt-dlp updates | `TA_AUTO_UPDATE_YTDLP` installs a nightly at start | pinned in the Docker image and updated by rebuilding it (DOCKER.md); a failure names yt-dlp as the fix |
+
+## Options per call
+
+| | TubeArchivist | tubekeep |
+|---|---|---|
+| timeouts, retries | `socket_timeout` 10, `extractor_retries` 3, `retries` 10 | yt-dlp's defaults (the same retries; a longer socket timeout) |
+| format | user string, else yt-dlp's; **merged into MP4** | user string (default `bv*+ba/b`), **merged into MKV**, so AV1/VP9 + Opus stay as served |
+| check formats | `check_formats: "selected"` on download | yt-dlp's default |
+| subtitles | the languages of a list, manual or automatic as chosen; a reindex downloads them all again | the tracks by people in `downloads.subtitle_langs` and the video's own language (every one when the list is empty); automatic captions in the video's own language, plus `downloads.auto_caption_langs` (YouTube's translations) where no manual track exists; `--sleep-subtitles 2` when more than two tracks. A refresh fetches only the wanted tracks still missing |
+| audio languages | yt-dlp's choice (the original) | the original; with `downloads.dubs` also the dubs: `human` keeps tracks YouTube names "dubbed" and leaves out its AI's "dubbed-auto", `all` keeps both; `downloads.dub_langs` narrows to some languages. YouTube says who made a track in each stream URL (`xtags=acont=dubbed` or `acont=dubbed-auto`, also in the HLS track names), so tubekeep reads it there and fetches the matching audio (`+ba[language=…]`, `--audio-multistreams`), falling back to the plain format. The original stays the first and only default track |
+| inside the file | `add_metadata`: tags and art written in with mutagen (MP4), so its index can be restored from the files | chapters always; with `downloads.embed_metadata` the tags and thumbnail (`--embed-metadata --embed-thumbnail`) and, in MKV, the whole info.json as an attachment (`--embed-info-json`); with `downloads.embed_subtitles` the subtitles as tracks, put in by ffmpeg after the download (streams copied, attachments kept). The index never needs them: the sidecars are the source |
+| what is written | the media, one thumbnail; subtitles fetched as json3 and converted, the original discarded; comments into Elasticsearch | the media, info.json, description, every thumbnail size, subtitles in their original format plus SRT/VTT, comments and live chat as compressed sidecars |
+
+## When YouTube says no
+
+The text of yt-dlp's errors is read once, in `tubekeep_ytdlp::classify`, into a type; the queue then decides by
+`match`. TA reads the same texts in each place that calls yt-dlp.
+
+| Answer | TubeArchivist | tubekeep |
+|---|---|---|
+| "Sign in to confirm you're not a bot" | sleep, then abort the whole task | the task stops (`needs_fix`), the item untouched; nothing is retried until a human acts (cookies, update) |
+| HTTP 429 / "This content isn't available, try again later" | the item fails; on a reindex, **the video is marked inactive** | the task stops and nothing starts for 30 minutes (`back_off`); never read as "gone" |
+| no DNS answer, no route ("Temporary failure in name resolution") | abort the task ("lost the internet") | the task stops for 5 minutes, the item untouched, **no attempt spent** |
+| a timeout, a reset connection | the item fails | the item waits 5 minutes; failed after 3 attempts |
+| private, deleted, members-only, region-blocked | the item fails; a reindex marks the video inactive at the first answer | the item fails; a refresh believes "gone" only when a second answer at least 20 hours later agrees (REFRESH.md) |
+| age gate | the item fails | the item fails with "add a cookies file" |
+| JS challenge unsolved, yt-dlp missing | the item fails | the task stops (`needs_fix`), naming the runtime or yt-dlp |
+| live or upcoming | skipped when found | postponed 6 hours without spending an attempt; a scan leaves it for later |
+
+## Request counts, per action
+
+| Action | TubeArchivist | tubekeep |
+|---|---|---|
+| add one video | extract (+ thumbnail), then the download's own extract | 1 extract (the probe, comments included); the download runs from its JSON (`--load-info-json`) |
+| scan a channel tab | 1 listing per ~30–100 entries, + 1 channel metadata extract, + 1 extract per new video (unless `extract_flat`) | 1 listing per ~30–100 entries |
+| refresh a video | 1 extract, plus every comment page and every subtitle again | 1 extract; comments once, at most, a week after publication (COMMENTS.md); subtitles only where one is missing |

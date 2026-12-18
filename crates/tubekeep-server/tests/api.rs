@@ -1,0 +1,820 @@
+//! API v1 end to end: the real router, a real SQLite index and library folder, a fake YouTube.
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tower::ServiceExt;
+use tubekeep_core::{Keep, VideoId};
+use tubekeep_files::{Entry, SubtitleFile, UserState};
+use tubekeep_jobs::Sources;
+use tubekeep_net::{NetError, Segment, Votes};
+use tubekeep_server::{Auth, Proxy, START_HEADER, ServerConfig, build};
+use tubekeep_ytdlp::{CommentPass, DownloadPlan, Probe, Progress, VideoInfo, YtError};
+
+/// YouTube as seen with yt-dlp missing: every call fails with a setup error, except a listing of jawed's
+/// channel (what subscribing asks for), which answers with the zoo video (in the library) and a new one.
+struct NoYtDlp;
+
+impl Sources for NoYtDlp {
+    fn probe(&self, _: &VideoId, _: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
+        Err(YtError::NotInstalled("yt-dlp".into()))
+    }
+    fn download(&self, _: &DownloadPlan, _: &Path, _: &dyn Fn() -> bool, _: &mut dyn FnMut(Progress)) -> Result<(), YtError> {
+        Err(YtError::NotInstalled("yt-dlp".into()))
+    }
+    fn sponsorblock(&self, _: &VideoId) -> Result<Vec<Segment>, NetError> {
+        Ok(Vec::new())
+    }
+    fn votes(&self, _: &VideoId) -> Result<Option<Votes>, NetError> {
+        Ok(None)
+    }
+    fn subtitles(&self, _: &DownloadPlan, _: &std::path::Path) -> Result<(), YtError> {
+        Ok(())
+    }
+    fn metadata(&self, _: &VideoId, _: Option<tubekeep_ytdlp::CommentPass<'_>>) -> Result<Probe, YtError> {
+        Err(YtError::NotInstalled("yt-dlp".into()))
+    }
+    fn thumbnail(&self, _: &str) -> Result<Option<Vec<u8>>, NetError> {
+        Ok(None)
+    }
+    fn list(&self, url: &str, _: Option<u32>) -> Result<tubekeep_ytdlp::Listing, YtError> {
+        if !url.contains("UC4QobU6STFB0P71PMvOGN5A") && !url.contains("@jawed") {
+            return Err(YtError::NotInstalled("yt-dlp".into()));
+        }
+        let listed =
+            |id: &str| tubekeep_ytdlp::Listed { id: id.parse().expect("id"), title: format!("t {id}"), not_yet: false, unavailable: false };
+        Ok(tubekeep_ytdlp::Listing {
+            title: "jawed - Videos".into(),
+            channel_id: Some("UC4QobU6STFB0P71PMvOGN5A".parse().expect("c")),
+            channel: Some("jawed".into()),
+            handle: Some("jawed".into()),
+            entries: vec![listed("jNQXAC9IVRw"), listed("dQw4w9WgXcQ")],
+            ..Default::default()
+        })
+    }
+}
+
+const DIR: &str = "jawed [UC4QobU6STFB0P71PMvOGN5A]";
+const STEM: &str = "2005-04-24 Me at the zoo [jNQXAC9IVRw]";
+/// 1000 bytes the Range tests can check exactly.
+fn media_bytes() -> Vec<u8> {
+    (0..1000u32).map(|i| (i % 251) as u8).collect()
+}
+
+struct World {
+    _dir: tempfile::TempDir,
+    router: Router,
+}
+
+fn world(admins: &[&str]) -> World {
+    world_auth(Auth::Proxy(Proxy { admins: admins.iter().map(|s| (*s).to_owned()).collect(), ..Proxy::default() }))
+}
+
+/// In login mode the index starts with `root` (administrator) and `sam`, both with password `password-<name>`.
+fn world_auth(auth: Auth) -> World {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let lib = dir.path().join("library");
+    std::fs::create_dir_all(lib.join(DIR)).expect("mkdir");
+    std::fs::write(lib.join(DIR).join("poster.jpg"), b"avatar").expect("poster");
+    std::fs::write(lib.join(DIR).join(format!("{STEM}.mkv")), media_bytes()).expect("media");
+    std::fs::write(lib.join(DIR).join(format!("{STEM}-thumb.jpg")), b"jpeg").expect("thumb");
+    let cfg =
+        ServerConfig { library: lib.clone(), db: None, listen: "127.0.0.1:0".parse().expect("addr"), auth: auth.clone(), cookies: None };
+    // The index gets its row the way a download would leave it.
+    let store = tubekeep_store::Store::open(&tubekeep_files::Library::new(&lib).index_db()).or_else(|_| {
+        std::fs::create_dir_all(lib.join(".tubekeep")).expect("mkdir");
+        tubekeep_store::Store::open(&tubekeep_files::Library::new(&lib).index_db())
+    });
+    let store = store.expect("store");
+    let info = VideoInfo::from_json(&json!({
+        "id": "jNQXAC9IVRw", "title": "Me at the zoo", "description": "elephants", "channel": "jawed",
+        "channel_id": "UC4QobU6STFB0P71PMvOGN5A", "upload_date": "20050424", "duration": 19,
+        "availability": "public", "tags": ["zoo"]
+    }))
+    .expect("info");
+    store
+        .upsert(&Entry {
+            info,
+            channel_dir: DIR.into(),
+            stem: STEM.into(),
+            media_ext: Some("mkv".into()),
+            subtitles: vec![SubtitleFile { lang: "en".into(), auto: false, original_ext: "json3".into(), converted: true }],
+            has_comments: false,
+            has_live_chat: false,
+            state: UserState { keep: Keep::Archive, added_at: "2026-12-07T00:00:00Z".into(), comments_deep_at: None },
+            history: Vec::new(),
+        })
+        .expect("upsert");
+    if matches!(auth, Auth::Login) {
+        for (name, admin) in [("root", true), ("sam", false)] {
+            let h = tubekeep_server::login::hash_password(&format!("password-{name}")).expect("hash");
+            assert!(store.user_add(name, &h, admin, "2026-12-08T00:00:00Z").expect("user"));
+        }
+    }
+    let (router, _) = build(&cfg, Arc::new(NoYtDlp)).expect("build");
+    World { _dir: dir, router }
+}
+
+impl World {
+    async fn call(
+        &self,
+        method: &str,
+        uri: &str,
+        user: Option<&str>,
+        body: Option<Value>,
+        extra: &[(&str, &str)],
+    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let mut b = Request::builder().method(method).uri(uri);
+        if let Some(u) = user {
+            b = b.header("remote-user", u);
+        }
+        for (k, v) in extra {
+            b = b.header(*k, *v);
+        }
+        let req = match body {
+            Some(v) => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(v.to_string())),
+            None => b.body(Body::empty()),
+        }
+        .expect("request");
+        let resp = self.router.clone().oneshot(req).await.expect("response");
+        let (parts, body) = resp.into_parts();
+        (parts.status, parts.headers, body.collect().await.expect("body").to_bytes().to_vec())
+    }
+
+    async fn json(&self, method: &str, uri: &str, user: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let (s, _, b) = self.call(method, uri, Some(user), body, &[]).await;
+        (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+    }
+}
+
+#[tokio::test]
+async fn who_is_asking() {
+    let w = world(&["admin"]);
+    let (s, h, _) = w.call("GET", "/health", None, None, &[]).await;
+    assert_eq!(s, StatusCode::OK, "health needs no user");
+    assert!(h.get(START_HEADER).is_some(), "every response carries the start timestamp");
+
+    let (s, _, b) = w.call("GET", "/api/v1/me", None, None, &[]).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "no proxy user: refused");
+    assert!(String::from_utf8_lossy(&b).contains("\"error\""));
+    assert_eq!(w.json("GET", "/api/v1/me", "alex", None).await.1, json!({"name": "alex", "admin": false}));
+    assert_eq!(w.json("GET", "/api/v1/me", "admin", None).await.1, json!({"name": "admin", "admin": true}));
+    let (s, _) = w.json("POST", "/api/v1/tasks/download", "alex", None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "only administrators start the runner");
+}
+
+#[tokio::test]
+async fn library_video_and_progress() {
+    let w = world(&[]);
+    let (s, list) = w.json("GET", "/api/v1/videos", "alex", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!((list["total"].clone(), list["items"][0]["id"].clone()), (json!(1), json!("jNQXAC9IVRw")));
+    assert_eq!(list["items"][0]["media_url"], "/media/jNQXAC9IVRw");
+    assert_eq!(w.json("GET", "/api/v1/videos?kind=short", "alex", None).await.1["total"], 0);
+    assert_eq!(w.json("GET", "/api/v1/videos?kind=nope", "alex", None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(w.json("GET", "/api/v1/videos?gone=true", "alex", None).await.1["total"], 0);
+
+    let (s, v) = w.json("GET", "/api/v1/videos/jNQXAC9IVRw", "alex", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        (v["title"].clone(), v["subtitles"][0]["lang"].clone(), v["me"]["position_s"].clone()),
+        (json!("Me at the zoo"), json!("en"), json!(0.0))
+    );
+    assert_eq!(w.json("GET", "/api/v1/videos/aaaaaaaaaaa", "alex", None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(w.json("GET", "/api/v1/videos/bad", "alex", None).await.0, StatusCode::BAD_REQUEST);
+
+    let (s, p) = w.json("POST", "/api/v1/videos/jNQXAC9IVRw/progress", "alex", Some(json!({"position_s": 8.0}))).await;
+    assert_eq!((s, p), (StatusCode::OK, json!({"watched": false})));
+    assert_eq!(w.json("GET", "/api/v1/videos/jNQXAC9IVRw", "alex", None).await.1["me"]["position_s"], 8.0);
+    assert_eq!(w.json("GET", "/api/v1/videos/jNQXAC9IVRw", "sam", None).await.1["me"]["position_s"], 0.0, "progress is per user");
+    assert_eq!(w.json("GET", "/api/v1/continue", "alex", None).await.1[0]["id"], "jNQXAC9IVRw");
+    let h = w.json("GET", "/api/v1/history?size=10", "alex", None).await.1;
+    assert_eq!((h["items"][0]["id"].as_str(), h["total"].as_u64()), (Some("jNQXAC9IVRw"), Some(1)), "history: per user, paged");
+    assert_eq!(w.json("GET", "/api/v1/history", "sam", None).await.1["total"], 0);
+    w.json("PUT", "/api/v1/videos/jNQXAC9IVRw/watched", "alex", Some(json!({"watched": true}))).await;
+    assert_eq!(w.json("GET", "/api/v1/videos?watched=true", "alex", None).await.1["items"][0]["id"], "jNQXAC9IVRw");
+    assert_eq!(w.json("GET", "/api/v1/videos?watched=true", "sam", None).await.1["total"], 0, "watched is the asker's");
+    assert_eq!(w.json("GET", "/api/v1/videos?sort=title", "sam", None).await.0, StatusCode::OK);
+    assert_eq!(w.json("GET", "/api/v1/videos?sort=random", "sam", None).await.0, StatusCode::BAD_REQUEST);
+    let sug = w.json("GET", "/api/v1/suggest?q=x", "sam", None).await.1;
+    assert_eq!(sug, json!({"channels": [], "videos": []}), "one letter: nothing yet");
+    let (s, _) = w.json("PUT", "/api/v1/videos/jNQXAC9IVRw/later", "sam", Some(json!({"later": true}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(w.json("GET", "/api/v1/later", "sam", None).await.1["items"][0]["id"], "jNQXAC9IVRw");
+    assert_eq!(w.json("GET", "/api/v1/videos/jNQXAC9IVRw", "sam", None).await.1["later"], true);
+    assert_eq!(w.json("GET", "/api/v1/later", "alex", None).await.1["total"], 0, "watch later is per user");
+    w.json("PUT", "/api/v1/videos/jNQXAC9IVRw/later", "sam", Some(json!({"later": false}))).await;
+    assert_eq!(w.json("GET", "/api/v1/videos/jNQXAC9IVRw", "sam", None).await.1["later"], false);
+    let (s, _) = w.json("POST", "/api/v1/videos/jNQXAC9IVRw/progress", "alex", Some(json!({"position_s": -1}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _, _) = w.call("PUT", "/api/v1/videos/jNQXAC9IVRw/watched", Some("alex"), Some(json!({"watched": true})), &[]).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert!(w.json("GET", "/api/v1/videos/jNQXAC9IVRw", "alex", None).await.1["me"]["watched_at"].is_string());
+
+    let st = w.json("GET", "/api/v1/stats", "alex", None).await.1;
+    assert_eq!((st["videos"].clone(), st["channels"].clone(), st["seconds"].clone()), (json!(1), json!(1), json!(19)));
+    let ch = w.json("GET", "/api/v1/channels", "alex", None).await.1;
+    assert_eq!(ch["items"][0]["videos"], 1);
+    assert_eq!(w.json("GET", "/api/v1/channels/UC4QobU6STFB0P71PMvOGN5A", "alex", None).await.1["name"], "jawed");
+}
+
+#[tokio::test]
+async fn search_speaks_tas_syntax() {
+    let w = world(&[]);
+    let r = w.json("GET", "/api/v1/search?q=elephants", "alex", None).await.1;
+    assert_eq!((r["scope"].clone(), r["videos"]["total"].clone()), (json!("all"), json!(1)));
+    let r = w.json("GET", "/api/v1/search?q=elephan", "alex", None).await.1;
+    assert_eq!(r["videos"]["total"], 1, "a word finds the longer words it starts");
+    let r = w.json("GET", "/api/v1/search?q=channel:jaw", "alex", None).await.1;
+    assert_eq!((r["channels"]["total"].clone(), r["videos"].clone()), (json!(1), Value::Null));
+    let r = w.json("GET", "/api/v1/search?q=video:%20channel:jawed%20active:no", "alex", None).await.1;
+    assert_eq!(r["videos"]["total"], 0, "jawed's video is still public");
+    let r = w.json("GET", "/api/v1/search?q=full:%20hello", "alex", None).await.1;
+    assert_eq!(r["transcripts"]["total"], 0);
+    assert!(r["notes"][0].as_str().unwrap_or_default().contains("still being built (0 of 1"), "{r}");
+    // The subtitle file appears and the indexer reads it (the server pokes its thread; here it runs directly).
+    let lib = tubekeep_files::Library::new(w._dir.path().join("library"));
+    std::fs::write(
+        lib.root.join(DIR).join(format!("{STEM}.en.vtt")),
+        "WEBVTT\n\n00:00:04.500 --> 00:00:06.000\nthe cool thing about these guys\n",
+    )
+    .expect("vtt");
+    let store = tubekeep_store::Store::open(&lib.index_db()).expect("store");
+    assert_eq!(tubekeep_jobs::index_transcripts(&lib, &store, &|| false).expect("index").indexed, 1);
+    let r = w.json("GET", "/api/v1/search?q=full:%20cool%20guy%20lang:en", "alex", None).await.1;
+    assert_eq!((r["transcripts"]["total"].clone(), r["notes"].clone()), (json!(1), json!([])), "{r}");
+    let hit = &r["transcripts"]["items"][0];
+    assert_eq!(
+        (hit["video"]["id"].clone(), hit["start_s"].clone(), hit["text"].clone()),
+        (json!("jNQXAC9IVRw"), json!(4.5), json!("the cool thing about these guys"))
+    );
+    assert_eq!(
+        w.json("GET", "/api/v1/search?q=full:%20cool%20source:auto", "alex", None).await.1["transcripts"]["total"],
+        0,
+        "a written track"
+    );
+    let r = w.json("GET", "/api/v1/search?q=channel:%20subscribed:no", "alex", None).await.1;
+    assert_eq!(
+        (r["channels"]["total"].clone(), r["notes"].clone()),
+        (json!(1), json!([])),
+        "no subscriptions: jawed is not subscribed; {r}"
+    );
+    let r = w.json("GET", "/api/v1/search?q=channel:%20subscribed:yes", "alex", None).await.1;
+    assert_eq!(r["channels"]["total"], 0);
+}
+
+#[tokio::test]
+async fn media_streams_with_ranges() {
+    let w = world(&[]);
+    let (s, h, b) = w.call("GET", "/media/jNQXAC9IVRw", Some("alex"), None, &[]).await;
+    assert_eq!((s, b.len()), (StatusCode::OK, 1000));
+    assert_eq!(h.get(header::ACCEPT_RANGES).map(|v| v.as_bytes()), Some(&b"bytes"[..]));
+    let (s, h, b) = w.call("GET", "/media/jNQXAC9IVRw", Some("alex"), None, &[("range", "bytes=100-199")]).await;
+    assert_eq!(s, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(b, media_bytes()[100..200].to_vec());
+    assert_eq!(h.get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()), Some("bytes 100-199/1000"));
+    let (s, _, _) = w.call("GET", "/media/jNQXAC9IVRw", Some("alex"), None, &[("range", "bytes=5000-")]).await;
+    assert_eq!(s, StatusCode::RANGE_NOT_SATISFIABLE);
+    let (s, _, b) = w.call("HEAD", "/media/jNQXAC9IVRw", Some("alex"), None, &[]).await;
+    assert_eq!((s, b.len()), (StatusCode::OK, 0));
+    assert_eq!(w.call("GET", "/media/jNQXAC9IVRw", None, None, &[]).await.0, StatusCode::UNAUTHORIZED, "media needs a user too");
+    let (s, _, b) = w.call("GET", "/thumb/jNQXAC9IVRw", Some("alex"), None, &[]).await;
+    assert_eq!((s, b), (StatusCode::OK, b"jpeg".to_vec()));
+    let (s, _, b) = w.call("GET", "/channel-art/UC4QobU6STFB0P71PMvOGN5A/poster", Some("alex"), None, &[]).await;
+    assert_eq!((s, b), (StatusCode::OK, b"avatar".to_vec()));
+    assert_eq!(w.call("GET", "/channel-art/UC4QobU6STFB0P71PMvOGN5A/banner", Some("alex"), None, &[]).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(w.call("GET", "/channel-art/UC4QobU6STFB0P71PMvOGN5A/..%2f..%2fx", Some("alex"), None, &[]).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(w.call("GET", "/media/aaaaaaaaaaa", Some("alex"), None, &[]).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn queue_and_runner() {
+    let w = world(&[]);
+    let (s, r) = w
+        .json("POST", "/api/v1/queue", "alex", Some(json!({"targets": ["https://youtu.be/dQw4w9WgXcQ", "jNQXAC9IVRw", "not a url", "https://www.youtube.com/@jawed"], "keep": "watch-later:3", "audio_only": true})))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(r["queued"], json!(["dQw4w9WgXcQ"]));
+    let reasons: Vec<&str> = r["skipped"].as_array().expect("skipped").iter().filter_map(|x| x["reason"].as_str()).collect();
+    assert_eq!(reasons.len(), 3, "{r}");
+    assert!(reasons.contains(&"already in the library"));
+    assert_eq!(
+        (r["run_refused"].clone(), r["later"].clone()),
+        (Value::Null, json!(true)),
+        "the old watch-later choice means the user's list"
+    );
+    let later = w.json("GET", "/api/v1/later", "alex", None).await.1;
+    assert_eq!(
+        (later["total"].clone(), later["items"][0]["id"].clone()),
+        (json!(1), json!("jNQXAC9IVRw")),
+        "the one in the library is on it at once; {later}"
+    );
+
+    // The runner picks it up; without yt-dlp the run stops with "needs a fix", the item untouched.
+    let mut status = Value::Null;
+    for _ in 0..100 {
+        status = w.json("GET", "/api/v1/tasks", "alex", None).await.1;
+        if status["last_end"]["reason"] == "needs_fix" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(status["last_end"]["reason"], "needs_fix", "{status}");
+    let q = w.json("GET", "/api/v1/queue", "alex", None).await.1;
+    assert_eq!(
+        (q[0]["id"].clone(), q[0]["state"].clone(), q[0]["added_by"].clone(), q[0]["keep"].clone()),
+        (json!("dQw4w9WgXcQ"), json!("pending"), json!("alex"), json!("archive")),
+        "every download is kept"
+    );
+    assert_eq!(q[0]["audio_only"], true);
+
+    assert_eq!(w.call("POST", "/api/v1/queue/dQw4w9WgXcQ/retry", Some("alex"), None, &[]).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(w.call("POST", "/api/v1/queue/aaaaaaaaaaa/retry", Some("alex"), None, &[]).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(w.call("DELETE", "/api/v1/queue/dQw4w9WgXcQ", Some("alex"), None, &[]).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(w.json("GET", "/api/v1/queue", "alex", None).await.1, json!([]));
+    assert_eq!(w.call("POST", "/api/v1/tasks/refresh", Some("alex"), Some(json!({"ids": ["bad"]})), &[]).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn events_start_with_the_status() {
+    let w = world(&[]);
+    let req = Request::builder().uri("/api/v1/events").header("remote-user", "alex").body(Body::empty()).expect("req");
+    let resp = w.router.clone().oneshot(req).await.expect("resp");
+    assert_eq!(resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()), Some("text/event-stream"));
+    let mut body = resp.into_body();
+    let frame = tokio::time::timeout(Duration::from_secs(2), body.frame()).await.expect("in time").expect("a frame").expect("ok");
+    let text = String::from_utf8(frame.into_data().expect("data").to_vec()).expect("utf8");
+    assert!(text.starts_with("event: status\ndata: {"), "{text}");
+}
+
+impl World {
+    /// Signs in; returns the cookie pair to send back.
+    async fn sign_in(&self, name: &str, password: &str) -> Result<String, StatusCode> {
+        let (s, h, _) = self.call("POST", "/api/v1/login", None, Some(json!({"name": name, "password": password})), &[]).await;
+        if s != StatusCode::OK {
+            return Err(s);
+        }
+        let set = h.get(header::SET_COOKIE).and_then(|v| v.to_str().ok()).expect("set-cookie").to_owned();
+        assert!(set.contains("HttpOnly") && set.contains("SameSite=Lax"), "{set}");
+        Ok(set.split(';').next().expect("pair").to_owned())
+    }
+
+    async fn as_cookie(&self, method: &str, uri: &str, cookie: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let (s, _, b) = self.call(method, uri, None, body, &[("cookie", cookie)]).await;
+        (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+    }
+}
+
+#[tokio::test]
+async fn built_in_login() {
+    let w = world_auth(Auth::Login);
+    let (_, _, b) = w.call("GET", "/api/v1/auth", None, None, &[]).await;
+    assert_eq!(serde_json::from_slice::<Value>(&b).expect("json"), json!({"mode": "login"}));
+    assert_eq!(
+        w.call("GET", "/api/v1/me", Some("root"), None, &[]).await.0,
+        StatusCode::UNAUTHORIZED,
+        "Remote-User is ignored in login mode"
+    );
+
+    assert_eq!(w.sign_in("root", "wrong-password").await, Err(StatusCode::UNAUTHORIZED));
+    assert_eq!(w.sign_in("nobody", "password-nobody").await, Err(StatusCode::UNAUTHORIZED));
+    let root = w.sign_in("root", "password-root").await.expect("root signs in");
+    assert_eq!(w.as_cookie("GET", "/api/v1/me", &root, None).await.1, json!({"name": "root", "admin": true}));
+    assert_eq!(w.as_cookie("GET", "/api/v1/videos", &root, None).await.0, StatusCode::OK);
+    assert_eq!(w.as_cookie("GET", "/api/v1/me", "tubekeep_session=forged", None).await.0, StatusCode::UNAUTHORIZED);
+    let (_, _, b) = w.call("GET", "/media/jNQXAC9IVRw", None, None, &[("cookie", &root), ("range", "bytes=0-9")]).await;
+    assert_eq!(b.len(), 10, "the cookie opens media too (the player's <video> sends it)");
+
+    // Accounts: administrators manage them; everyone may change their own password.
+    let (s, _) = w.as_cookie("POST", "/api/v1/users", &root, Some(json!({"name": "kim", "password": "password-kim"}))).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (s, _) = w.as_cookie("POST", "/api/v1/users", &root, Some(json!({"name": "kim", "password": "password-kim"}))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (s, _) = w.as_cookie("POST", "/api/v1/users", &root, Some(json!({"name": "lee", "password": "short"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "8 characters at least");
+    let users = w.as_cookie("GET", "/api/v1/users", &root, None).await.1;
+    assert_eq!(users.as_array().map(Vec::len), Some(3));
+    let sam = w.sign_in("sam", "password-sam").await.expect("sam");
+    assert_eq!(w.as_cookie("GET", "/api/v1/users", &sam, None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        w.as_cookie("PUT", "/api/v1/users/root/password", &sam, Some(json!({"password": "hijacked!!"}))).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        w.as_cookie("PUT", "/api/v1/users/sam/password", &sam, Some(json!({"password": "new-password-sam"}))).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(w.as_cookie("GET", "/api/v1/me", &sam, None).await.0, StatusCode::UNAUTHORIZED, "a new password ends the sessions");
+    assert!(w.sign_in("sam", "new-password-sam").await.is_ok());
+    assert_eq!(w.as_cookie("DELETE", "/api/v1/users/root", &root, None).await.0, StatusCode::CONFLICT, "not yourself");
+    assert_eq!(w.as_cookie("DELETE", "/api/v1/users/kim", &root, None).await.0, StatusCode::NO_CONTENT);
+
+    // Sign-out ends the session server-side and clears the cookie.
+    let (s, h, _) = w.call("POST", "/api/v1/logout", None, None, &[("cookie", &root)]).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert!(h.get(header::SET_COOKIE).and_then(|v| v.to_str().ok()).is_some_and(|c| c.contains("Max-Age=0")));
+    assert_eq!(w.as_cookie("GET", "/api/v1/me", &root, None).await.0, StatusCode::UNAUTHORIZED);
+
+    // Guessing: the fifth wrong password locks the name.
+    for _ in 0..5 {
+        assert_eq!(w.sign_in("root", "guess-guess").await, Err(StatusCode::UNAUTHORIZED));
+    }
+    assert_eq!(w.sign_in("root", "password-root").await, Err(StatusCode::TOO_MANY_REQUESTS), "locked even with the right password");
+}
+
+#[tokio::test]
+async fn proxy_mode_has_no_login() {
+    let w = world(&[]);
+    let (_, _, b) = w.call("GET", "/api/v1/auth", None, None, &[]).await;
+    assert_eq!(serde_json::from_slice::<Value>(&b).expect("json"), json!({"mode": "proxy"}));
+    assert_eq!(w.sign_in("root", "password-root").await, Err(StatusCode::CONFLICT));
+}
+
+impl World {
+    async fn as_bearer(&self, method: &str, uri: &str, token: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let auth = format!("Bearer {token}");
+        let (s, _, b) = self.call(method, uri, None, body, &[("authorization", &auth)]).await;
+        (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+    }
+}
+
+#[tokio::test]
+async fn api_tokens() {
+    let w = world_auth(Auth::Login);
+    let root = w.sign_in("root", "password-root").await.expect("root");
+    let sam = w.sign_in("sam", "password-sam").await.expect("sam");
+    let (s, made) = w.as_cookie("POST", "/api/v1/tokens", &sam, Some(json!({"label": "firefox"}))).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let token = made["token"].as_str().expect("secret shown once").to_owned();
+    assert!(token.starts_with("tk_"));
+
+    assert_eq!(w.as_bearer("GET", "/api/v1/me", &token, None).await.1, json!({"name": "sam", "admin": false}));
+    let (_, _, b) =
+        w.call("GET", "/media/jNQXAC9IVRw", None, None, &[("authorization", &format!("Token {token}")), ("range", "bytes=0-9")]).await;
+    assert_eq!(b.len(), 10, "TubeArchivist's `Token` scheme works too");
+    assert_eq!(w.as_bearer("DELETE", "/api/v1/videos/jNQXAC9IVRw", &token, None).await.0, StatusCode::FORBIDDEN, "the owner's rights");
+    assert_eq!(
+        w.as_bearer("POST", "/api/v1/tokens", &token, Some(json!({"label": "more"}))).await.0,
+        StatusCode::FORBIDDEN,
+        "tokens make no tokens"
+    );
+    let wrong = format!("{token}0");
+    assert_eq!(w.as_bearer("GET", "/api/v1/me", &wrong, None).await.0, StatusCode::UNAUTHORIZED);
+    let (s, _, _) = w.call("GET", "/api/v1/me", None, None, &[("authorization", &format!("Bearer {wrong}")), ("cookie", &sam)]).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "a bad token is not rescued by a good cookie");
+    let (s, _, _) = w.call("GET", "/api/v1/me", None, None, &[("authorization", "Bearer eyJ-not-ours"), ("cookie", &sam)]).await;
+    assert_eq!(s, StatusCode::OK, "another Authorization (a proxy's OpenID token) is not ours: the cookie decides");
+
+    let listed = w.as_cookie("GET", "/api/v1/tokens", &sam, None).await.1;
+    assert_eq!(listed[0]["label"], "firefox");
+    assert!(listed[0].get("token").is_none() && listed[0]["last_used_at"].is_string(), "{listed}");
+    assert_eq!(w.as_cookie("GET", "/api/v1/tokens?all=true", &sam, None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(w.as_cookie("GET", "/api/v1/tokens?all=true", &root, None).await.1.as_array().map(Vec::len), Some(1));
+
+    assert_eq!(
+        w.as_bearer("PUT", "/api/v1/users/sam/password", &token, Some(json!({"password": "taken-over!!"}))).await.0,
+        StatusCode::FORBIDDEN,
+        "a token changes no password"
+    );
+    // A new password keeps tokens; revoking is one by one.
+    assert_eq!(
+        w.as_cookie("PUT", "/api/v1/users/sam/password", &sam, Some(json!({"password": "new-password-sam"}))).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(w.as_bearer("GET", "/api/v1/me", &token, None).await.0, StatusCode::OK, "a new password keeps tokens");
+    let id = listed[0]["id"].as_i64().expect("id");
+    assert_eq!(
+        w.as_cookie("DELETE", &format!("/api/v1/tokens/{id}"), &root, None).await.0,
+        StatusCode::NO_CONTENT,
+        "an admin revokes anyone's"
+    );
+    assert_eq!(w.as_bearer("GET", "/api/v1/me", &token, None).await.0, StatusCode::UNAUTHORIZED, "revoked");
+}
+
+#[tokio::test]
+async fn api_tokens_in_proxy_mode() {
+    let w = world(&["alex"]);
+    let (s, made) = w.json("POST", "/api/v1/tokens", "sam", Some(json!({"label": "script"}))).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let token = made["token"].as_str().expect("token").to_owned();
+    assert_eq!(w.as_bearer("GET", "/api/v1/me", &token, None).await.1, json!({"name": "sam", "admin": false}), "no account needed");
+    let (s, _, b) = w.call("GET", "/api/v1/me", Some("alex"), None, &[("authorization", &format!("Bearer {token}"))]).await;
+    assert_eq!(
+        (s, serde_json::from_slice::<Value>(&b).expect("json")["name"].clone()),
+        (StatusCode::OK, json!("sam")),
+        "the token wins over the header"
+    );
+    let (s, _, b) = w.call("GET", "/api/v1/me", Some("alex"), None, &[("authorization", "Bearer eyJ-authelia")]).await;
+    assert_eq!(
+        (s, serde_json::from_slice::<Value>(&b).expect("json")["name"].clone()),
+        (StatusCode::OK, json!("alex")),
+        "the proxy's own bearer: the header decides"
+    );
+
+    // A queue token adds to the queue and reads it; nothing else.
+    let (s, made) = w.json("POST", "/api/v1/tokens", "alex", Some(json!({"label": "laptop", "scope": "queue"}))).await;
+    assert_eq!((s, made["scope"].clone()), (StatusCode::CREATED, json!("queue")));
+    let q = made["token"].as_str().expect("token").to_owned();
+    let (s, added) = w.as_bearer("POST", "/api/v1/queue", &q, Some(json!({"targets": ["jNQXAC9IVRw"], "run": false}))).await;
+    assert_eq!((s, added["skipped"][0]["reason"].clone()), (StatusCode::OK, json!("already in the library")));
+    assert_eq!(w.as_bearer("GET", "/api/v1/queue", &q, None).await.0, StatusCode::OK);
+    assert_eq!(w.as_bearer("GET", "/api/v1/tasks", &q, None).await.0, StatusCode::OK);
+    assert_eq!(w.as_bearer("DELETE", "/api/v1/videos/jNQXAC9IVRw", &q, None).await.0, StatusCode::FORBIDDEN, "cannot delete");
+    assert_eq!(w.as_bearer("GET", "/api/v1/videos", &q, None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(w.json("POST", "/api/v1/tokens", "alex", Some(json!({"label": "x", "scope": "root"}))).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn the_user_header_only_from_a_trusted_proxy() {
+    let trusted = vec!["10.88.0.0/16".parse().expect("cidr")];
+    let w = world_auth(Auth::Proxy(Proxy { trusted, ..Proxy::default() }));
+    let from = |ip: [u8; 4]| axum::extract::ConnectInfo(std::net::SocketAddr::from((ip, 40000)));
+    for (peer, want) in [(from([10, 88, 0, 5]), StatusCode::OK), (from([10, 0, 0, 9]), StatusCode::UNAUTHORIZED)] {
+        let req = Request::builder().uri("/api/v1/me").header("remote-user", "alex").extension(peer).body(Body::empty()).expect("req");
+        assert_eq!(w.router.clone().oneshot(req).await.expect("resp").status(), want, "{:?}", peer.0);
+    }
+    let (s, _, _) = w.call("GET", "/api/v1/me", Some("alex"), None, &[]).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "no known peer: not the proxy");
+}
+
+#[tokio::test]
+async fn delete_and_ignore() {
+    let w = world(&["alex"]);
+    assert_eq!(w.json("DELETE", "/api/v1/videos/jNQXAC9IVRw", "sam", None).await.0, StatusCode::FORBIDDEN, "administrators only");
+    let (s, b) = w.json("DELETE", "/api/v1/videos/jNQXAC9IVRw?ignore=true", "alex", None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let files = b["removed_files"].as_array().expect("files");
+    assert!(files.iter().any(|f| f.as_str().is_some_and(|f| f.ends_with(".mkv"))), "{b}");
+    assert_eq!((b["ignored"].clone(), b["warning"].clone()), (json!(true), Value::Null));
+
+    assert_eq!(w.json("GET", "/api/v1/videos/jNQXAC9IVRw", "alex", None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(w.call("GET", "/media/jNQXAC9IVRw", Some("alex"), None, &[]).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(w.json("GET", "/api/v1/stats", "alex", None).await.1["videos"], 0);
+    assert_eq!(w.json("DELETE", "/api/v1/videos/jNQXAC9IVRw", "alex", None).await.0, StatusCode::NOT_FOUND, "already gone");
+
+    // Ignored: adding it again is refused until a retry.
+    let q = w.json("GET", "/api/v1/queue", "alex", None).await.1;
+    assert_eq!(q[0]["state"], "ignored", "{q}");
+    let (_, added) = w.json("POST", "/api/v1/queue", "alex", Some(json!({"targets": ["jNQXAC9IVRw"], "run": false}))).await;
+    assert!(
+        added["queued"].as_array().is_some_and(Vec::is_empty)
+            && added["skipped"][0]["reason"].as_str().is_some_and(|r| r.contains("ignored")),
+        "{added}"
+    );
+    assert_eq!(w.json("POST", "/api/v1/queue/jNQXAC9IVRw/retry", "alex", None).await.0, StatusCode::NO_CONTENT);
+    let q = w.json("GET", "/api/v1/queue", "alex", None).await.1;
+    assert_eq!(q[0]["state"], "pending", "{q}");
+}
+
+#[tokio::test]
+async fn the_ui_is_served_and_the_api_stays_json() {
+    let w = world(&[]);
+    for path in ["/", "/watch/jNQXAC9IVRw", "/channel/UC4QobU6STFB0P71PMvOGN5A?kind=short"] {
+        let (s, h, b) = w.call("GET", path, None, None, &[]).await;
+        assert_eq!(s, StatusCode::OK, "{path}");
+        assert!(h[header::CONTENT_TYPE].to_str().is_ok_and(|c| c.starts_with("text/html")), "{path}");
+        assert_eq!(h[header::CACHE_CONTROL], "no-cache", "the app page is never cached: an upgrade shows at once");
+        assert!(String::from_utf8_lossy(&b).contains("tubekeep"));
+    }
+    let (s, h, b) = w.call("GET", "/api/v1/no-such-route", Some("alex"), None, &[]).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert!(h[header::CONTENT_TYPE].to_str().is_ok_and(|c| c.contains("json")), "an unknown API route is not the app page");
+    assert!(serde_json::from_slice::<Value>(&b).is_ok_and(|v| v["error"].is_string()));
+    assert_eq!(
+        w.call("GET", "/assets/index-gone.js", None, None, &[]).await.0,
+        StatusCode::NOT_FOUND,
+        "a missing asset is not the app page"
+    );
+}
+
+#[tokio::test]
+async fn watch_page_sidecars() {
+    let w = world(&[]);
+    let dir = w._dir.path().join("library").join(DIR);
+    let zst = |suffix: &str, v: Value| {
+        std::fs::write(dir.join(format!("{STEM}{suffix}")), zstd::encode_all(v.to_string().as_bytes(), 3).expect("zstd")).expect("write")
+    };
+
+    // Nothing kept yet: empty answers, not errors.
+    assert_eq!(
+        w.json("GET", "/api/v1/videos/jNQXAC9IVRw/timeline", "alex", None).await,
+        (StatusCode::OK, json!({"chapters": [], "heatmap": []}))
+    );
+    assert_eq!(w.json("GET", "/api/v1/videos/jNQXAC9IVRw/comments", "alex", None).await, (StatusCode::OK, json!([])));
+    assert_eq!(w.json("GET", "/api/v1/videos/jNQXAC9IVRw/live_chat", "alex", None).await, (StatusCode::OK, json!([])));
+    assert_eq!(w.json("GET", "/api/v1/videos/aaaaaaaaaaa/comments", "alex", None).await.0, StatusCode::NOT_FOUND);
+
+    zst(
+        ".info.json.zst",
+        json!({"chapters": [{"start_time": 0, "end_time": 5, "title": "Intro"}], "heatmap": [{"start_time": 0, "end_time": 1, "value": 0.5}]}),
+    );
+    zst(
+        ".comments.json.zst",
+        json!([{"id": "a", "parent": "root", "author": "@zoo", "text": "hi", "like_count": 3}, {"id": "b", "parent": "a", "author": "@jawed", "text": "yo"}]),
+    );
+    let t = w.json("GET", "/api/v1/videos/jNQXAC9IVRw/timeline", "alex", None).await.1;
+    assert_eq!((t["chapters"][0]["title"].clone(), t["heatmap"][0]["value"].clone()), (json!("Intro"), json!(0.5)));
+    let c = w.json("GET", "/api/v1/videos/jNQXAC9IVRw/comments", "alex", None).await.1;
+    assert_eq!((c[0]["parent"].clone(), c[1]["parent"].clone()), (Value::Null, json!("a")));
+
+    let v = w.json("GET", "/api/v1/videos/jNQXAC9IVRw", "alex", None).await.1;
+    assert_eq!(v["subtitles"][0]["url"], "/subs/jNQXAC9IVRw/en.vtt");
+    assert_eq!(w.call("GET", "/subs/jNQXAC9IVRw/en.vtt", Some("alex"), None, &[]).await.0, StatusCode::NOT_FOUND, "not converted yet");
+    std::fs::write(dir.join(format!("{STEM}.en.vtt")), "WEBVTT\n\n00:00.000 --> 00:01.000\nhello\n").expect("vtt");
+    let (s, h, b) = w.call("GET", "/subs/jNQXAC9IVRw/en.vtt", Some("alex"), None, &[]).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(h[header::CONTENT_TYPE].to_str().is_ok_and(|c| c.starts_with("text/vtt")), "{:?}", h[header::CONTENT_TYPE]);
+    assert!(b.starts_with(b"WEBVTT"));
+    assert_eq!(w.call("GET", "/subs/jNQXAC9IVRw/..%2Fx.vtt", Some("alex"), None, &[]).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(w.call("GET", "/subs/jNQXAC9IVRw/en.vtt", None, None, &[]).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn library_settings() {
+    let w = world(&["root"]);
+    let (s, v) = w.json("GET", "/api/v1/settings", "root", None).await;
+    assert_eq!((s, v["downloads"]["comments"]["max"].clone()), (StatusCode::OK, json!(1000)), "defaults before any file");
+    assert_eq!(w.json("GET", "/api/v1/settings", "alex", None).await.0, StatusCode::FORBIDDEN);
+    let (s, v) =
+        w.json("PUT", "/api/v1/settings", "root", Some(json!({"downloads": {"comments": {"max": 3000, "deep_max": 20000}}}))).await;
+    assert_eq!((s, v["downloads"]["comments"]["replies_per_thread"].clone()), (StatusCode::OK, json!(10)), "missing keys: defaults");
+    assert_eq!(w.json("GET", "/api/v1/settings", "root", None).await.1["downloads"]["comments"]["max"], 3000);
+    let (s, v) = w.json("PUT", "/api/v1/settings", "root", Some(json!({"downloads": {"comments": {"max": 3000, "deep_max": 10}}}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(v["error"].as_str().is_some_and(|e| e.contains("deep_max")));
+    assert_eq!(w.json("PUT", "/api/v1/settings", "alex", Some(json!({}))).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn jellyfin_is_for_administrators_and_says_what_is_missing() {
+    let w = world(&["root"]);
+    assert_eq!(w.json("GET", "/api/v1/jellyfin", "alex", None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(w.json("POST", "/api/v1/jellyfin/sync", "alex", None).await.0, StatusCode::FORBIDDEN);
+    let (s, v) = w.json("GET", "/api/v1/jellyfin", "root", None).await;
+    assert_eq!((s, v["last"].clone(), v["token_env"].clone()), (StatusCode::OK, json!(null), json!("TUBEKEEP_JELLYFIN_TOKEN")));
+    let (s, v) = w.json("POST", "/api/v1/jellyfin/sync", "root", None).await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY);
+    assert!(v["error"].as_str().is_some_and(|e| e.contains("address")), "{v}");
+    let (s, _) = w.json("PUT", "/api/v1/settings", "root", Some(json!({"jellyfin": {"url": "jellyfin:8096"}}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "an address without http://");
+}
+
+#[tokio::test]
+async fn subscriptions() {
+    let w = world(&["root"]);
+    assert_eq!(
+        w.json("POST", "/api/v1/subscriptions", "alex", Some(json!({"target": "@jawed"}))).await.0,
+        StatusCode::FORBIDDEN,
+        "admins only"
+    );
+    let (s, v) = w
+        .json(
+            "POST",
+            "/api/v1/subscriptions",
+            "root",
+            Some(json!({"target": "https://www.youtube.com/@jawed", "keep": "watch-later", "limits": {"shorts": "off", "streams": "off"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        (
+            v["subscription"]["id"].clone(),
+            v["subscription"]["name"].clone(),
+            v["subscription"]["keep"]["keep"].clone(),
+            v["existed"].clone()
+        ),
+        (json!("UC4QobU6STFB0P71PMvOGN5A"), json!("jawed"), json!("archive"), json!(false)),
+        "the handle resolved to the channel id"
+    );
+    assert_eq!(v["subscription"]["limits"], json!({"shorts": "off", "streams": "off"}), "one listing: no pause in this test");
+    let again = w.json("POST", "/api/v1/subscriptions", "root", Some(json!({"target": "UC4QobU6STFB0P71PMvOGN5A"}))).await.1;
+    assert_eq!(again["existed"], true);
+
+    // The scan it started queued the one new video (the zoo is in the library); then the runner tried it.
+    let mut queued = Value::Null;
+    for _ in 0..100 {
+        queued = w.json("GET", "/api/v1/queue", "alex", None).await.1;
+        if queued.as_array().is_some_and(|q| !q.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        (queued[0]["id"].clone(), queued[0]["keep"].clone()),
+        (json!("dQw4w9WgXcQ"), json!("archive")),
+        "every download is kept; {queued}"
+    );
+
+    let mut list = Value::Null;
+    for _ in 0..100 {
+        list = w.json("GET", "/api/v1/subscriptions", "alex", None).await.1;
+        if !list["subscriptions"][0]["scanned_at"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(list["defaults"]["videos"], 50);
+    let sub = &list["subscriptions"][0];
+    assert_eq!((sub["last_added"].clone(), sub["last_error"].clone()), (json!(1), Value::Null), "{sub}");
+
+    let (s, v) = w
+        .json(
+            "PATCH",
+            "/api/v1/subscriptions/UC4QobU6STFB0P71PMvOGN5A",
+            "root",
+            Some(json!({"active": false, "limits": {"videos": "all"}})),
+        )
+        .await;
+    assert_eq!((s, v["active"].clone(), v["limits"]["videos"].clone()), (StatusCode::OK, json!(false), json!("all")));
+    assert_eq!(w.call("POST", "/api/v1/subscriptions/scan", Some("root"), None, &[]).await.0, StatusCode::ACCEPTED);
+    assert_eq!(w.json("POST", "/api/v1/subscriptions", "root", Some(json!({"target": "not a url"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        w.json("POST", "/api/v1/subscriptions", "root", Some(json!({"target": "UCuAXFkgsw1L7xaCfnd5JJOw"}))).await.0,
+        StatusCode::BAD_GATEWAY,
+        "YouTube (here: no yt-dlp) could not be asked"
+    );
+    assert_eq!(w.call("DELETE", "/api/v1/subscriptions/UC4QobU6STFB0P71PMvOGN5A", Some("root"), None, &[]).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(w.call("DELETE", "/api/v1/subscriptions/UC4QobU6STFB0P71PMvOGN5A", Some("root"), None, &[]).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn cookies_file() {
+    let w = world(&["root"]);
+    assert_eq!(w.json("GET", "/api/v1/settings/cookies", "root", None).await.1["present"], false);
+    assert_eq!(w.json("GET", "/api/v1/settings/cookies", "alex", None).await.0, StatusCode::FORBIDDEN);
+    let file = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1999999999\tSID\tsecret\n";
+    let put = |body: &'static str| {
+        Request::builder().method("PUT").uri("/api/v1/settings/cookies").header("remote-user", "root").body(Body::from(body)).expect("req")
+    };
+    let resp = w.router.clone().oneshot(put("hello")).await.expect("resp");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let resp = w.router.clone().oneshot(put(file)).await.expect("resp");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let v = w.json("GET", "/api/v1/settings/cookies", "root", None).await.1;
+    assert_eq!((v["present"].clone(), v["youtube_cookies"].clone()), (json!(true), json!(1)));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(w._dir.path().join("library/.tubekeep/cookies.txt")).expect("written").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "owner only");
+    }
+    assert_eq!(w.call("DELETE", "/api/v1/settings/cookies", Some("root"), None, &[]).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(w.json("GET", "/api/v1/settings/cookies", "root", None).await.1["present"], false);
+}
+
+#[tokio::test]
+async fn playlists_own_and_youtubes() {
+    let w = world(&[]);
+    let (s, made) = w.json("POST", "/api/v1/playlists", "sam", Some(json!({"title": "  Zoo  ", "videos": ["jNQXAC9IVRw"]}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    let id = made["id"].as_str().expect("id").to_owned();
+    assert!(id.starts_with("tk-"));
+    let (s, one) = w.json("GET", &format!("/api/v1/playlists/{id}"), "sam", None).await;
+    assert_eq!((s, one["title"].as_str(), one["mine"].as_bool()), (StatusCode::OK, Some("Zoo"), Some(true)));
+    assert_eq!(one["entries"][0]["card"]["id"], "jNQXAC9IVRw");
+    assert_eq!(w.json("GET", &format!("/api/v1/playlists/{id}"), "alex", None).await.0, StatusCode::NOT_FOUND, "another's is invisible");
+    assert_eq!(w.json("GET", "/api/v1/videos/jNQXAC9IVRw", "sam", None).await.1["playlists"][0]["title"], "Zoo");
+    let (s, _) = w.json("PUT", &format!("/api/v1/playlists/{id}/items"), "alex", Some(json!({"videos": []}))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = w.json("PUT", &format!("/api/v1/playlists/{id}/items"), "sam", Some(json!({"videos": ["aaaaaaaaaaa"]}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "not in the library");
+    let (s, _) = w.json("PATCH", &format!("/api/v1/playlists/{id}"), "sam", Some(json!({"title": "Renamed"}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(w.json("GET", "/api/v1/playlists", "sam", None).await.1[0]["title"], "Renamed");
+    let r = w.json("GET", "/api/v1/search?q=playlist:%20renam", "sam", None).await.1;
+    assert_eq!(
+        (r["playlists"]["total"].clone(), r["playlists"]["items"][0]["id"].clone(), r["notes"].clone()),
+        (json!(1), json!(id), json!([])),
+        "{r}"
+    );
+    assert_eq!(
+        w.json("GET", "/api/v1/search?q=playlist:%20renamed", "alex", None).await.1["playlists"]["total"],
+        0,
+        "another's is not found"
+    );
+    assert_eq!(w.json("GET", "/api/v1/search?q=playlist:%20nothing", "sam", None).await.1["playlists"]["total"], 0);
+    assert_eq!(w.json("POST", "/api/v1/playlists", "sam", Some(json!({"title": " "}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(w.json("DELETE", &format!("/api/v1/playlists/{id}"), "sam", None).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(w.json("GET", "/api/v1/playlists", "sam", None).await.1, json!([]));
+}
+
+#[tokio::test]
+async fn everyone_adds_administrators_remove() {
+    let w = world(&["root"]);
+    let (s, r) = w.json("POST", "/api/v1/queue", "alex", Some(json!({"targets": ["dQw4w9WgXcQ"], "later": true, "run": false}))).await;
+    assert_eq!((s, r["queued"].clone()), (StatusCode::OK, json!(["dQw4w9WgXcQ"])), "a user adds: {r}");
+    assert_eq!(
+        w.call("DELETE", "/api/v1/queue/dQw4w9WgXcQ", Some("alex"), None, &[]).await.0,
+        StatusCode::FORBIDDEN,
+        "but does not remove"
+    );
+    assert_eq!(w.call("DELETE", "/api/v1/videos/jNQXAC9IVRw", Some("alex"), None, &[]).await.0, StatusCode::FORBIDDEN, "nor delete");
+    assert_eq!(w.call("POST", "/api/v1/tasks/stop", Some("alex"), None, &[]).await.0, StatusCode::FORBIDDEN);
+    let again = w.json("POST", "/api/v1/queue", "root", Some(json!({"targets": ["dQw4w9WgXcQ"], "run": false}))).await.1;
+    assert_eq!(again["skipped"][0]["reason"], "already in the queue");
+}

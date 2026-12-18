@@ -1,0 +1,195 @@
+<script>
+  // The shell: top bar (search, add, tasks, you), the left column (places, channels), the page, and on a phone the
+  // bottom tabs. Signed out → the sign-in page instead. Layout: docs/UI.md.
+  import Icon from "./lib/Icon.svelte";
+  import Avatar from "./lib/Avatar.svelte";
+  import { get, qs } from "./lib/api.js";
+  import { go, param, route } from "./lib/router.svelte.js";
+  import { loadSession, session } from "./lib/session.svelte.js";
+  import { settings, setSetting } from "./lib/settings.svelte.js";
+  import { connectTasks, tasks } from "./lib/tasks.svelte.js";
+  import Home from "./pages/Home.svelte";
+  import Library from "./pages/Library.svelte";
+  import History from "./pages/History.svelte";
+  import Later from "./pages/Later.svelte";
+  import Playlists from "./pages/Playlists.svelte";
+  import Playlist from "./pages/Playlist.svelte";
+  import Channels from "./pages/Channels.svelte";
+  import Channel from "./pages/Channel.svelte";
+  import Search from "./pages/Search.svelte";
+  import Watch from "./pages/Watch.svelte";
+  import Downloads from "./pages/Downloads.svelte";
+  import Subscriptions from "./pages/Subscriptions.svelte";
+  import Settings from "./pages/Settings.svelte";
+  import Login from "./pages/Login.svelte";
+  import Share from "./pages/Share.svelte";
+
+  loadSession();
+  const signedIn = $derived(session.ready && session.me && !session.signedOut);
+  let channels = $state([]);
+  let stats = $state(null);
+  $effect(() => {
+    if (!signedIn) return;
+    connectTasks();
+    tasks.changes;
+    get("/channels?size=50").then((p) => (channels = p.items), () => {});
+    get("/stats").then((s) => (stats = s), () => {});
+  });
+
+  // path → [page, props]
+  const view = $derived.by(() => {
+    const p = route.path;
+    let m;
+    if (p === "/") return [Home, {}];
+    if (p === "/library") return [Library, {}];
+    if (p === "/gone") return [Library, { gone: true }];
+    if (p === "/history") return [History, {}];
+    if (p === "/later") return [Later, {}];
+    if (p === "/playlists") return [Playlists, {}];
+    if ((m = p.match(/^\/playlist\/([^/]+)$/))) return [Playlist, { id: decodeURIComponent(m[1]) }];
+    if (p === "/channels") return [Channels, {}];
+    if ((m = p.match(/^\/channel\/([^/]+)$/))) return [Channel, { id: decodeURIComponent(m[1]) }];
+    if ((m = p.match(/^\/watch\/([\w-]{11})$/))) return [Watch, { id: m[1] }];
+    if (p === "/search") return [Search, {}];
+    if (p === "/downloads") return [Downloads, {}];
+    if (p === "/subscriptions") return [Subscriptions, {}];
+    if (p === "/settings") return [Settings, {}];
+    if (p === "/share") return [Share, {}];
+    return [null, {}];
+  });
+
+  const places = $derived([
+    ["home", "Home", "/", null],
+    ["library", "Library", "/library", stats?.videos],
+    ["channels", "Channels", "/channels", stats?.channels],
+    ["subs", "Subscriptions", "/subscriptions", null],
+    ["list", "Playlists", "/playlists", null],
+    ["clock", "Watch later", "/later", null],
+    ["history", "History", "/history", null],
+    ["gone", "Gone from YouTube", "/gone", stats?.gone || null],
+    ["download", "Downloads", "/downloads", stats ? stats.queue_pending + stats.queue_failed || null : null],
+    ["settings", "Settings", "/settings", null],
+  ]);
+  const here = (href) => (href === "/" ? route.path === "/" : route.path.startsWith(href));
+
+  let q = $state("");
+  let box = $state();
+  $effect(() => {
+    if (route.path === "/search") q = param("q") || "";
+  });
+  function search(e) {
+    e.preventDefault();
+    open = false;
+    if (q.trim()) go(`/search${qs({ q: q.trim() })}`);
+  }
+
+  // Suggestions while typing: channels and titles, a quarter second after the last key.
+  let sug = $state({ channels: [], videos: [] });
+  let open = $state(false);
+  let timer;
+  function typed() {
+    open = true;
+    clearTimeout(timer);
+    const text = q.trim();
+    if (text.length < 2) {
+      sug = { channels: [], videos: [] };
+      return;
+    }
+    timer = setTimeout(async () => {
+      try {
+        const r = await get(`/suggest${qs({ q: text })}`);
+        if (q.trim() === text) sug = r;
+      } catch {
+        sug = { channels: [], videos: [] };
+      }
+    }, 250);
+  }
+  function choose(href) {
+    open = false;
+    go(href);
+  }
+  const showSug = $derived(open && (sug.channels.length > 0 || sug.videos.length > 0));
+  function keys(e) {
+    const t = e.target;
+    if (e.key === "/" && !(t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t.isContentEditable)) {
+      e.preventDefault();
+      box?.focus();
+    }
+  }
+  const running = $derived(!!tasks.status?.running);
+</script>
+
+<svelte:window onkeydown={keys} />
+
+{#if !session.ready}
+  <div class="tk-splash"></div>
+{:else if session.error && !session.me}
+  <div class="tk-login"><p class="tk-error">{session.error}</p><button class="tk-btn" onclick={() => location.reload()}>Try again</button></div>
+{:else if !signedIn}
+  <Login />
+{:else}
+  <div class="tk-app" class:collapsed={settings.navCollapsed}>
+    <header class="tk-top">
+      <div class="tk-brand">
+        <button class="tk-icon-btn" aria-label="Menu" onclick={() => setSetting("navCollapsed", !settings.navCollapsed)}><Icon name="menu" /></button>
+        <a href="/" class="tk-home"><span class="tk-logo"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z" fill="currentColor" /></svg></span>tubekeep</a>
+      </div>
+      <form class="tk-search" onsubmit={search} role="search">
+        <Icon name="search" size={16} />
+        <input bind:this={box} bind:value={q} oninput={typed} onfocus={() => (open = true)} onblur={() => (open = false)}
+          onkeydown={(e) => e.key === "Escape" && (open = false)} placeholder="Search the library and channels" aria-label="Search" autocomplete="off" />
+        <span class="tk-kbd">/</span>
+        {#if showSug}
+          <ul class="tk-suggest" role="listbox">
+            {#each sug.channels as c (c.id)}
+              <li role="option" aria-selected="false"><button type="button" onmousedown={(e) => { e.preventDefault(); choose(`/channel/${encodeURIComponent(c.id)}`); }}><Icon name="channels" size={14} />{c.name}</button></li>
+            {/each}
+            {#each sug.videos as v (v.id)}
+              <li role="option" aria-selected="false"><button type="button" onmousedown={(e) => { e.preventDefault(); choose(`/watch/${v.id}`); }}><Icon name="play" size={14} />{v.name}</button></li>
+            {/each}
+          </ul>
+        {/if}
+      </form>
+      <div class="tk-actions">
+        <a class="tk-btn primary" href="/downloads#add"><Icon name="plus" size={16} /> Add</a>
+        <a class="tk-icon-btn" href="/search" aria-label="Search" data-phone><Icon name="search" /></a>
+        <a class="tk-icon-btn" href="/downloads" aria-label="Downloads" title={running ? "Something is running" : "Downloads"}>
+          <Icon name="tasks" />{#if running}<span class="tk-badge tk-spin">•</span>{/if}
+        </a>
+        <a class="tk-icon-btn" href="/settings" aria-label="Settings" title={session.me.name}><Avatar id={session.me.name} name={session.me.name} size={30} /></a>
+      </div>
+    </header>
+
+    <nav class="tk-nav">
+      {#each places as [icon, label, href, count]}
+        <a {href} class:on={here(href)}><Icon name={icon} /><span class="label">{label}</span>{#if count}<span class="count">{count}</span>{/if}</a>
+      {/each}
+      {#if channels.length}
+        <hr />
+        <h6>Channels</h6>
+        {#each channels as c (c.id)}
+          <a href={`/channel/${c.id}`} class:on={route.path === `/channel/${c.id}`}><Avatar id={c.id} name={c.name} size={22} /><span class="label">{c.name}</span></a>
+        {/each}
+      {/if}
+    </nav>
+
+    <main class="tk-main">
+      <div class="tk-content">
+        {#if view[0]}
+          {@const Page = view[0]}
+          <Page {...view[1]} />
+        {:else}
+          <p class="tk-empty">No such page. <a class="tk-link" href="/">Home</a></p>
+        {/if}
+      </div>
+    </main>
+
+    <nav class="tk-tabs">
+      <a href="/" class:on={route.path === "/"}><Icon name="home" /><span>Home</span></a>
+      <a href="/library" class:on={here("/library")}><Icon name="library" /><span>Library</span></a>
+      <a href="/downloads#add" class="add" aria-label="Add videos"><span class="b"><Icon name="plus" /></span></a>
+      <a href="/channels" class:on={here("/channel")}><Icon name="channels" /><span>Channels</span></a>
+      <a href="/downloads" class:on={here("/downloads")}><Icon name="download" /><span>Queue</span></a>
+    </nav>
+  </div>
+{/if}

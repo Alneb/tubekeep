@@ -1,0 +1,26 @@
+[package]
+name = "tubekeep-jobs"
+description = "The download runner: one worker over the SQLite queue, with stop, progress events and typed retries."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+rust-version.workspace = true
+
+[dependencies]
+tubekeep-core.workspace = true
+tubekeep-ytdlp.workspace = true
+tubekeep-files.workspace = true
+tubekeep-store.workspace = true
+tubekeep-net.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+jiff.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
