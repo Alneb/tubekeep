@@ -89,8 +89,19 @@ pub fn run(library: &Library, db: &Path, dry_run: bool) -> Result<Value, String>
                     p.error.as_ref().map(|e| format!(" — {e}")).unwrap_or_default()
                 );
             }
+            for p in result.as_ref().map(Vec::as_slice).unwrap_or_default() {
+                if let Some(e) = &p.error {
+                    tubekeep_core::problems::report("jellyfin", format!("{} ↔ {}: {e}", p.tubekeep, p.jellyfin), vec![]);
+                } else if !p.failed.is_empty() {
+                    tubekeep_core::problems::report(
+                        "jellyfin",
+                        format!("{} ↔ {}: {} changes failed", p.tubekeep, p.jellyfin, p.failed.len()),
+                        vec![],
+                    );
+                }
+            }
             if let Err(e) = &result {
-                eprintln!("[jellyfin] {e}");
+                tubekeep_core::problems::report("jellyfin", e.to_string(), vec![]);
             }
         }
         result.map(|_| report)
@@ -117,11 +128,11 @@ pub fn scan_after_downloads(library: &Library) {
         });
         match result {
             Ok(()) => eprintln!("[jellyfin] asked Jellyfin to scan for the new videos"),
-            Err(e) => eprintln!("[jellyfin] scan request: {e}"),
+            Err(e) => tubekeep_core::problems::report("jellyfin", format!("scan request: {e}"), vec![]),
         }
     });
     if let Err(e) = spawned {
-        eprintln!("[jellyfin] {e}");
+        tubekeep_core::problems::report("jellyfin", e.to_string(), vec![]);
     }
 }
 

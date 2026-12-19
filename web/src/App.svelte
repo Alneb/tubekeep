@@ -7,7 +7,7 @@
   import { go, param, route } from "./lib/router.svelte.js";
   import { loadSession, session } from "./lib/session.svelte.js";
   import { settings, setSetting } from "./lib/settings.svelte.js";
-  import { connectTasks, tasks, trouble } from "./lib/tasks.svelte.js";
+  import { connectTasks, tasks, trouble, unseenProblems } from "./lib/tasks.svelte.js";
   import Home from "./pages/Home.svelte";
   import Library from "./pages/Library.svelte";
   import History from "./pages/History.svelte";
@@ -23,6 +23,7 @@
   import Settings from "./pages/Settings.svelte";
   import Login from "./pages/Login.svelte";
   import Share from "./pages/Share.svelte";
+  import Problems from "./pages/Problems.svelte";
 
   loadSession();
   const signedIn = $derived(session.ready && session.me && !session.signedOut);
@@ -66,6 +67,7 @@
     if (p === "/subscriptions") return [Subscriptions, {}];
     if (p === "/settings") return [Settings, {}];
     if (p === "/share") return [Share, {}];
+    if (p === "/problems") return [Problems, {}];
     return [null, {}];
   });
 
@@ -141,6 +143,7 @@
   }
   // A stopped runner is said on every page (administrators can fix it), until dismissed or something new happens.
   const stuck = $derived(trouble(tasks.status));
+  const unseen = $derived(unseenProblems(tasks.status));
   let dismissed = $state(localStorage.getItem("tubekeep-dismissed-trouble"));
   function dismiss() {
     dismissed = stuck?.key ?? null;
@@ -188,6 +191,11 @@
         <a class="tk-icon-btn" href="/downloads" aria-label="Downloads" title={running ? "Something is running" : stuck ? stuck.title : "Downloads"}>
           <Icon name="tasks" />{#if running}<span class="tk-badge tk-spin">•</span>{:else if stuck}<span class="tk-badge tk-bad" title={stuck.title}>!</span>{/if}
         </a>
+        {#if session.me.admin && unseen}
+          <a class="tk-icon-btn" href="/problems" aria-label={`${unseen} new problems`} title={`${unseen} new ${unseen === 1 ? "problem" : "problems"} in the background`}>
+            <Icon name="alert" /><span class="tk-badge tk-bad">{unseen > 99 ? "99+" : unseen}</span>
+          </a>
+        {/if}
         <a class="tk-icon-btn" href="/settings" aria-label="Settings" title={session.me.name}><Avatar id={session.me.name} name={session.me.name} size={30} /></a>
       </div>
     </header>

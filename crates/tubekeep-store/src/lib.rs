@@ -27,7 +27,7 @@ pub use jellyfin::SyncState;
 pub use playlists::{PlaylistItem, PlaylistRow};
 pub use queue::{Added, QueueItem, Waiting};
 pub use refresh::{RefreshCandidate, Suspect};
-pub use subs::{SubKind, Subscription};
+pub use subs::{SubKind, Subscription, partial_path};
 pub use transcripts::{CueFilter, CueHit, TranscriptTrack};
 pub use user::UserVideo;
 pub use users::{Account, ApiToken, TokenOwner, TokenScope};
@@ -40,6 +40,8 @@ pub enum StoreError {
     NoSuchVideo(String),
     #[error("database holds an invalid value in {column}: {value:?}")]
     Corrupt { column: &'static str, value: String },
+    #[error("{0}")]
+    Io(String),
 }
 
 /// Ordered schema steps; the database's `user_version` says how many have run.

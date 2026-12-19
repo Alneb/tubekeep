@@ -77,7 +77,7 @@ impl Broker {
     }
 
     fn fail(&self, message: &str) {
-        eprintln!("[pot] {message}");
+        tubekeep_core::problems::report("pot", message, vec![]);
         self.lock().last_error = Some((now(), message.to_owned()));
     }
 

@@ -37,7 +37,9 @@ cache (thumbnails, yt-dlp's cache and its updated copy, the session cookie jar) 
 the media, the sidecars and its portable records (settings, cookies, playlists, the state export). Without it they
 live in `<library>/.tubekeep`. The first start with it set moves the index there (a consistent copy; the old file
 is kept as `index.db.moved`, and a note makes tubekeep refuse to start later without the variable rather than
-begin on an empty index).
+begin on an empty index). The copy is written as `index.db.partial` and renamed when complete, so a restart in
+the middle redoes it instead of opening half a copy; while it runs (a large index on a busy disk can take an hour),
+the server's address answers every request with a "moving the index, n of m MB" page (503, `Retry-After`).
 
 **`TUBEKEEP_YTDLP_UPDATE=release`** (or `nightly` for pre-releases) and the server installs the newest yt-dlp,
 with its challenge solver, at start and then once a day:

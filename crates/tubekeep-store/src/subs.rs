@@ -200,10 +200,23 @@ impl Store {
 
     /// A consistent copy of the whole index into `path` (`VACUUM INTO`: safe while the server runs; the
     /// target must not exist).
+    /// A consistent copy of the index at `path`, written as `<path>.partial` and renamed when complete: a copy
+    /// cut short (a restart during the index move, a crash during the nightly backup) never sits under the real
+    /// name, where it would be opened as the index (see [`partial_path`]).
     pub fn backup_to(&self, path: &Path) -> Result<(), StoreError> {
-        self.db.execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
+        let partial = partial_path(path);
+        let _ = std::fs::remove_file(&partial); // an earlier copy cut short; VACUUM INTO refuses an existing file
+        self.db.execute("VACUUM INTO ?1", [partial.to_string_lossy()])?;
+        std::fs::rename(&partial, path).map_err(|e| StoreError::Io(format!("{}: {e}", path.display())))?;
         Ok(())
     }
+}
+
+/// Where [`Store::backup_to`] writes before the rename: `<path>.partial`.
+pub fn partial_path(path: &Path) -> std::path::PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".partial");
+    p.into()
 }
 
 #[cfg(test)]

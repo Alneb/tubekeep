@@ -829,3 +829,17 @@ async fn everyone_adds_administrators_remove() {
     let again = w.json("POST", "/api/v1/queue", "root", Some(json!({"targets": ["dQw4w9WgXcQ"], "run": false}))).await.1;
     assert_eq!(again["skipped"][0]["reason"], "already in the queue");
 }
+
+#[tokio::test]
+async fn problems_reach_administrators_and_the_status() {
+    let w = world(&["admin"]);
+    tubekeep_core::problems::report("test", "a backup that failed", vec!["detail line".into()]);
+    let (s, list) = w.json("GET", "/api/v1/problems", "admin", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let mine = list.as_array().expect("a list").iter().find(|p| p["text"] == "a backup that failed").expect("reported");
+    assert_eq!(mine["source"], "test");
+    assert_eq!(mine["detail"], json!(["detail line"]));
+    let (_, st) = w.json("GET", "/api/v1/tasks", "alex", None).await;
+    assert!(st["problems_seq"].as_u64().expect("a number") >= mine["seq"].as_u64().expect("seq"), "the badge's number");
+    assert_eq!(w.json("GET", "/api/v1/problems", "alex", None).await.0, StatusCode::FORBIDDEN, "admins only");
+}

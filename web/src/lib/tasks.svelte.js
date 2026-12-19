@@ -3,7 +3,20 @@
 // lists (the queue, the library) can reload when something lands.
 import { get } from "./api.js";
 
-export const tasks = $state({ status: null, changes: 0, connected: false, error: null });
+export const tasks = $state({ status: null, changes: 0, connected: false, error: null, seenProblem: Number(localStorage.getItem("tubekeep-seen-problem") || 0) });
+
+/** The Problems page was opened: everything up to `seq` is seen (the badge counts what is newer). */
+export function markProblemsSeen(seq) {
+  tasks.seenProblem = seq;
+  localStorage.setItem("tubekeep-seen-problem", String(seq));
+}
+
+/** How many problems are new since the Problems page was last opened (0 when none). A restarted server counts
+ * from 1 again: a seen number above the server's means "restarted", and all of its problems are new. */
+export function unseenProblems(st) {
+  const n = st?.problems_seq ?? 0;
+  return n >= tasks.seenProblem ? n - tasks.seenProblem : n;
+}
 
 let es = null;
 let pending = null;

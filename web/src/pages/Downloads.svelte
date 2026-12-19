@@ -84,7 +84,7 @@
   const coverOf = (id) => `/cover/${encodeURIComponent(id)}`;
 </script>
 
-<div class="tk-section-head"><h2>Downloads</h2></div>
+<div class="tk-section-head"><h2>Downloads</h2>{#if admin}<a class="tk-btn" href="/problems">Problems in the background</a>{/if}</div>
 
 {#if session.me}
   <form class="tk-card-box tk-add" onsubmit={add}>

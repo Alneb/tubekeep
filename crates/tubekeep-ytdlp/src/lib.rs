@@ -642,10 +642,11 @@ pub(crate) fn failed(what: &str, stderr: &str) -> YtError {
     let err = classify(stderr);
     let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| l.starts_with("ERROR:") || l.starts_with("WARNING:")).collect();
     let tail = &lines[lines.len().saturating_sub(12)..];
-    eprintln!("[yt-dlp] {what} failed: {err}");
-    for l in tail {
-        eprintln!("[yt-dlp]   {}", l.chars().take(400).collect::<String>());
-    }
+    tubekeep_core::problems::report(
+        "yt-dlp",
+        format!("{what} failed: {err}"),
+        tail.iter().map(|l| l.chars().take(400).collect()).collect(),
+    );
     err
 }
 

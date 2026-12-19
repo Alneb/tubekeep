@@ -61,7 +61,7 @@ pub fn start(app: Weak<App>, library: Library, db: PathBuf) -> Result<(), String
                 std::thread::sleep(Duration::from_secs(60));
                 let Some(app) = app.upgrade() else { return };
                 if let Err(e) = tick(&app, &store, &library, &db) {
-                    eprintln!("[schedule] {e}");
+                    tubekeep_core::problems::report("schedule", e.to_string(), vec![]);
                 }
             }
         })
@@ -93,14 +93,14 @@ fn tick(app: &App, store: &Store, library: &Library, db: &Path) -> Result<(), St
         if let Err(e) = std::thread::Builder::new().name("tubekeep-jellyfin".into()).spawn(move || {
             let _ = crate::jellyfin::run(&library, &db, false);
         }) {
-            eprintln!("[schedule] jellyfin thread: {e}");
+            tubekeep_core::problems::report("schedule", format!("jellyfin thread: {e}"), vec![]);
         }
     }
     if d.backup {
         let dir = db.parent().unwrap_or(Path::new(".")).join("backups");
         match backup(store, &dir, &now.day, settings.backups.keep) {
             Ok(path) => eprintln!("[schedule] index backed up to {}", path.display()),
-            Err(e) => eprintln!("[schedule] backup failed: {e}"),
+            Err(e) => tubekeep_core::problems::report("backup", format!("the index backup failed: {e}"), vec![]),
         }
         // Once a day either way: a failing disk is reported daily, not every minute.
         set(BACKUP_DAY, &now.day)?;
@@ -125,7 +125,7 @@ pub fn backup(store: &Store, dir: &Path, day: &str, keep: u32) -> Result<PathBuf
     let extra = copies.len().saturating_sub(usize::try_from(keep).unwrap_or(usize::MAX));
     for old in copies.into_iter().take(extra) {
         if let Err(e) = std::fs::remove_file(&old) {
-            eprintln!("[schedule] could not remove the old backup {}: {e}", old.display());
+            tubekeep_core::problems::report("backup", format!("could not remove the old backup {}: {e}", old.display()), vec![]);
         }
     }
     Ok(path)

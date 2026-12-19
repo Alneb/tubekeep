@@ -178,7 +178,7 @@ fn scan_one(
             && let Ok(Some(dir)) = store.channel_dir(&channel)
         {
             for text in crate::channel_pictures(lib, sources, &dir, &listing) {
-                eprintln!("[scan] {}: {text}", sub.name);
+                tubekeep_core::problems::report("scan", format!("{}: {text}", sub.name), vec![]);
             }
         }
         found.added += queue_new(store, sub, &listing, mode)?;

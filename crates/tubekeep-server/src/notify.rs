@@ -66,12 +66,20 @@ pub fn send(urls: Vec<String>, title: String, body: String) {
         let out = Command::new("apprise").arg("-t").arg(&title).arg("-b").arg(&body).args(&urls).stdin(Stdio::null()).output();
         match out {
             Ok(o) if o.status.success() => eprintln!("[notify] sent: {title}"),
-            Ok(o) => eprintln!("[notify] apprise failed ({}): {}", o.status, String::from_utf8_lossy(&o.stderr).trim()),
-            Err(e) => eprintln!("[notify] apprise could not be run ({e}); install it (pip install apprise) or clear the notification URLs"),
+            Ok(o) => tubekeep_core::problems::report(
+                "notify",
+                format!("apprise failed ({}) sending {title:?}", o.status),
+                String::from_utf8_lossy(&o.stderr).lines().map(str::to_owned).collect(),
+            ),
+            Err(e) => tubekeep_core::problems::report(
+                "notify",
+                format!("apprise could not be run ({e}); install it (pip install apprise) or clear the notification URLs"),
+                vec![],
+            ),
         }
     });
     if let Err(e) = spawned {
-        eprintln!("[notify] {e}");
+        tubekeep_core::problems::report("notify", e.to_string(), vec![]);
     }
 }
 

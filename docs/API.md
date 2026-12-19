@@ -133,7 +133,8 @@ Progress and watched state are **per user** (TubeArchivist keeps watched globall
 | POST | `/api/v1/queue` `{targets, later?, priority?, audio_only?, run?}` | user | queues URLs or ids; starts the runner unless `run: false`. `later`: also on the asking user's Watch later list (it shows there once downloaded; the answer says `later`); the old `keep: "watch-later"` means the same, and every download is kept. `audio_only`: download only the best audio stream (an `.m4a` or `.opus` file; no video fetched, nothing merged). Queue items say `audio_only`; a subscription's `limits.audio_only` queues what it finds that way |
 | DELETE | `/api/v1/queue/{id}` | admin | removes an item (204) |
 | POST | `/api/v1/queue/{id}/retry` | admin | a failed or ignored item back to pending, attempts reset |
-| GET | `/api/v1/tasks` | user | the runner's status snapshot: `{running, queued, current, last_end {reason, message?, until?}, last_end_at, last_end_task, blocked_until, problem}` |
+| GET | `/api/v1/tasks` | user | the runner's status snapshot: `{running, queued, current, last_end {reason, message?, until?}, last_end_at, last_end_task, blocked_until, problem, problems_seq}`; `problems_seq` is the newest background problem's number (the UI's badge counts the ones newer than the last it showed) |
+| GET | `/api/v1/problems` | admin | what failed in the background since the server started, newest first, at most 200: `[{seq, at, source, text, detail[]}]` (refresh, notifications, backups, Jellyfin, yt-dlp, subtitles, a run stopped by YouTube). The server's log has the same lines |
 | POST | `/api/v1/tasks/download` | admin | drain the queue (202; 409 while YouTube's back-off holds) |
 | POST | `/api/v1/tasks/refresh` `{ids?}` | admin | refresh these videos, or whatever is due (see REFRESH.md) |
 | POST | `/api/v1/tasks/stop` | admin | stop the running task (yt-dlp killed, partial files kept and resumed later) |

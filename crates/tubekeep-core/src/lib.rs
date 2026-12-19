@@ -10,6 +10,7 @@ use std::str::FromStr;
 
 pub mod jellyfin;
 pub mod playlist;
+pub mod problems;
 pub mod query;
 mod subs;
 mod target;

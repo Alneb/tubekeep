@@ -63,6 +63,8 @@ pub struct Status {
     pub blocked_until: Option<i64>,
     /// The last problem outside a run (lock held by the CLI, index unreadable…).
     pub problem: Option<String>,
+    /// The newest reported problem's number (`GET /api/v1/problems`): the UI's badge counts those it has not seen.
+    pub problems_seq: u64,
 }
 
 pub struct Worker {
@@ -121,7 +123,7 @@ impl Worker {
     }
 
     pub fn status(&self) -> Status {
-        lock(&self.status).clone()
+        Status { problems_seq: tubekeep_core::problems::latest(), ..lock(&self.status).clone() }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -160,7 +162,7 @@ impl Shared {
         let _held = match RunLock::acquire(&library.run_lock()) {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("[runner] {e}");
+                tubekeep_core::problems::report("runner", e.to_string(), vec![]);
                 lock(&self.status).problem = Some(e.to_string());
                 return 0;
             }
@@ -180,7 +182,7 @@ impl Shared {
         eprintln!("[runner] {kind:?} started");
         // Settings are read per task, so a change in the UI applies to the next run without a restart.
         let settings = library.load_settings().unwrap_or_else(|e| {
-            eprintln!("[runner] {e}; running with the default settings");
+            tubekeep_core::problems::report("runner", format!("{e}; running with the default settings"), vec![]);
             tubekeep_core::Settings::default()
         });
         let config = config.clone().with_settings(settings.downloads.clone());
@@ -245,6 +247,15 @@ impl Shared {
         match result {
             Ok(end) => {
                 eprintln!("[runner] {kind:?} ended: {end:?}");
+                match &end {
+                    RunEnd::NeedsFix { message } => {
+                        tubekeep_core::problems::report("runner", format!("{kind:?} stopped: {message}"), vec![])
+                    }
+                    RunEnd::BackOff { message, .. } => {
+                        tubekeep_core::problems::report("runner", format!("{kind:?} paused, YouTube is throttling: {message}"), vec![])
+                    }
+                    RunEnd::Drained | RunEnd::Stopped => {}
+                }
                 if let RunEnd::BackOff { until, .. } = end {
                     st.blocked_until = Some(until);
                 }
@@ -253,12 +264,12 @@ impl Shared {
                 st.last_end_task = Some(kind);
             }
             Err(e) => {
-                eprintln!("[runner] {kind:?} failed: {e}");
+                tubekeep_core::problems::report("runner", format!("{kind:?} failed: {e}"), vec![]);
                 st.problem = Some(e.to_string());
             }
         }
         if let Err(e) = store.write_state_file(&library.state_file(), &now_rfc3339()) {
-            eprintln!("[runner] state export failed: {e}");
+            tubekeep_core::problems::report("runner", format!("state export failed: {e}"), vec![]);
             st.problem = Some(format!("state export: {e}"));
         }
         queued

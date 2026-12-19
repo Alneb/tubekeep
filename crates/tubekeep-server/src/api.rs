@@ -45,6 +45,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/queue/{id}/retry", post(queue_retry))
         .route("/queue/{id}/ignore", post(queue_ignore))
         .route("/tasks", get(tasks))
+        .route("/problems", get(problems))
         .route("/tasks/download", post(task_download))
         .route("/tasks/refresh", post(task_refresh))
         .route("/tasks/stop", post(task_stop))
@@ -768,6 +769,12 @@ async fn queue_retry(State(app): State<Arc<App>>, _: Admin, Path(id): Path<Strin
 
 async fn tasks(State(app): State<Arc<App>>, _: User) -> Json<Status> {
     Json(app.worker.status())
+}
+
+/// What went wrong outside a page request since the server started, newest first (admins: it names files and
+/// accounts).
+async fn problems(_: Admin) -> Json<Vec<tubekeep_core::problems::Problem>> {
+    Json(tubekeep_core::problems::list())
 }
 
 fn submit(app: &App, t: Task) -> Result<StatusCode, ApiError> {

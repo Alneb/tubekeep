@@ -37,19 +37,24 @@ impl Indexer {
                                 r.indexed, r.lines, r.dropped, r.unchanged
                             );
                         }
-                        for f in r.failed.iter().take(5) {
-                            eprintln!("[transcripts] not read: {f}");
-                        }
-                        if r.failed.len() > 5 {
-                            eprintln!("[transcripts] … and {} more not read", r.failed.len() - 5);
+                        if !r.failed.is_empty() {
+                            let mut detail: Vec<String> = r.failed.iter().take(20).map(ToString::to_string).collect();
+                            if r.failed.len() > 20 {
+                                detail.push(format!("… and {} more", r.failed.len() - 20));
+                            }
+                            tubekeep_core::problems::report(
+                                "transcripts",
+                                format!("{} subtitle tracks could not be read", r.failed.len()),
+                                detail,
+                            );
                         }
                     }
-                    Err(e) => eprintln!("[transcripts] {e}"),
+                    Err(e) => tubekeep_core::problems::report("transcripts", e.to_string(), vec![]),
                 }
             }
         });
         if let Err(e) = spawned {
-            eprintln!("[transcripts] thread: {e}");
+            tubekeep_core::problems::report("transcripts", format!("thread: {e}"), vec![]);
         }
         Indexer { tx: Mutex::new(tx), running }
     }

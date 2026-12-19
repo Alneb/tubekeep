@@ -35,7 +35,7 @@ impl ApiError {
 
 impl From<StoreError> for ApiError {
     fn from(e: StoreError) -> ApiError {
-        eprintln!("[serve] index error: {e}");
+        tubekeep_core::problems::report("index", e.to_string(), vec![]);
         ApiError::internal(format!("the index: {e}"))
     }
 }
