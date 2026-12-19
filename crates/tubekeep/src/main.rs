@@ -419,157 +419,27 @@ fn parse_runtime(s: &str) -> Result<JsRuntime, String> {
     }
 }
 
-/// With `TUBEKEEP_STATE` set for the first time, the index moves there from the library: a consistent copy
-/// (`VACUUM INTO`, with what the WAL held), then the old file is renamed `index.db.moved` and a note says where
-/// it went, so tubekeep started later without the variable refuses to begin again on an empty index. The caches
-/// start empty in the new place (they fill themselves). Nothing is deleted.
-fn adopt_state(opts: &Options, serving: bool) -> Result<(), String> {
+/// With `TUBEKEEP_STATE` set, the index lives there. Moving it is the operator's job (stop tubekeep, copy
+/// `index.db` and `index.db-wal`, start it): if the state folder has no index while the library still holds one,
+/// tubekeep refuses to start rather than begin on an empty index.
+fn check_state(opts: &Options) -> Result<(), String> {
     if opts.db.is_some() {
         return Ok(()); // --db names the index itself
     }
-    adopt_state_in(&opts.lib(), serving.then_some(opts.listen))
+    check_state_in(&opts.lib())
 }
 
-/// `listen`: for `serve`, the address that answers "moving the index, n of m" while the copy runs (a big index
-/// on a busy disk took over an hour; the site said only 502 meanwhile).
-fn adopt_state_in(lib: &Library, listen: Option<std::net::SocketAddr>) -> Result<(), String> {
-    let note = lib.moved_note();
-    if !lib.state_elsewhere() {
-        if let Ok(to) = std::fs::read_to_string(&note) {
-            return Err(format!(
-                "the index moved to {} ({} says so): set {}={} (or move it back and delete that note)",
-                to.trim(),
-                note.display(),
-                tubekeep_files::STATE_ENV,
-                std::path::Path::new(to.trim()).parent().map(|p| p.display().to_string()).unwrap_or_default()
-            ));
-        }
-        return Ok(());
-    }
+fn check_state_in(lib: &Library) -> Result<(), String> {
     let (new, old) = (lib.index_db(), lib.library_index_db());
-    if !old.exists() {
-        return Ok(());
+    if lib.state_elsewhere() && !new.exists() && old.exists() {
+        return Err(format!(
+            "{} is set but {} has no index, while {} has one: stop tubekeep, copy index.db and index.db-wal there, then start it",
+            tubekeep_files::STATE_ENV,
+            lib.state_dir().display(),
+            old.display()
+        ));
     }
-    let dir = lib.state_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    if new.exists() {
-        // The library's index is still there and the note (written last) is not: the move was cut short. 0.1.10
-        // copied straight to the final name, so this may be half a copy: kept aside, never opened, and redone.
-        if note.exists() {
-            return Ok(());
-        }
-        let aside = dir.join(format!("index.db.incomplete-{}", unix_now_secs()));
-        eprintln!("[state] an earlier move did not finish: {} is kept as {} and the move starts again", new.display(), aside.display());
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let from = PathBuf::from(format!("{}{suffix}", new.display()));
-            if from.exists() {
-                let to = PathBuf::from(format!("{}{suffix}", aside.display()));
-                std::fs::rename(&from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
-            }
-        }
-    }
-    let size = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-    let total = size(&old) + size(&PathBuf::from(format!("{}-wal", old.display())));
-    eprintln!("[state] moving the index ({} MB) from {} to {}", total >> 20, old.display(), new.display());
-    let page = listen.map(|addr| MovePage::start(addr, tubekeep_store::partial_path(&new), total));
-    let copied = Store::open(&old)
-        .map_err(|e| format!("{}: {e}", old.display()))
-        .and_then(|store| store.backup_to(&new).map_err(|e| format!("copying the index to {}: {e}", new.display())));
-    drop(page); // frees the address for the real server
-    copied?;
-    for suffix in ["", "-wal", "-shm"] {
-        let from = PathBuf::from(format!("{}{suffix}", old.display()));
-        if from.exists() {
-            let to = PathBuf::from(format!("{}.moved{suffix}", old.display()));
-            std::fs::rename(&from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
-        }
-    }
-    std::fs::write(&note, format!("{}\n", new.display())).map_err(|e| format!("{}: {e}", note.display()))?;
-    eprintln!("[state] done; the old index is kept as {}.moved", old.display());
     Ok(())
-}
-
-fn unix_now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-/// A stand-in on the server's address while the index moves: every request gets 503, a `Retry-After` and how
-/// much is copied, so the site says what is happening instead of 502. Stops (and frees the port) when dropped.
-struct MovePage {
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl MovePage {
-    fn start(addr: std::net::SocketAddr, partial: PathBuf, total: u64) -> MovePage {
-        use std::sync::atomic::Ordering;
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flag = stop.clone();
-        let thread = match std::net::TcpListener::bind(addr).and_then(|l| l.set_nonblocking(true).map(|()| l)) {
-            Ok(listener) => Some(std::thread::spawn(move || {
-                while !flag.load(Ordering::SeqCst) {
-                    match listener.accept() {
-                        Ok((conn, _)) => {
-                            let copied = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
-                            answer_once(conn, &move_page(copied, total));
-                        }
-                        Err(_) => std::thread::sleep(std::time::Duration::from_millis(200)),
-                    }
-                }
-            })),
-            Err(e) => {
-                eprintln!("[state] {addr}: {e}; no progress page during the move");
-                None
-            }
-        };
-        MovePage { stop, thread }
-    }
-}
-
-/// Reads the request's head (a close with it unread resets the connection: the browser shows an error instead
-/// of the page), writes `answer`, then closes.
-fn answer_once(mut conn: std::net::TcpStream, answer: &str) {
-    use std::io::Read;
-    let _ = conn.set_nonblocking(false);
-    let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-    let mut head = Vec::new();
-    let mut buf = [0u8; 2048];
-    while head.len() < 16 * 1024 && !head.windows(4).any(|w| w == b"\r\n\r\n") {
-        match conn.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => head.extend_from_slice(&buf[..n]),
-        }
-    }
-    let _ = conn.write_all(answer.as_bytes());
-    let _ = conn.shutdown(std::net::Shutdown::Write);
-}
-
-impl Drop for MovePage {
-    fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
-/// The HTTP answer while the index moves. `total` is the old file and its WAL: an upper bound (the copy leaves
-/// out free pages), so the share is shown as "about".
-fn move_page(copied: u64, total: u64) -> String {
-    let pct = (copied * 100).checked_div(total).unwrap_or(0).min(99);
-    let body = format!(
-        "<!DOCTYPE html><meta charset=utf-8><meta http-equiv=refresh content=30><title>tubekeep: moving the index</title>\
-         <body style=\"font:16px system-ui;margin:4em auto;max-width:36em;padding:0 1em\"><h1>tubekeep is moving its index</h1>\
-         <p>The index database is being copied to the fast disk (<code>TUBEKEEP_STATE</code>). This happens once; the \
-         site comes back by itself when it is done. Do not restart tubekeep meanwhile.</p>\
-         <p><b>{} MB</b> of about {} MB copied (about {pct} %). This page reloads every 30 seconds.</p>",
-        copied >> 20,
-        total >> 20
-    );
-    format!(
-        "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 30\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    )
 }
 
 fn main() -> ExitCode {
@@ -581,7 +451,7 @@ fn main() -> ExitCode {
         }
     };
     if !matches!(cmd, Command::Help)
-        && let Err(e) = adopt_state(&opts, matches!(cmd, Command::Serve))
+        && let Err(e) = check_state(&opts)
     {
         eprintln!("tubekeep: {e}");
         return ExitCode::from(1);
@@ -1454,59 +1324,19 @@ mod tests {
     }
 
     #[test]
-    fn the_index_moves_to_the_state_folder_once_and_safely() {
+    fn a_state_folder_without_the_index_is_refused() {
         let base = std::env::temp_dir().join(format!("tubekeep-state-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let (root, state) = (base.join("library"), base.join("ssd"));
         std::fs::create_dir_all(root.join(".tubekeep")).expect("dirs");
-        let at_home = Library::with_state(&root, root.join(".tubekeep"));
-        let old = Store::open(&at_home.index_db()).expect("old index");
-        old.user_add("someone", "hash", true, "2026-12-19T00:00:00Z").expect("a user");
-        drop(old);
-
-        let moved = Library::with_state(&root, &state);
-        // A copy cut short by an earlier start: never opened, redone.
+        let lib = Library::with_state(&root, &state);
+        check_state_in(&lib).expect("no index anywhere: a new library");
+        std::fs::write(lib.library_index_db(), b"x").expect("old index");
+        let e = check_state_in(&lib).expect_err("refused");
+        assert!(e.contains("TUBEKEEP_STATE") && e.contains("index.db-wal"), "{e}");
         std::fs::create_dir_all(&state).expect("ssd");
-        std::fs::write(tubekeep_store::partial_path(&moved.index_db()), b"half a copy").expect("partial");
-        // …and 0.1.10's way of being cut short: half a copy under the final name, the note not written.
-        std::fs::write(moved.index_db(), b"half a copy").expect("half");
-        adopt_state_in(&moved, None).expect("moved");
-        assert!(!tubekeep_store::partial_path(&moved.index_db()).exists(), "the partial copy is gone");
-        let aside: Vec<_> = std::fs::read_dir(&state)
-            .expect("ssd")
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("index.db.incomplete-"))
-            .collect();
-        assert_eq!(aside.len(), 1, "the cut-short copy is kept aside, not opened");
-        let new = Store::open(&moved.index_db()).expect("new index");
-        assert_eq!(new.users().expect("users").len(), 1, "what the old index held is there");
-        assert!(!moved.library_index_db().exists() && root.join(".tubekeep/index.db.moved").exists(), "the old one is kept, renamed");
-        adopt_state_in(&moved, None).expect("a second start changes nothing");
-
-        // Started without the variable: refused, never a fresh empty index.
-        let plain = Library::new(&root);
-        if !plain.state_elsewhere() {
-            let e = adopt_state_in(&plain, None).expect_err("refused");
-            assert!(e.contains("TUBEKEEP_STATE") && e.contains("ssd"), "{e}");
-        }
+        std::fs::write(lib.index_db(), b"x").expect("copied");
+        check_state_in(&lib).expect("copied by hand: starts");
         let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn the_move_page_answers_while_the_index_moves_and_frees_the_port() {
-        use std::io::Read;
-        let partial = std::env::temp_dir().join(format!("tubekeep-movepage-{}", std::process::id()));
-        std::fs::write(&partial, vec![0u8; 3 << 20]).expect("partial");
-        let addr = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).expect("a free port");
-        let page = MovePage::start(addr, partial.clone(), 10 << 20);
-        let mut answer = String::new();
-        let mut conn = std::net::TcpStream::connect(addr).expect("connect");
-        conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").expect("ask");
-        conn.read_to_string(&mut answer).expect("answer");
-        assert!(answer.starts_with("HTTP/1.1 503") && answer.contains("Retry-After: 30"), "{answer}");
-        assert!(answer.contains("<b>3 MB</b> of about 10 MB") && answer.contains("about 30 %"), "{answer}");
-        drop(page);
-        std::net::TcpListener::bind(addr).expect("the port is free again for the real server");
-        let _ = std::fs::remove_file(&partial);
     }
 }

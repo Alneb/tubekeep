@@ -143,11 +143,6 @@ impl Library {
         self.state.is_some()
     }
 
-    /// The library's old index after it moved to the state folder (`index.db.moved`), and the note that says where.
-    pub fn moved_note(&self) -> PathBuf {
-        self.own("index-moved.txt")
-    }
-
     /// tubekeep's own folder inside the library (`.tubekeep/`): the index, the run lock, scratch space.
     fn own(&self, rel: &str) -> PathBuf {
         self.root.join(".tubekeep").join(rel)
@@ -161,7 +156,7 @@ impl Library {
     pub fn index_db(&self) -> PathBuf {
         self.state_dir().join("index.db")
     }
-    /// Where the index was before a state folder was set (`<library>/.tubekeep/index.db`).
+    /// The index's place without a state folder (`<library>/.tubekeep/index.db`).
     pub fn library_index_db(&self) -> PathBuf {
         self.own("index.db")
     }

@@ -262,7 +262,69 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT, WITHOUT ROWID;
     ALTER TABLE subscriptions ADD COLUMN backfill INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE queue ADD COLUMN subscription TEXT;",
+    // 16: the transcript index moved to its own file ([`TRANSCRIPT_MIGRATIONS`]): it is most of the bytes, is
+    // rebuilt from the `.vtt` files at any time, and has no place in the nightly copies. The space is given back
+    // once after this step ([`Store::init`]).
+    "DROP TABLE IF EXISTS cue_fts; DROP TABLE IF EXISTS cue_files;",
 ];
+
+/// The transcript index's schema steps, in its own file (attached as `tr`, [`transcripts_path`]). One row per
+/// track, so a line carries only its words, its track and its time (the old per-line video id, label,
+/// language and kind made up much of a 1.9 GB index).
+const TRANSCRIPT_MIGRATIONS: &[&str] = &[
+    // 1: the tracks read, and every line of them (a track's lines are one rowid range: deleted by range).
+    "CREATE TABLE tr.tracks (
+        id INTEGER PRIMARY KEY,
+        video_id TEXT NOT NULL,
+        label TEXT NOT NULL,
+        lang TEXT NOT NULL,
+        auto INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        mtime INTEGER NOT NULL,
+        lines INTEGER NOT NULL,
+        first_row INTEGER NOT NULL,
+        last_row INTEGER NOT NULL,
+        UNIQUE (video_id, label)
+    ) STRICT;
+    CREATE VIRTUAL TABLE tr.cues USING fts5(
+        text, track UNINDEXED, start_ms UNINDEXED,
+        tokenize = 'unicode61 remove_diacritics 2'
+    );",
+];
+
+/// Where the transcript index of the database at `db` lives: `index.db` → `index.transcripts.db`.
+pub fn transcripts_path(db: &Path) -> std::path::PathBuf {
+    db.with_extension("transcripts.db")
+}
+
+/// Free space worth giving back after a migration dropped a big table: at least this much, and most of the file.
+const COMPACT_AT_BYTES: i64 = 64 << 20;
+
+/// Runs the steps of `steps` that `schema` has not run yet (its `user_version` counts them). `true` when any ran.
+fn migrate(db: &Connection, schema: &str, steps: &[&str]) -> Result<bool, StoreError> {
+    let version: i64 = db.pragma_query_value(Some(schema), "user_version", |r| r.get(0))?;
+    let todo = usize::try_from(version).unwrap_or(0);
+    for (i, step) in (0_i64..).zip(steps).skip(todo) {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch(step)?;
+        tx.pragma_update(Some(schema), "user_version", i + 1)?;
+        tx.commit()?;
+    }
+    Ok(todo < steps.len())
+}
+
+/// Gives the free pages back to the disk when a migration left most of the file free (VACUUM rewrites only what
+/// is live, so after a big table was dropped it is quick).
+fn compact(db: &Connection, at_bytes: i64) -> Result<(), StoreError> {
+    let page: i64 = db.pragma_query_value(None, "page_size", |r| r.get(0))?;
+    let (free, all): (i64, i64) =
+        (db.pragma_query_value(None, "freelist_count", |r| r.get(0))?, db.pragma_query_value(None, "page_count", |r| r.get(0))?);
+    if free * page >= at_bytes && free * 2 > all {
+        eprintln!("[index] giving back {} MB a migration freed", (free * page) >> 20);
+        db.execute_batch("VACUUM")?;
+    }
+    Ok(())
+}
 
 /// One row of a listing or a search hit.
 #[derive(Debug, Clone, PartialEq)]
@@ -293,15 +355,16 @@ impl StoreError {
 }
 
 impl Store {
+    /// Opens the index at `path` with its transcript index beside it ([`transcripts_path`]).
     pub fn open(path: &Path) -> Result<Store, StoreError> {
-        Self::init(Connection::open(path)?)
+        Self::init(Connection::open(path)?, &transcripts_path(path).to_string_lossy())
     }
 
     pub fn open_in_memory() -> Result<Store, StoreError> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, ":memory:")
     }
 
-    fn init(mut db: Connection) -> Result<Store, StoreError> {
+    fn init(mut db: Connection, transcripts: &str) -> Result<Store, StoreError> {
         // Several connections share the file (the server's few, the worker's, the transcript index's). A deferred
         // transaction that reads first and writes later fails at once with "database is locked" when another
         // connection wrote in between, busy timeout or not; taking the write lock at BEGIN waits instead.
@@ -311,13 +374,12 @@ impl Store {
         // Long enough to outwait the transcript index's writes and a checkpoint on a busy spinning disk (a backup
         // reading the same disk): 5 s was not, and pages answered "database is locked".
         db.busy_timeout(std::time::Duration::from_secs(30))?;
-        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        for (i, step) in (0_i64..).zip(MIGRATIONS).skip(usize::try_from(version).unwrap_or(0)) {
-            let tx = db.unchecked_transaction()?;
-            tx.execute_batch(step)?;
-            tx.pragma_update(None, "user_version", i + 1)?;
-            tx.commit()?;
+        if migrate(&db, "main", MIGRATIONS)? {
+            compact(&db, COMPACT_AT_BYTES)?;
         }
+        db.execute("ATTACH DATABASE ?1 AS tr", [transcripts])?;
+        db.pragma_update(Some("tr"), "journal_mode", "WAL")?;
+        migrate(&db, "tr", TRANSCRIPT_MIGRATIONS)?;
         Ok(Store { db })
     }
 
@@ -542,6 +604,53 @@ pub(crate) mod tests {
         let p = dir.path().join("t.db");
         Store::open(&p).expect("first").upsert(&entry("jNQXAC9IVRw", "x", "20050424")).expect("upsert");
         assert_eq!(Store::open(&p).expect("reopen").list().expect("list").len(), 1);
+    }
+
+    #[test]
+    fn the_transcript_index_has_its_own_file_and_stays_out_of_copies() {
+        let dir = tempfile::tempdir().expect("dir");
+        let p = dir.path().join("index.db");
+        let s = Store::open(&p).expect("open");
+        assert!(dir.path().join("index.transcripts.db").exists());
+        let old: i64 =
+            s.db.query_row("SELECT count(*) FROM main.sqlite_master WHERE name IN ('cue_fts', 'cue_files')", [], |r| r.get(0)).expect("q");
+        assert_eq!(old, 0, "the old tables are dropped from the index");
+        let t = transcripts::TranscriptTrack {
+            video_id: "jNQXAC9IVRw".into(),
+            label: "en".into(),
+            lang: "en".into(),
+            auto: false,
+            vtt: "x.en.vtt".into(),
+        };
+        s.transcript_put(&t, 1, 1, &[(0, "elephants".into())]).expect("put");
+        let copy = dir.path().join("copy.db");
+        s.backup_to(&copy).expect("copy");
+        let c = Connection::open(&copy).expect("open copy");
+        let tables: i64 = c.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('tracks', 'cues')", [], |r| r.get(0)).expect("q");
+        assert_eq!(tables, 0, "a nightly copy holds the index only");
+        drop(s);
+        assert_eq!(Store::open(&p).expect("reopen").transcript_counts().expect("counts"), (1, 1), "kept across opens");
+    }
+
+    #[test]
+    fn space_a_migration_freed_is_given_back() {
+        let dir = tempfile::tempdir().expect("dir");
+        let p = dir.path().join("t.db");
+        let db = Connection::open(&p).expect("open");
+        db.execute_batch("CREATE TABLE big (x BLOB); CREATE TABLE small (x INTEGER); INSERT INTO small VALUES (1);").expect("make");
+        for _ in 0..64 {
+            db.execute("INSERT INTO big VALUES (zeroblob(65536))", []).expect("fill");
+        }
+        db.execute_batch("DROP TABLE big").expect("drop");
+        let pages = |db: &Connection| db.pragma_query_value(None, "page_count", |r| r.get::<_, i64>(0)).expect("pages");
+        let before = pages(&db);
+        compact(&db, 1 << 20).expect("compact");
+        assert!(pages(&db) * 10 < before, "{} pages of {before} left", pages(&db));
+        let left: i64 = db.query_row("SELECT x FROM small", [], |r| r.get(0)).expect("kept");
+        assert_eq!(left, 1);
+        let again = pages(&db);
+        compact(&db, 1 << 20).expect("nothing to do");
+        assert_eq!(pages(&db), again);
     }
 }
 
