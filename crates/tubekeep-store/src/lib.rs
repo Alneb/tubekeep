@@ -268,6 +268,14 @@ pub struct Store {
     db: Connection,
 }
 
+impl StoreError {
+    /// Another connection held the database past the busy timeout: worth trying again later.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, StoreError::Sql(rusqlite::Error::SqliteFailure(e, _))
+            if matches!(e.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked))
+    }
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Store, StoreError> {
         Self::init(Connection::open(path)?)
@@ -280,7 +288,9 @@ impl Store {
     fn init(db: Connection) -> Result<Store, StoreError> {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "foreign_keys", "ON")?;
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Long enough to outwait the transcript index's writes and a checkpoint on a busy spinning disk (a backup
+        // reading the same disk): 5 s was not, and pages answered "database is locked".
+        db.busy_timeout(std::time::Duration::from_secs(30))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         for (i, step) in (0_i64..).zip(MIGRATIONS).skip(usize::try_from(version).unwrap_or(0)) {
             let tx = db.unchecked_transaction()?;

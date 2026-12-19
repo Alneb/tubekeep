@@ -24,6 +24,20 @@ pub struct TranscriptReport {
 }
 
 /// One pass. `stop` is asked between tracks, so a long first pass can be interrupted (it resumes next time).
+/// One track's lines, tried again while another connection holds the database (a busy page, a checkpoint):
+/// a pass that gave up on the first "locked" started over from the top at the next poke.
+fn put_patiently(store: &Store, t: &tubekeep_store::TranscriptTrack, size: i64, mtime: i64, lines: &[(u64, String)]) -> Result<(), String> {
+    let mut attempt = 1;
+    loop {
+        match store.transcript_put(t, size, mtime, lines) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.is_busy() && attempt < 10 => std::thread::sleep(std::time::Duration::from_secs(2)),
+            Err(e) => return Err(e.to_string()),
+        }
+        attempt += 1;
+    }
+}
+
 pub fn index_transcripts(lib: &Library, store: &Store, stop: &dyn Fn() -> bool) -> Result<TranscriptReport, String> {
     let tracks = store.transcript_tracks().map_err(|e| e.to_string())?;
     let indexed = store.transcripts_indexed().map_err(|e| e.to_string())?;
@@ -59,8 +73,11 @@ pub fn index_transcripts(lib: &Library, store: &Store, stop: &dyn Fn() -> bool) 
                 continue;
             }
         };
-        store.transcript_put(t, size, mtime, &lines).map_err(|e| e.to_string())?;
+        put_patiently(store, t, size, mtime, &lines)?;
         report.indexed += 1;
+        // A breath between tracks: the web pages and the runner write to the same file, and the first pass
+        // writes for minutes on end.
+        std::thread::sleep(std::time::Duration::from_millis(5));
         report.lines += lines.len();
     }
     Ok(report)

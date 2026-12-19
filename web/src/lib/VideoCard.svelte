@@ -11,7 +11,8 @@
 
 <a class="tk-card" class:compact href={href ?? `/watch/${v.id}`}>
   <div class="tk-thumb">
-    {#if !broken}<img src={v.thumb_url} alt="" loading="lazy" onerror={() => (broken = true)} />{/if}
+    {#if !broken}<img src={`${v.thumb_url}?w=320`} srcset={`${v.thumb_url}?w=320 320w, ${v.thumb_url}?w=640 640w`}
+      sizes="(max-width: 600px) 100vw, 360px" alt="" loading="lazy" decoding="async" onerror={() => (broken = true)} />{/if}
     {#if mine?.watched_at}<div class="tk-watched"><Icon name="check" size={28} /></div>{/if}
     {#if isGone(v)}<span class="tk-flag gone">Gone from YouTube</span>{/if}
     {#if !v.media_url}<span class="tk-flag nofile">No file</span>{/if}

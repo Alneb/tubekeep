@@ -1,3 +1,9 @@
+<script module>
+  // Which player holds the page's one media session: shared by all players, so the old player's teardown (which may
+  // run after the next video's player has mounted) never undoes the new one's.
+  const media = { owner: null };
+</script>
+
 <script>
   // tubekeep's player: custom controls over the browser's <video>. What it adds over the browser's own:
   // - the seek bar with chapters, the heatmap and SponsorBlock segments (SeekBar.svelte);
@@ -15,7 +21,7 @@
   import { cuesAt, parseVtt, preferredTrack } from "../text.js";
   import { KEYS, SPEEDS, keyAction, stepSpeed } from "./keys.js";
   import { BY_ID, askAt, highlight, muteAt, skipFrom } from "./sponsorblock.js";
-  import { setSetting, settings } from "../settings.svelte.js";
+  import { CAPTION_BGS, setSetting, settings } from "../settings.svelte.js";
 
   let {
     v, // the video, as GET /videos/{id} gives it
@@ -51,6 +57,7 @@
   let ask = $state(null);
   let cues = $state([]);
   let lastSaved = 0;
+  const me = {}; // this player, as the media session's owner (see the module script)
   // This player's video, fixed: the last save runs as the player goes, when the page may already show another.
   const vid = untrack(() => v.id);
   let undone = new Set();
@@ -287,6 +294,40 @@
     else idle = true;
   }
 
+  // ---- the desktop's and the lock screen's media controls (MPRIS on Linux, headset buttons, the browser's own
+  // media panel): what plays, whether it plays, and the buttons. The artwork is the JPEG copy, with its size:
+  // shells skip artwork whose declared type does not match.
+  const MEDIA_ACTIONS = ["play", "pause", "stop", "seekbackward", "seekforward", "seekto", "nexttrack"];
+  function claimMediaSession(ms) {
+    media.owner = me;
+    try {
+      ms.metadata = new MediaMetadata({
+        title: v.title,
+        artist: v.channel_name,
+        album: "tubekeep",
+        artwork: [
+          { src: `${v.thumb_url}?w=320`, sizes: "320x180", type: "image/jpeg" },
+          { src: `${v.thumb_url}?w=640`, sizes: "640x360", type: "image/jpeg" },
+        ],
+      });
+    } catch {}
+    const h = {
+      play: () => video.play(),
+      pause: () => video.pause(),
+      stop: () => video.pause(),
+      seekbackward: (d) => seek(video.currentTime - (d.seekOffset || 10)),
+      seekforward: (d) => seek(video.currentTime + (d.seekOffset || 10)),
+      seekto: (d) => seek(d.seekTime),
+    };
+    for (const [k, f] of Object.entries(h)) try { ms.setActionHandler(k, f); } catch {}
+  }
+  function mediaState(state) {
+    const ms = navigator.mediaSession;
+    if (!ms) return;
+    if (media.owner !== me) claimMediaSession(ms); // another player (an earlier page) took it meanwhile
+    ms.playbackState = state;
+  }
+
   // The lock screen's "next" button, once the page knows what comes next.
   $effect(() => {
     const f = next ? () => onnext?.() : null;
@@ -346,17 +387,7 @@
     document.addEventListener("fullscreenchange", fsChange);
     if ("requestVideoFrameCallback" in HTMLVideoElement.prototype) frameHandle = video.requestVideoFrameCallback(frameLoop);
     const ms = navigator.mediaSession;
-    if (ms) {
-      ms.metadata = new MediaMetadata({ title: v.title, artist: v.channel_name, artwork: [{ src: v.thumb_url, type: "image/jpeg" }] });
-      const h = {
-        play: () => video.play(),
-        pause: () => video.pause(),
-        seekbackward: (d) => seek(video.currentTime - (d.seekOffset || 10)),
-        seekforward: (d) => seek(video.currentTime + (d.seekOffset || 10)),
-        seekto: (d) => seek(d.seekTime),
-      };
-      for (const [k, f] of Object.entries(h)) try { ms.setActionHandler(k, f); } catch {}
-    }
+    if (ms) claimMediaSession(ms);
     wake();
     return () => {
       window.removeEventListener("keydown", onkey);
@@ -368,7 +399,12 @@
       clearTimeout(osdTimer);
       clearTimeout(toastTimer);
       clearTimeout(idleTimer);
-      if (ms) for (const k of ["play", "pause", "seekbackward", "seekforward", "seekto", "nexttrack"]) try { ms.setActionHandler(k, null); } catch {}
+      // Only while the session is still ours: on the way to the next video the new player may have claimed it already.
+      if (ms && media.owner === me) {
+        for (const k of MEDIA_ACTIONS) try { ms.setActionHandler(k, null); } catch {}
+        ms.metadata = null;
+        ms.playbackState = "none";
+      }
     };
   });
 </script>
@@ -380,14 +416,14 @@
   <!-- svelte-ignore a11y_media_has_caption (captions are drawn by the player, from the same WebVTT files) -->
   <video bind:this={video} src={v.media_url} poster={v.thumb_url} preload="metadata" playsinline
     onloadedmetadata={loaded} ontimeupdate={timeupdate} onprogress={progressed} onseeked={tick}
-    onplay={() => { playing = true; started = true; wake(); }} onpause={() => { playing = false; idle = false; save(true); }}
-    onended={() => { playing = false; idle = false; save(true); onended?.(); }}
+    onplay={() => { playing = true; started = true; wake(); mediaState("playing"); }} onpause={() => { playing = false; idle = false; save(true); mediaState("paused"); }}
+    onended={() => { playing = false; idle = false; save(true); mediaState("none"); onended?.(); }}
     onerror={failed}></video>
 
   <div class="tk-pl-surface" role="presentation" onpointerup={surfaceUp} ondblclick={(e) => e.pointerType !== "touch" && toggleFull()}></div>
 
   {#if capText}
-    <div class="tk-pl-cap" class:box={settings.captionBox}><span>{capText}</span></div>
+    <div class="tk-pl-cap" data-bg={settings.captionBg}><span>{capText}</span></div>
   {/if}
 
   {#if !started && !error}
@@ -441,7 +477,10 @@
       <div class="tk-pl-menu-h">Caption size</div>
       <div class="tk-pl-chips">
         {#each ["small", "medium", "large", "huge"] as s}<button class:on={settings.captionSize === s} onclick={() => setSetting("captionSize", s)}>{s}</button>{/each}
-        <button class:on={settings.captionBox} onclick={() => setSetting("captionBox", !settings.captionBox)}>backdrop</button>
+      </div>
+      <div class="tk-pl-menu-h">Caption backdrop</div>
+      <div class="tk-pl-chips">
+        {#each CAPTION_BGS as [c, name]}<button class:on={settings.captionBg === c} onclick={() => setSetting("captionBg", c)}>{name}</button>{/each}
       </div>
       <a class="tk-pl-menu-link" href="/settings#playback">SponsorBlock and more…</a>
     </div>

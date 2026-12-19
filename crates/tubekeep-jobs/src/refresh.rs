@@ -31,11 +31,14 @@ pub struct Schedule {
     pub interval_days: u32,
     /// How long an unconfirmed "gone" waits for its second look.
     pub recheck: Duration,
+    /// A video the index holds as gone is looked at again once its last check is this old: two answers a day
+    /// apart can both be wrong (an outage, a region block, TA's import), and a video that comes back is believed.
+    pub gone_days: u32,
 }
 
 impl Default for Schedule {
     fn default() -> Schedule {
-        Schedule { ladder_days: vec![1, 7, 30], interval_days: 90, recheck: Duration::from_secs(20 * 3600) }
+        Schedule { ladder_days: vec![1, 7, 30], interval_days: 90, recheck: Duration::from_secs(20 * 3600), gone_days: 7 }
     }
 }
 
@@ -64,12 +67,15 @@ pub enum Reason {
     Ladder { days: u32 },
     /// The daily slice of the least recently checked.
     Oldest,
+    /// The weekly look at a video held as gone: is it still?
+    StillGone,
 }
 
-/// The videos due at `now`, in the order they should run: rechecks, ladder steps, then the oldest slice.
+/// The videos due at `now`, in the order they should run: rechecks, the gone, ladder steps, then the oldest slice.
 pub fn due(candidates: &[RefreshCandidate], now: i64, s: &Schedule) -> Vec<(VideoId, Reason)> {
     let recheck = i64::try_from(s.recheck.as_secs()).unwrap_or(i64::MAX / 2);
     let mut rechecks = Vec::new();
+    let mut gone = Vec::new();
     let mut ladder = Vec::new();
     let mut oldest: Vec<(i64, &VideoId)> = Vec::new();
     for c in candidates {
@@ -81,6 +87,12 @@ pub fn due(candidates: &[RefreshCandidate], now: i64, s: &Schedule) -> Vec<(Vide
         }
         let added = c.added_at.parse::<jiff::Timestamp>().map(|t| t.as_second()).unwrap_or(0);
         let last = c.checked_at.unwrap_or(added);
+        if c.availability.is_gone() {
+            if now - last >= i64::from(s.gone_days) * DAY {
+                gone.push((c.id.clone(), Reason::StillGone));
+            }
+            continue; // no ladder or slice: the weekly look covers it
+        }
         let published = c.upload_date.as_deref().and_then(day_start);
         // The newest ladder step that is reached and not yet covered by a check.
         let step = published.and_then(|p| {
@@ -97,7 +109,7 @@ pub fn due(candidates: &[RefreshCandidate], now: i64, s: &Schedule) -> Vec<(Vide
     }
     oldest.sort();
     let slice = slice_size(candidates.len(), s.interval_days);
-    rechecks.into_iter().chain(ladder).chain(oldest.into_iter().take(slice).map(|(_, id)| (id.clone(), Reason::Oldest))).collect()
+    rechecks.into_iter().chain(gone).chain(ladder).chain(oldest.into_iter().take(slice).map(|(_, id)| (id.clone(), Reason::Oldest))).collect()
 }
 
 /// TA's daily share: enough that every video comes round once per interval, plus 20 %.
@@ -412,6 +424,7 @@ mod tests {
             added_at: added.into(),
             checked_at: checked,
             suspect: None,
+            availability: Availability::Public,
         }
     }
 
@@ -454,6 +467,20 @@ mod tests {
         c[3].suspect = Some(Suspect { availability: Availability::Private, since: now });
         assert!(!due(&c, now + 3600, &s).iter().any(|(i, _)| i.as_str() == "ddddddddddd"));
         assert_eq!(due(&c, now + 21 * 3600, &s)[0], ("ddddddddddd".parse().expect("id"), Reason::Recheck));
+    }
+
+    #[test]
+    fn gone_videos_are_looked_at_weekly() {
+        let s = Schedule::default();
+        let now = at("2027-01-10T12:00:00Z");
+        let mut c = cand("ggggggggggg", "2010-01-01", "2020-01-01T00:00:00Z", Some(now - 8 * DAY));
+        c.availability = Availability::Deleted;
+        assert_eq!(due(&[c.clone()], now, &s), vec![("ggggggggggg".parse().expect("id"), Reason::StillGone)]);
+        c.checked_at = Some(now - 2 * DAY);
+        assert!(due(&[c.clone()], now, &s).is_empty(), "checked two days ago: waits for the week");
+        // Never checked since the import: due at once (the download counts as the check).
+        c.checked_at = None;
+        assert_eq!(due(&[c], now, &s).len(), 1);
     }
 
     #[test]

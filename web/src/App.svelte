@@ -27,12 +27,23 @@
   loadSession();
   const signedIn = $derived(session.ready && session.me && !session.signedOut);
   let channels = $state([]);
+  let allShown = $state(false);
+  const SHOWN = 7; // channels in the column before "Show more", as on YouTube
+  // Every channel, a page of 200 at a time: the column lists them all, the page size is the server's cap.
+  async function allChannels() {
+    let out = [];
+    for (let n = 1; ; n++) {
+      const p = await get(`/channels?page=${n}&size=200`);
+      out = out.concat(p.items);
+      if (!p.items.length || out.length >= p.total) return out;
+    }
+  }
   let stats = $state(null);
   $effect(() => {
     if (!signedIn) return;
     connectTasks();
     tasks.changes;
-    get("/channels?size=50").then((p) => (channels = p.items), () => {});
+    allChannels().then((l) => (channels = l), () => {});
     get("/stats").then((s) => (stats = s), () => {});
   });
 
@@ -62,11 +73,11 @@
     ["home", "Home", "/", null],
     ["library", "Library", "/library", stats?.videos],
     ["channels", "Channels", "/channels", stats?.channels],
-    ["subs", "Subscriptions", "/subscriptions", null],
+    ["subs", "Subscriptions", "/subscriptions", null, "Subs"],
     ["list", "Playlists", "/playlists", null],
-    ["clock", "Watch later", "/later", null],
+    ["clock", "Watch later", "/later", null, "Later"],
     ["history", "History", "/history", null],
-    ["gone", "Gone from YouTube", "/gone", stats?.gone || null],
+    ["gone", "Gone from YouTube", "/gone", stats?.gone || null, "Gone"],
     ["download", "Downloads", "/downloads", stats ? stats.queue_pending + stats.queue_failed || null : null],
     ["settings", "Settings", "/settings", null],
   ]);
@@ -161,15 +172,21 @@
     </header>
 
     <nav class="tk-nav">
-      {#each places as [icon, label, href, count]}
-        <a {href} class:on={here(href)}><Icon name={icon} /><span class="label">{label}</span>{#if count}<span class="count">{count}</span>{/if}</a>
+      {#each places as [icon, label, href, count, short]}
+        <a {href} class:on={here(href)} title={label}><Icon name={icon} /><span class="label">{label}</span><span class="short">{short ?? label}</span>{#if count}<span class="count">{count}</span>{/if}</a>
       {/each}
       {#if channels.length}
+        <div class="chans">
         <hr />
         <h6>Channels</h6>
-        {#each channels as c (c.id)}
-          <a href={`/channel/${c.id}`} class:on={route.path === `/channel/${c.id}`}><Avatar id={c.id} name={c.name} size={22} /><span class="label">{c.name}</span></a>
+        {#each allShown ? channels : channels.slice(0, SHOWN) as c (c.id)}
+          <a href={`/channel/${c.id}`} class:on={route.path === `/channel/${c.id}`} title={c.name}><Avatar id={c.id} name={c.name} size={22} /><span class="label">{c.name}</span></a>
         {/each}
+        {#if channels.length > SHOWN}
+          <button class="tk-nav-more" onclick={() => (allShown = !allShown)}>
+            <Icon name={allShown ? "up" : "down"} /><span class="label">{allShown ? "Show fewer" : `Show ${channels.length - SHOWN} more`}</span></button>
+        {/if}
+        </div>
       {/if}
     </nav>
 

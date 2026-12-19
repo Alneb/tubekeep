@@ -5,23 +5,26 @@
 //
 // When a send meets a sign-in (a redirect to the proxy's portal, or 401), the send is parked, a tab opens on the
 // server, and once that tab is back on tubekeep and signed in, the parked sends go out.
-import { addOutcome, judge, videoId, YOUTUBE_LINKS } from "./lib.js";
+import { addOutcome, DEFAULTS, judge, signIn, videoId, YOUTUBE_LINKS } from "./lib.js";
 
 const ext = globalThis.browser ?? globalThis.chrome;
 
 async function settings() {
-  return ext.storage.local.get({ server: "", token: "", pageButton: true });
+  const s = await ext.storage.local.get(DEFAULTS);
+  // Before 0.1.2 a token alone meant Bearer.
+  if (s.token && s.auth === "session") s.auth = "token";
+  return s;
 }
 
 /** One API call: `{kind: "ok", json} | {kind: "signin"} | {kind: "error", text} | {kind: "setup", text}`. */
 export async function call(method, path, body) {
-  const { server, token } = await settings();
+  const s = await settings();
+  const { server } = s;
   if (!server) return { kind: "setup", text: "Set your tubekeep's address in the extension's options first." };
   if (!(await ext.permissions.contains({ origins: [`${new URL(server).origin}/*`] }))) {
     return { kind: "setup", text: "The extension may not reach your tubekeep yet: allow it in the options." };
   }
-  const headers = { accept: "application/json" };
-  if (token) headers.authorization = `Bearer ${token}`;
+  const headers = { accept: "application/json", ...signIn(s) };
   if (body !== undefined) headers["content-type"] = "application/json";
   let r;
   try {
@@ -42,12 +45,31 @@ export async function call(method, path, body) {
   return judge({ type: r.type, status: r.status, json, isJson });
 }
 
+/** A picture from the server (a queue cover) as a data: URL, signed in like any call: an <img> in the popup could
+ *  not carry a token header. Null when there is none. */
+async function picture(path) {
+  const s = await settings();
+  if (!s.server || !/^\/(cover|thumb)\/[\w-]{11}(\?w=\d+)?$/.test(path)) return null;
+  try {
+    const r = await fetch(`${s.server}${path}`, { headers: signIn(s), credentials: "include", redirect: "manual" });
+    if (!r.ok || !(r.headers.get("content-type") || "").startsWith("image/")) return null;
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return `data:${r.headers.get("content-type")};base64,${btoa(bin)}`;
+  } catch {
+    return null;
+  }
+}
+
 /** Sends one link. `from` says where the answer goes when it comes after a sign-in. */
 async function add(target, keep, from) {
   // "watch-later" also puts it on the user's Watch later list; everything is kept.
   const r = await call("POST", "/queue", { targets: [target], later: keep === "watch-later" });
   if (r.kind === "ok") return addOutcome(r.json, keep);
   if (r.kind === "signin") {
+    // A token was refused: opening a sign-in tab would not help; say so.
+    if ((await settings()).auth !== "session") return { kind: "error", text: "The token was refused: check it in the options." };
     await park({ target, keep, from });
     return { kind: "signin", text: "Sign in to tubekeep in the new tab; the video is sent right after." };
   }
@@ -166,6 +188,7 @@ ext.runtime.onMessage.addListener((m, sender, reply) => {
       return r;
     }
     if (m.op === "get") return call("GET", m.path);
+    if (m.op === "picture") return picture(m.path);
     if (m.op === "signin") {
       const { server } = await settings();
       await ext.tabs.create({ url: `${server}/` });

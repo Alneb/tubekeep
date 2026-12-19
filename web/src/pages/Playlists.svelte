@@ -33,7 +33,7 @@
     {#each items as p (p.id)}
       <a class="tk-card" href={`/playlist/${encodeURIComponent(p.id)}`}>
         <div class="tk-thumb tk-pl-thumb">
-          {#if p.thumb_url}<img src={p.thumb_url} alt="" loading="lazy" />{/if}
+          {#if p.thumb_url}<img src={`${p.thumb_url}?w=320`} srcset={`${p.thumb_url}?w=320 320w, ${p.thumb_url}?w=640 640w`} sizes="360px" alt="" loading="lazy" decoding="async" />{/if}
           <span class="tk-dur"><Icon name="list" size={12} /> {p.items}</span>
         </div>
         <div class="tk-meta">

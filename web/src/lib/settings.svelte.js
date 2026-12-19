@@ -19,7 +19,8 @@ const SCHEMA = {
   // Captions: the language last chosen ("" = off), their size and backdrop.
   captions: { test: (v) => typeof v === "string" && /^[A-Za-z0-9_.-]{0,40}$/.test(v), default: "" },
   captionSize: { values: ["small", "medium", "large", "huge"], default: "medium" },
-  captionBox: { values: [true, false], default: true },
+  // The backdrop: "none" draws an outline round the letters instead; the others are a box this opaque.
+  captionBg: { values: ["none", "light", "dark", "solid"], default: "dark" },
   // SponsorBlock: one action per category (a highlight is a point: only shown).
   ...Object.fromEntries(
     CATEGORIES.map((c) => [`sb_${c.id}`, { values: c.id === "poi_highlight" ? ["show"] : ACTIONS, default: c.default }]),
@@ -41,6 +42,9 @@ function load() {
 }
 
 export const settings = $state(load());
+
+/** The caption backdrops, with their names in pickers. */
+export const CAPTION_BGS = [["none", "Outline"], ["light", "Light"], ["dark", "Dark"], ["solid", "Solid"]];
 
 /** The values a setting takes, for pickers (undefined for free-form ones). */
 export const choices = (key) => SCHEMA[key]?.values;

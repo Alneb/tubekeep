@@ -21,10 +21,12 @@ jiff.workspace = true
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "net"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
-tower-http = { version = "0.6", features = ["fs", "set-header"] }
+tower-http = { version = "0.6", features = ["fs", "set-header", "compression-gzip", "compression-br"] }
 tower = { version = "0.5", features = ["util"] }
 argon2 = { version = "0.5", features = ["std"] }
 sha2.workspace = true
+# Grid thumbnails: decode what yt-dlp wrote (jpg, webp, png), shrink, encode as JPEG. Pure Rust (static musl build).
+image = { version = "0.25", default-features = false, features = ["jpeg", "webp", "png"] }
 
 [dev-dependencies]
 tempfile.workspace = true

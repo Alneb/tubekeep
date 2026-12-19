@@ -5,7 +5,7 @@
 use crate::auth::User;
 use crate::{ApiError, App};
 use axum::body::Body;
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::response::{IntoResponse, Response};
 use std::path::{Component, PathBuf};
 use std::sync::Arc;
@@ -65,17 +65,144 @@ pub async fn media(State(app): State<Arc<App>>, _: User, Path(id): Path<String>,
     send(inside(&app, &rel)?, req).await
 }
 
-pub async fn thumb(State(app): State<Arc<App>>, _: User, Path(id): Path<String>, req: Request) -> Result<Response, ApiError> {
-    let id = video_id(&id)?;
-    let rel = app.db(move |s| Ok(s.video(&id)?.map(|d| d.thumb_rel()))).await?.ok_or_else(|| ApiError::not_found("no such video"))?;
-    send(inside(&app, &rel)?, req).await.map(cached)
+#[derive(serde::Deserialize)]
+pub struct ThumbQuery {
+    /// A smaller copy for grids: 320 or 640 pixels wide. Without it, the file yt-dlp wrote.
+    w: Option<u32>,
 }
 
-/// Pictures rarely change: the browser keeps them an hour (private: they sit behind a login), then asks
-/// again with If-Modified-Since.
+/// The widths offered: an avatar, and a card at 1× and at 2× pixel density. A closed set, so the cache stays bounded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Width {
+    Avatar = 96,
+    Small = 320,
+    Large = 640,
+}
+
+impl Width {
+    fn parse(w: u32) -> Result<Width, ApiError> {
+        match w {
+            96 => Ok(Width::Avatar),
+            320 => Ok(Width::Small),
+            640 => Ok(Width::Large),
+            _ => Err(ApiError::bad_request(format!("picture width {w}: 96, 320 or 640"))),
+        }
+    }
+}
+
+pub async fn thumb(
+    State(app): State<Arc<App>>,
+    _: User,
+    Path(id): Path<String>,
+    Query(q): Query<ThumbQuery>,
+    req: Request,
+) -> Result<Response, ApiError> {
+    let id = video_id(&id)?;
+    let width = q.w.map(Width::parse).transpose()?;
+    let key = id.clone();
+    // One small query (where the files are), not the whole video: a grid asks for dozens of these at once.
+    let rel = app
+        .db(move |s| s.location(&key))
+        .await?
+        .map(|(dir, stem)| format!("{dir}/{stem}{}", tubekeep_files::names::THUMB_SUFFIX))
+        .ok_or_else(|| ApiError::not_found("no such video"))?;
+    let original = inside(&app, &rel)?;
+    let path = match width {
+        None => original,
+        Some(w) => {
+            let cache = app.library.thumb_cache();
+            let name = format!("{}-{}.jpg", id.as_str(), w as u32);
+            tokio::task::spawn_blocking(move || small_copy(&original, &cache.join(name), w as u32))
+                .await
+                .map_err(|e| ApiError::internal(format!("thumbnail task: {e}")))?
+        }
+    };
+    send(path, req).await.map(cached)
+}
+
+/// The cached copy `w` wide, made now when missing or older than the original. Whatever goes wrong (an odd
+/// format, a full disk), the original is served instead: a grid never loses its picture to the cache.
+fn small_copy(original: &std::path::Path, copy: &std::path::Path, w: u32) -> PathBuf {
+    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    match (modified(original), modified(copy)) {
+        (None, _) => return original.to_path_buf(), // missing: `send` says 404
+        (Some(o), Some(c)) if c >= o => return copy.to_path_buf(),
+        _ => {}
+    }
+    match shrink(original, copy, w) {
+        Ok(true) => copy.to_path_buf(),
+        Ok(false) => original.to_path_buf(),
+        Err(e) => {
+            eprintln!("[thumb] {}: no small copy ({e}); serving the original", original.display());
+            original.to_path_buf()
+        }
+    }
+}
+
+/// Writes `copy` (JPEG, quality 82) and says true, or false when the original is no wider than `w`.
+fn shrink(original: &std::path::Path, copy: &std::path::Path, w: u32) -> Result<bool, String> {
+    let img = image::ImageReader::open(original)
+        .map_err(|e| e.to_string())?
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .decode()
+        .map_err(|e| e.to_string())?;
+    if img.width() <= w {
+        return Ok(false);
+    }
+    let h = (u64::from(img.height()) * u64::from(w) / u64::from(img.width())).max(1) as u32;
+    let small = img.resize_exact(w, h, image::imageops::FilterType::Triangle).into_rgb8();
+    let mut bytes = Vec::with_capacity(64 * 1024);
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 82).encode_image(&small).map_err(|e| e.to_string())?;
+    write_aside(copy, &bytes)?;
+    Ok(true)
+}
+
+/// The picture of a video still in the queue: YouTube's 320-wide one, fetched by the server the first time and
+/// kept in the thumbnail cache. Only for queued ids, so this is no open proxy to YouTube's image server.
+pub async fn queue_cover(State(app): State<Arc<App>>, _: User, Path(id): Path<String>, req: Request) -> Result<Response, ApiError> {
+    let id = video_id(&id)?;
+    let path = app.library.thumb_cache().join("queue").join(format!("{}.jpg", id.as_str()));
+    if !path.is_file() {
+        let key = id.clone();
+        let queued = app.db(move |s| Ok(s.queue_list()?.iter().any(|q| q.id == key))).await?;
+        if !queued {
+            return Err(ApiError::not_found("not in the queue"));
+        }
+        let sources = Arc::clone(&app.sources);
+        let url = format!("https://i.ytimg.com/vi/{}/mqdefault.jpg", id.as_str());
+        let to = path.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
+            let bytes = sources
+                .thumbnail(&url)
+                .map_err(|e| ApiError::internal(format!("fetching the cover: {e}")))?
+                .ok_or_else(|| ApiError::not_found("YouTube has no picture for it"))?;
+            write_aside(&to, &bytes).map_err(ApiError::internal)
+        })
+        .await
+        .map_err(|e| ApiError::internal(format!("cover task: {e}")))??;
+    }
+    send(path, req).await.map(cached)
+}
+
+/// Writes `bytes` beside `path`, then renames: two requests at once never serve half a file.
+fn write_aside(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = path.parent().ok_or("no cache folder")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = dir.join(format!(".{}.{}", path.file_name().and_then(|n| n.to_str()).unwrap_or("t"), std::process::id()));
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// Pictures rarely change (a refresh may bring a new thumbnail): the browser uses its copy for a day without
+/// asking (private: they sit behind a login), and for a week after that still shows it at once while asking again
+/// in the background (an unchanged picture answers 304, no bytes).
 fn cached(mut r: Response) -> Response {
     if r.status().is_success() {
-        r.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("private, max-age=3600"));
+        r.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("private, max-age=86400, stale-while-revalidate=604800"),
+        );
     }
     r
 }
@@ -86,24 +213,58 @@ pub async fn channel_art(
     State(app): State<Arc<App>>,
     _: User,
     Path((id, kind)): Path<(String, String)>,
+    Query(q): Query<ThumbQuery>,
     req: Request,
 ) -> Result<Response, ApiError> {
+    let width = q.w.map(Width::parse).transpose()?;
     let file = match kind.as_str() {
         "poster" => "poster.jpg",
         "banner" => "banner.jpg",
         _ => return Err(ApiError::not_found("no such picture")),
     };
     let id: tubekeep_core::ChannelId = id.parse().map_err(|_| ApiError::not_found("no such channel"))?;
-    let dir = app.db(move |s| s.channel_dir(&id)).await?.ok_or_else(|| ApiError::not_found("no such channel"))?;
+    let key = id.clone();
+    let dir = app.db(move |s| s.channel_dir(&key)).await?.ok_or_else(|| ApiError::not_found("no such channel"))?;
     let path = inside(&app, &format!("{dir}/{file}"))?;
     if !path.is_file() {
         return Err(ApiError::not_found("no picture"));
     }
+    let path = match width {
+        None => path,
+        Some(w) => {
+            let copy = app.library.thumb_cache().join("channels").join(format!("{}-{kind}-{}.jpg", id.as_str(), w as u32));
+            tokio::task::spawn_blocking(move || small_copy(&path, &copy, w as u32))
+                .await
+                .map_err(|e| ApiError::internal(format!("picture task: {e}")))?
+        }
+    };
     send(path, req).await.map(cached)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_small_copy_is_made_once_and_kept() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let original = dir.path().join("v.png");
+        image::RgbImage::from_pixel(1280, 720, image::Rgb([200, 30, 30])).save(&original).expect("png");
+        let copy = dir.path().join("cache/v-320.jpg");
+        assert_eq!(super::small_copy(&original, &copy, 320), copy);
+        let img = image::open(&copy).expect("jpeg");
+        assert_eq!((img.width(), img.height()), (320, 180));
+        let made = std::fs::metadata(&copy).and_then(|m| m.modified()).expect("mtime");
+        assert_eq!(super::small_copy(&original, &copy, 320), copy);
+        assert_eq!(std::fs::metadata(&copy).and_then(|m| m.modified()).expect("mtime"), made, "not made again");
+        // An original narrower than asked is served as it is.
+        let tiny = dir.path().join("t.png");
+        image::RgbImage::new(200, 100).save(&tiny).expect("png");
+        assert_eq!(super::small_copy(&tiny, &dir.path().join("cache/t-320.jpg"), 320), tiny);
+        // An unreadable one too.
+        let bad = dir.path().join("b.jpg");
+        std::fs::write(&bad, b"not a picture").expect("write");
+        assert_eq!(super::small_copy(&bad, &dir.path().join("cache/b-320.jpg"), 320), bad);
+    }
+
     #[test]
     fn audio_files_get_the_registered_type() {
         use std::path::Path;

@@ -26,6 +26,8 @@ pub struct RefreshCandidate {
     /// Unix seconds of the last refresh; `None` = never since the download.
     pub checked_at: Option<i64>,
     pub suspect: Option<Suspect>,
+    /// What the index believes now: a gone video is looked at more often, to catch a mistaken verdict.
+    pub availability: Availability,
 }
 
 impl Store {
@@ -42,7 +44,7 @@ impl Store {
     /// Every video in the index with what the schedule needs, in id order.
     pub fn refresh_candidates(&self) -> Result<Vec<RefreshCandidate>, StoreError> {
         let mut st = self.db.prepare(
-            "SELECT v.id, v.upload_date, v.added_at, r.checked_at, r.suspect, r.suspect_since
+            "SELECT v.id, v.upload_date, v.added_at, r.checked_at, r.suspect, r.suspect_since, v.availability
              FROM videos v LEFT JOIN refresh r ON r.video_id = v.id ORDER BY v.id",
         )?;
         let raw = st.query_map([], |r| {
@@ -53,10 +55,13 @@ impl Store {
                 r.get::<_, Option<i64>>(3)?,
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, Option<i64>>(5)?,
+                r.get::<_, String>(6)?,
             ))
         })?;
         raw.map(|row| {
-            let (id, upload_date, added_at, checked_at, suspect, since) = row?;
+            let (id, upload_date, added_at, checked_at, suspect, since, availability) = row?;
+            let availability =
+                Availability::parse(&availability).ok_or(StoreError::Corrupt { column: "videos.availability", value: availability })?;
             let suspect = match (suspect, since) {
                 (Some(a), Some(since)) => Some(Suspect {
                     availability: Availability::parse(&a).ok_or(StoreError::Corrupt { column: "refresh.suspect", value: a })?,
@@ -70,6 +75,7 @@ impl Store {
                 added_at,
                 checked_at,
                 suspect,
+                availability,
             })
         })
         .collect()

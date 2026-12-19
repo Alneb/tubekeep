@@ -121,6 +121,11 @@ impl Library {
     fn own(&self, rel: &str) -> PathBuf {
         self.root.join(".tubekeep").join(rel)
     }
+    /// Small copies of the thumbnails for the grids (`.tubekeep/cache/thumbs/`): made on first request, safe
+    /// to delete, never backed up.
+    pub fn thumb_cache(&self) -> PathBuf {
+        self.own("cache/thumbs")
+    }
     /// The default index database.
     pub fn index_db(&self) -> PathBuf {
         self.own("index.db")

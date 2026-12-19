@@ -68,7 +68,7 @@
       <ul class="tk-lines">
         {#each lines.items as l, i (i)}
           <li><a href={`/watch/${l.video.id}?t=${Math.floor(l.start_s)}`}>
-            <img src={l.video.thumb_url} alt="" loading="lazy" />
+            <img src={`${l.video.thumb_url}?w=320`} srcset={`${l.video.thumb_url}?w=320 320w, ${l.video.thumb_url}?w=640 640w`} sizes="360px" alt="" loading="lazy" decoding="async" />
             <span class="t">{duration(l.start_s)}</span>
             <span class="text"><span class="line">{l.text}</span><span class="tk-sub">{l.video.title} · {l.video.channel_name}{l.auto ? " · automatic captions" : ""}{l.lang ? ` · ${l.lang}` : ""}</span></span>
           </a></li>

@@ -91,7 +91,7 @@ await step("signed in: the popup shows the runner and the queue; a send answers 
   await p.goto(popupUrl);
   await p.waitForSelector("#status:not([hidden])", { timeout: 5000 });
   await p.click('#video button[data-keep="watch-later"]');
-  await p.waitForFunction(() => document.getElementById("said").textContent === "Already in the library.", null, { timeout: 5000 });
+  await p.waitForFunction(() => /^Already in the library\./.test(document.getElementById("said").textContent), null, { timeout: 5000 });
   await p.screenshot({ path: join(work, "popup.png") });
   await p.close();
 });

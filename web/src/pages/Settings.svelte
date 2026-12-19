@@ -2,7 +2,7 @@
   // Appearance, playback (speed, captions, what SponsorBlock does per category), your account and API tokens, accounts (administrators, built-in login) and the library's numbers.
   import { del, get, post, put } from "../lib/api.js";
   import { session } from "../lib/session.svelte.js";
-  import { settings, setSetting } from "../lib/settings.svelte.js";
+  import { CAPTION_BGS, settings, setSetting } from "../lib/settings.svelte.js";
   import { disconnectTasks } from "../lib/tasks.svelte.js";
   import Icon from "../lib/Icon.svelte";
   import { ago, hours } from "../lib/format.js";
@@ -175,8 +175,12 @@
     </div>
   </div>
   <div class="tk-setting">
-    <span>Dark box behind captions</span>
-    <input type="checkbox" checked={settings.captionBox} onchange={(e) => setSetting("captionBox", e.currentTarget.checked)} aria-label="Caption backdrop" />
+    <span>Caption backdrop</span>
+    <div class="tk-seg">
+      {#each CAPTION_BGS as [c, name]}
+        <label class:on={settings.captionBg === c}><input type="radio" name="capbg" checked={settings.captionBg === c} onchange={() => setSetting("captionBg", c)} />{name}</label>
+      {/each}
+    </div>
   </div>
   <h3 class="tk-settings-sub">SponsorBlock</h3>
   <p class="tk-sub">What the player does in each kind of segment. Skips show an Undo; “Ask” shows a Skip button.</p>

@@ -61,6 +61,21 @@
   const counts = $derived(queue.reduce((c, q) => ((c[q.state] = (c[q.state] || 0) + 1), c), {}));
   const stateText = { pending: "waiting", priority: "next", ignored: "ignored", failed: "failed" };
   const runningText = { download: "Downloading", refresh: "Refreshing", scan: "Scanning subscriptions" };
+
+  // The queue as cards with YouTube's picture (fetched by the server), filtered by state, a page at a time.
+  const FILTERS = [["all", "All"], ["pending", "Waiting"], ["priority", "Next"], ["failed", "Failed"], ["ignored", "Ignored"]];
+  let filter = $state("all");
+  let grid = $state(localStorage.getItem("tubekeep-queue-view") !== "list");
+  const PAGE = 60;
+  let shown = $state(PAGE);
+  const visible = $derived(filter === "all" ? queue : queue.filter((q) => q.state === filter));
+  const current = $derived(st?.running === "download" && st?.current ? st.current : null);
+  function setView(g) {
+    grid = g;
+    localStorage.setItem("tubekeep-queue-view", g ? "grid" : "list");
+  }
+  let broken = $state(new Set());
+  const coverOf = (id) => `/cover/${encodeURIComponent(id)}`;
 </script>
 
 <div class="tk-section-head"><h2>Downloads</h2></div>
@@ -89,12 +104,18 @@
 <section class="tk-card-box tk-runner">
   {#if st?.current}
     <div class="tk-now">
-      <div><strong>{runningText[st.running] ?? "Working"}</strong> {st.current.title || st.current.id}
-        <span class="tk-sub">{st.current.stage ?? ""}{st.current.speed ? ` · ${(st.current.speed / 1e6).toFixed(1)} MB/s` : ""}{st.current.eta_seconds ? ` · ${duration(st.current.eta_seconds)} left` : ""}</span></div>
-      {#if st.current.fraction != null}<div class="tk-bar"><i style={`width:${(st.current.fraction * 100).toFixed(1)}%`}></i></div>{/if}
+      {#if current}
+        <div class="tk-now-cover">{#if !broken.has(current.id)}<img src={coverOf(current.id)} alt="" onerror={() => (broken = new Set(broken).add(current.id))} />{/if}</div>
+      {/if}
+      <div class="tk-now-text">
+        <div class="tk-sub">{runningText[st.running] ?? "Working"}</div>
+        <div class="tk-title">{st.current.title || st.current.id}</div>
+        <div class="tk-sub">{st.current.stage ?? ""}{st.current.speed ? ` · ${(st.current.speed / 1e6).toFixed(1)} MB/s` : ""}{st.current.eta_seconds ? ` · ${duration(st.current.eta_seconds)} left` : ""}{st.current.fraction != null ? ` · ${(st.current.fraction * 100).toFixed(0)} %` : ""}</div>
+        {#if st.current.fraction != null}<div class="tk-bar"><i style={`width:${(st.current.fraction * 100).toFixed(1)}%`}></i></div>{/if}
+      </div>
     </div>
   {:else if st?.running}
-    <div class="tk-now"><strong>{runningText[st.running] ?? "Working"}</strong> <span class="tk-sub">{st.running === "scan" ? "listing the subscriptions…" : "starting…"}</span></div>
+    <div class="tk-now"><div class="tk-now-text"><strong>{runningText[st.running] ?? "Working"}</strong> <span class="tk-sub">{st.running === "scan" ? "listing the subscriptions…" : "starting…"}</span></div></div>
   {:else}
     <div class="tk-sub">Nothing is running.{st?.blocked_until ? ` YouTube asked us to slow down: paused until ${new Date(st.blocked_until * 1000).toLocaleTimeString()}.` : ""}</div>
   {/if}
@@ -110,17 +131,37 @@
 
 <div class="tk-section-head">
   <h2>Queue</h2>
-  <span class="n">{queue.length}{#each Object.entries(counts) as [s, n]} · {n} {stateText[s] ?? s}{/each}</span>
+  <span class="n">{queue.length}</span>
+  <span class="tk-grow"></span>
+  <div class="tk-seg" role="group" aria-label="View">
+    <button class:on={grid} onclick={() => setView(true)} aria-label="Grid" title="Grid"><Icon name="library" size={16} /></button>
+    <button class:on={!grid} onclick={() => setView(false)} aria-label="List" title="List"><Icon name="list" size={16} /></button>
+  </div>
 </div>
-{#if !queue.length}<p class="tk-empty">The queue is empty.</p>{/if}
-<ul class="tk-queue">
-  {#each queue as q (q.id)}
-    <li class:failed={q.state === "failed"} class:ignored={q.state === "ignored"}>
-      <span class="state">{stateText[q.state] ?? q.state}</span>
+{#if queue.length}
+  <div class="tk-chips" role="tablist">
+    {#each FILTERS as [f, name]}
+      {@const n = f === "all" ? queue.length : (counts[f] ?? 0)}
+      {#if f === "all" || n}<button class="tk-chip" role="tab" aria-selected={filter === f} class:on={filter === f} onclick={() => { filter = f; shown = PAGE; }}>{name} <span class="n">{n}</span></button>{/if}
+    {/each}
+  </div>
+{:else}
+  <p class="tk-empty">The queue is empty. Paste links above, or subscribe to channels and playlists.</p>
+{/if}
+
+<ul class="tk-queue" class:grid>
+  {#each visible.slice(0, shown) as q (q.id)}
+    <li class:failed={q.state === "failed"} class:ignored={q.state === "ignored"} class:now={current?.id === q.id}>
+      <a class="cover" href={`https://www.youtube.com/watch?v=${q.id}`} target="_blank" rel="noreferrer noopener" title="Open on YouTube">
+        {#if !broken.has(q.id)}<img src={coverOf(q.id)} alt="" loading="lazy" onerror={() => (broken = new Set(broken).add(q.id))} />{/if}
+        <span class="state">{current?.id === q.id ? "downloading" : (stateText[q.state] ?? q.state)}</span>
+        {#if q.audio_only}<span class="tk-dur"><Icon name="headphones" size={12} /></span>{/if}
+      </a>
       <div class="what">
-        <div class="tk-title">{q.title || q.id}</div>
-        <div class="tk-sub">{q.channel_name || "—"}{q.audio_only ? " · audio only" : ""} · added {ago(q.added_at)}{q.added_by ? ` by ${q.added_by}` : ""}{q.attempts ? ` · ${q.attempts} attempts` : ""}</div>
-        {#if q.message}<div class="tk-sub msg">{q.message}</div>{/if}
+        <div class="tk-title" title={q.title || q.id}>{q.title || q.id}</div>
+        {#if q.channel_name}<div class="tk-sub">{q.channel_name}</div>{/if}
+        <div class="tk-sub">added {ago(q.added_at)}{q.added_by ? ` by ${q.added_by}` : ""}{q.attempts ? ` · ${q.attempts} attempts` : ""}</div>
+        {#if q.message}<div class="tk-sub msg" title={q.message}>{q.message}</div>{/if}
       </div>
       {#if admin}
         <div class="acts">
@@ -131,3 +172,4 @@
     </li>
   {/each}
 </ul>
+{#if visible.length > shown}<button class="tk-btn" onclick={() => (shown += PAGE)}>Show {Math.min(PAGE, visible.length - shown)} more of {visible.length - shown}</button>{/if}

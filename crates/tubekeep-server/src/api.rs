@@ -587,6 +587,8 @@ struct QueueOut {
     retry_at: Option<i64>,
     /// Only the audio will be downloaded.
     audio_only: bool,
+    /// YouTube's picture, fetched once by the server (the browser never asks Google).
+    cover_url: String,
 }
 
 impl From<QueueItem> for QueueOut {
@@ -601,6 +603,7 @@ impl From<QueueItem> for QueueOut {
             message,
             keep: i.keep.to_code(),
             retry_at: i.waiting.as_ref().map(|w| w.until),
+            cover_url: format!("/cover/{}", i.id),
             id: i.id,
             title: i.title,
             channel_name: i.channel_name,

@@ -50,6 +50,12 @@ tubekeep separates three cases by type:
 
 A video that comes back (served again) is believed at once: being served is not ambiguous.
 
+**Gone is looked at again weekly** (`gone_days`, 7). Two answers a day apart can both be wrong: a longer
+outage, a region block from the server's exit, or TubeArchivist's import, whose "inactive" flag is set on any
+failed extract. A gone video therefore leaves the ladder and the 90-day slice and gets its own weekly check;
+when YouTube serves it again, the index says so at the next look. A library has few gone videos (tens), so this
+costs a handful of requests a day.
+
 ## Schedule
 
 Chosen 2026-12-07: the plan's ladder plus TA's slice. `due()` is a pure function of the index and the clock,
@@ -58,8 +64,9 @@ so it is tested without one.
 | Order | Which videos | Why |
 |---|---|---|
 | 1 | suspects whose `recheck` wait is over | confirm or clear a gone answer |
-| 2 | the ladder: +1 d, +7 d, +30 d after publication, when no check (or the download) covers that step | creators edit titles and thumbnails early |
-| 3 | the slice: the least recently checked videos not checked for `interval_days` (90), at most `(n / 90 + 1) · 1.2` per day | TA's formula: every video comes round about once per interval |
+| 2 | videos held as gone, last checked `gone_days` (7) ago or more | a wrong verdict heals |
+| 3 | the ladder: +1 d, +7 d, +30 d after publication, when no check (or the download) covers that step | creators edit titles and thumbnails early |
+| 4 | the slice: the least recently checked videos not checked for `interval_days` (90), at most `(n / 90 + 1) · 1.2` per day | TA's formula: every video comes round about once per interval |
 
 The download counts as the first check. The last-check times live in the index (`refresh` table), not on
 disk. A lost database therefore only makes some videos due early, which is harmless, and so they don't need

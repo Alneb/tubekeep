@@ -60,3 +60,16 @@ export function addOutcome(json, keep) {
 
 /** Link patterns of YouTube, for the context menu. */
 export const YOUTUBE_LINKS = ["*://*.youtube.com/*", "*://youtube.com/*", "*://youtu.be/*", "*://*.youtube-nocookie.com/*"];
+
+// How requests prove who we are (the options' "Sign-in"): `session` = the browser's cookie (whatever signs in the
+// web UI); `token` = a tubekeep API token (Bearer); `header` = a sign-in proxy's own token in a header of its choice
+// (an API-token gate in front of the server), which the proxy turns into the user. The cookie goes with all three.
+export const DEFAULTS = { server: "", auth: "session", token: "", proxyHeader: "", proxyToken: "", pageButton: true };
+
+/** The headers that sign a request in, for the chosen method. */
+export function signIn(s) {
+  if (s.auth === "token" && s.token) return { authorization: `Bearer ${s.token}` };
+  if (s.auth === "header" && s.proxyToken && /^[A-Za-z0-9-]+$/.test(s.proxyHeader)) return { [s.proxyHeader]: s.proxyToken };
+  return {};
+}
+

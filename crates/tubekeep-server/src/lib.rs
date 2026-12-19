@@ -57,7 +57,10 @@ pub struct ServerConfig {
 
 /// Shared by every request.
 pub struct App {
-    store: Mutex<Store>,
+    /// A few connections to the index: pages, pictures and the API no longer queue behind one another (SQLite in
+    /// WAL mode lets readers run beside the one writer). Each request takes the first free one.
+    stores: Vec<Mutex<Store>>,
+    next_store: std::sync::atomic::AtomicUsize,
     library: Library,
     auth: Auth,
     worker: Worker,
@@ -72,13 +75,24 @@ pub struct App {
 }
 
 impl App {
+    /// A free connection, or (all busy) the next one in turn, waited for.
+    fn connection(&self) -> std::sync::MutexGuard<'_, Store> {
+        for m in &self.stores {
+            if let Ok(g) = m.try_lock() {
+                return g;
+            }
+        }
+        let i = self.next_store.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % self.stores.len();
+        self.stores[i].lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Runs `f` with the request connection on the blocking pool (SQLite calls block).
     async fn db<T: Send + 'static>(
         self: &Arc<Self>,
         f: impl FnOnce(&Store) -> Result<T, tubekeep_store::StoreError> + Send + 'static,
     ) -> Result<T, ApiError> {
         let app = Arc::clone(self);
-        tokio::task::spawn_blocking(move || f(&app.store.lock().unwrap_or_else(PoisonError::into_inner)))
+        tokio::task::spawn_blocking(move || f(&app.connection()))
             .await
             .map_err(|e| ApiError::internal(format!("database task: {e}")))?
             .map_err(ApiError::from)
@@ -95,7 +109,10 @@ pub fn build(cfg: &ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Res
     if let Some(parent) = db.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    let store = Store::open(&db).map_err(|e| format!("{}: {e}", db.display()))?;
+    const CONNECTIONS: usize = 4;
+    let stores = (0..CONNECTIONS)
+        .map(|_| Store::open(&db).map(Mutex::new).map_err(|e| format!("{}: {e}", db.display())))
+        .collect::<Result<Vec<_>, _>>()?;
     let transcripts = Arc::new(transcripts::Indexer::start(cfg.library.clone(), db.clone()));
     let worker = Worker::start(
         Library::new(&cfg.library),
@@ -106,7 +123,8 @@ pub fn build(cfg: &ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Res
     )?;
     let cookies = cfg.cookies.clone().unwrap_or_else(|| library.cookies_path());
     let app = Arc::new(App {
-        store: Mutex::new(store),
+        stores,
+        next_store: std::sync::atomic::AtomicUsize::new(0),
         library,
         auth: cfg.auth.clone(),
         worker,
@@ -132,9 +150,18 @@ pub fn build(cfg: &ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Res
         )
         .route("/media/{id}", get(media::media))
         .route("/thumb/{id}", get(media::thumb))
+        .route("/cover/{id}", get(media::queue_cover))
         .route("/channel-art/{id}/{kind}", get(media::channel_art))
         .route("/subs/{id}/{file}", get(watch::subtitle))
         .fallback(web::serve)
+        // JSON, the UI's script and styles, subtitles: compressed (brotli or gzip, as the browser asks). Pictures,
+        // video and sound are compressed already, and a video's byte ranges must stay as they are.
+        .layer(tower_http::compression::CompressionLayer::new().compress_when({
+            use tower_http::compression::Predicate as _;
+            tower_http::compression::predicate::DefaultPredicate::new()
+                .and(tower_http::compression::predicate::NotForContentType::const_new("video/"))
+                .and(tower_http::compression::predicate::NotForContentType::const_new("audio/"))
+        }))
         .layer(SetResponseHeaderLayer::overriding(
             HeaderName::from_static(START_HEADER),
             HeaderValue::from_str(&started).map_err(|e| e.to_string())?,

@@ -1,25 +1,49 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8" /><link rel="stylesheet" href="style.css" /><title>tubekeep — options</title>
-<style>body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; } label { display: block; margin: 14px 0 4px; font-weight: 600; }
-.box { margin-top: 18px; }</style></head>
-<body>
-  <h1><span class="logo"><svg width="8" height="8" viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z" fill="currentColor"/></svg></span>tubekeep</h1>
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width" /><link rel="stylesheet" href="style.css" /><title>tubekeep — options</title></head>
+<body class="page">
+  <header class="row"><h1 class="grow"><span class="logo"><svg width="9" height="9" viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z" fill="currentColor"/></svg></span>tubekeep</h1>
+    <span id="state" class="pill">Not set up</span></header>
+
   <form id="form">
-    <label for="server">Address of your tubekeep</label>
-    <input id="server" type="url" placeholder="https://tube.example" required />
-    <p class="sub">The address you open the web UI at. The extension signs in the way the web UI does (your sign-in
-      page or tubekeep's own login): the browser's cookie goes with each request, so there is nothing else to set.</p>
+    <section class="card">
+      <h2>Server</h2>
+      <label for="server">Address of your tubekeep</label>
+      <input id="server" type="url" placeholder="https://tube.example" required autocomplete="url" />
+      <p class="sub">The address you open the web UI at. The browser asks once for permission to reach it.</p>
+    </section>
 
-    <label><input id="pageButton" type="checkbox" /> Show the bar on YouTube's video pages</label>
+    <section class="card">
+      <h2>Sign-in</h2>
+      <div class="choices" role="radiogroup">
+        <label class="choice"><input type="radio" name="auth" value="session" />
+          <span><b>Browser session</b><span class="sub">Signed in when the web UI is: your sign-in page (Authelia and the like) or
+            tubekeep's own login. When the session ends, a send waits, a sign-in tab opens, and it goes out after.</span></span></label>
+        <label class="choice"><input type="radio" name="auth" value="token" />
+          <span><b>tubekeep API token</b><span class="sub">Made in tubekeep → Settings → API tokens ("queue only" is enough). For an
+            address that reaches tubekeep without a sign-in page.</span></span></label>
+        <label class="choice"><input type="radio" name="auth" value="header" />
+          <span><b>Sign-in proxy token</b><span class="sub">A token your sign-in proxy accepts in a header and turns into your user,
+            so sends work anywhere, with no session.</span></span></label>
+      </div>
+      <div id="token-box" hidden>
+        <label for="token">API token</label>
+        <input id="token" type="password" placeholder="tk_…" autocomplete="off" spellcheck="false" />
+      </div>
+      <div id="header-box" hidden>
+        <div class="two">
+          <div><label for="proxyHeader">Header</label><input id="proxyHeader" type="text" placeholder="X-…-Token" autocomplete="off" spellcheck="false" /></div>
+          <div><label for="proxyToken">Token</label><input id="proxyToken" type="password" autocomplete="off" spellcheck="false" /></div>
+        </div>
+      </div>
+    </section>
 
-    <details><summary class="sub">API token (only if the cookie cannot reach tubekeep)</summary>
-      <label for="token">Token</label>
-      <input id="token" type="password" placeholder="tk_…" autocomplete="off" />
-      <p class="sub">Made in tubekeep → Settings → API tokens ("queue only" is enough). Needed only where requests
-        skip the sign-in page, for example a proxy rule that lets the API through without it.</p>
-    </details>
-    <p class="row"><button class="primary">Save and check</button><span id="said"></span></p>
+    <section class="card">
+      <h2>On YouTube</h2>
+      <label class="check"><input id="pageButton" type="checkbox" /> Show the Watch later · Add bar on video pages</label>
+    </section>
+
+    <p class="row"><button class="primary">Save and check</button><button type="button" id="open" hidden>Open tubekeep</button><span id="said" class="grow"></span></p>
   </form>
   <script type="module" src="options.js"></script>
 </body>

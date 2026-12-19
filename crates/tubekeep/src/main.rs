@@ -596,6 +596,7 @@ fn refresh(opts: &Options, ids: &[VideoId]) -> Result<bool, String> {
                 Reason::Recheck => "second look at a gone answer".to_owned(),
                 Reason::Ladder { days } => format!("{days} d after publication"),
                 Reason::Oldest => "least recently checked".to_owned(),
+                Reason::StillGone => "weekly look at a gone video".to_owned(),
             };
             eprintln!("[due] {id}  {why}");
         }
