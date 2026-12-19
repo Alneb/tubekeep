@@ -127,6 +127,16 @@ fn scan_one(
     pace: &mut Pace<'_>,
     emit: &mut dyn FnMut(Event),
 ) -> Result<Result<Found, Stop2>, JobError> {
+    // A new subscription follows what comes out from now on: its first scan only notes what is there. A
+    // backfill (asked from the channel page) queues everything once, older videos too, whatever the sizes say.
+    let backfill = store.sub_backfill(&sub.id)?;
+    let mode = if backfill {
+        Mode::Everything
+    } else if sub.scanned_at.is_none() {
+        Mode::NoteOnly
+    } else {
+        Mode::New
+    };
     let mut lists: Vec<(String, Option<u32>)> = Vec::new();
     match sub.kind {
         SubKind::Channel => {
@@ -136,14 +146,14 @@ fn scan_one(
             for tab in Tab::ALL {
                 let limit = settings.tab(&sub.limits, tab);
                 if limit != tubekeep_core::Limit::Off {
-                    lists.push((tab_url(&channel, tab), limit.cap()));
+                    lists.push((tab_url(&channel, tab), if backfill { None } else { limit.cap() }));
                 }
             }
         }
         SubKind::Playlist => {
             let limit = settings.playlist(&sub.limits);
             if limit != tubekeep_core::Limit::Off {
-                lists.push((playlist_url(&sub.id), limit.cap()));
+                lists.push((playlist_url(&sub.id), if backfill { None } else { limit.cap() }));
             }
         }
     }
@@ -171,14 +181,28 @@ fn scan_one(
                 eprintln!("[scan] {}: {text}", sub.name);
             }
         }
-        found.added += queue_new(store, sub, &listing)?;
+        found.added += queue_new(store, sub, &listing, mode)?;
         if sub.kind == SubKind::Playlist
             && let Err(e) = keep_playlist(lib, store, &sub.id, &listing, cap.is_some())
         {
             return Ok(Err(Stop2::Failed(format!("writing the playlist file: {e}"), found)));
         }
     }
+    if backfill {
+        store.sub_set_backfill(&sub.id, false)?;
+    }
     Ok(Ok(found))
+}
+
+/// What a scan does with the videos it lists.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    /// The first scan of a subscription: note them, queue nothing (they came out before subscribing).
+    NoteOnly,
+    /// Queue the ones not seen before.
+    New,
+    /// Queue all of them (a backfill).
+    Everything,
 }
 
 /// Writes a scanned playlist's file and indexes it. A capped listing saw only the first entries: the ones the
@@ -212,12 +236,22 @@ pub(crate) fn keep_playlist(lib: &Library, store: &Store, id: &str, listing: &Li
     store.playlist_put_youtube(&p).map_err(|e| e.to_string())
 }
 
-/// Queues a listing's new entries; returns how many.
-fn queue_new(store: &Store, sub: &Subscription, listing: &Listing) -> Result<u32, JobError> {
+/// Queues a listing's new entries (as `mode` says); returns how many. Every listed entry is noted as seen.
+fn queue_new(store: &Store, sub: &Subscription, listing: &Listing, mode: Mode) -> Result<u32, JobError> {
     let channel = listing.channel.clone().unwrap_or_else(|| sub.name.clone());
     let mut added = 0;
     for e in &listing.entries {
-        if e.not_yet || e.unavailable || store.known(&e.id)? {
+        if e.not_yet {
+            continue; // an upcoming premiere: new once it is out, so not noted yet
+        }
+        let seen = store.sub_seen(&sub.id, e.id.as_str())?;
+        store.sub_see(&sub.id, &[e.id.as_str()])?;
+        let wanted = match mode {
+            Mode::NoteOnly => false,
+            Mode::New => !seen,
+            Mode::Everything => true,
+        };
+        if !wanted || e.unavailable || store.known(&e.id)? {
             continue;
         }
         let mut item = QueueItem::pending(e.id.clone(), sub.keep, false, now_rfc3339(), sub.added_by.clone());
@@ -225,6 +259,7 @@ fn queue_new(store: &Store, sub: &Subscription, listing: &Listing) -> Result<u32
         item.channel_name.clone_from(&channel);
         item.audio_only = sub.limits.audio_only;
         if store.queue_add(&item)? == Added::Queued {
+            store.queue_from(&item.id, &sub.id)?;
             added += 1;
         }
     }

@@ -27,7 +27,7 @@ export function connectTasks() {
   es.addEventListener("lagged", refresh);
   es.addEventListener("job", (m) => {
     const e = JSON.parse(m.data);
-    if (["item_done", "item_failed", "item_waiting", "skipped", "run_finished", "refreshed"].includes(e.event)) tasks.changes++;
+    if (["item_started", "item_done", "item_failed", "item_waiting", "skipped", "scanned", "run_finished", "refreshed"].includes(e.event)) tasks.changes++;
     refresh();
   });
 }

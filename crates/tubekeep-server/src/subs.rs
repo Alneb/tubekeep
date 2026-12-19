@@ -53,6 +53,10 @@ struct AddIn {
     #[serde(default)]
     limits: Limits,
     scan: Option<bool>,
+    /// Everything the channel or playlist already has, once (older videos too). A new subscription made this
+    /// way is paused: it downloads, it does not follow. Without it a subscription only takes what comes out next.
+    #[serde(default)]
+    all: bool,
 }
 
 #[derive(Serialize)]
@@ -72,10 +76,13 @@ async fn add(State(app): State<Arc<App>>, Admin(me): Admin, Json(b): Json<AddIn>
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("YouTube did not answer as expected: {e}")))?;
-    let limits = b.limits;
+    let (limits, all) = (b.limits, b.all);
     let (subscription, existed) = app
         .db(move |s| {
             if let Some(old) = s.sub_get(&resolved.id)? {
+                if all {
+                    s.sub_set_backfill(&old.id, true)?;
+                }
                 return Ok((old, true));
             }
             let sub = Subscription {
@@ -85,7 +92,7 @@ async fn add(State(app): State<Arc<App>>, Admin(me): Admin, Json(b): Json<AddIn>
                 // Every download is kept; an old client's `keep` is ignored.
                 keep: Keep::Archive,
                 limits,
-                active: true,
+                active: !all,
                 added_at: now_rfc3339(),
                 added_by: Some(me.name),
                 scanned_at: None,
@@ -93,11 +100,14 @@ async fn add(State(app): State<Arc<App>>, Admin(me): Admin, Json(b): Json<AddIn>
                 last_error: None,
             };
             s.sub_put(&sub)?;
+            if all {
+                s.sub_set_backfill(&sub.id, true)?;
+            }
             Ok((sub, false))
         })
         .await?;
     let scan_refused =
-        if b.scan.unwrap_or(true) && !existed { app.worker.submit(Task::Scan(vec![subscription.id.clone()])).err() } else { None };
+        if b.scan.unwrap_or(true) && (!existed || all) { app.worker.submit(Task::Scan(vec![subscription.id.clone()])).err() } else { None };
     Ok(Json(AddOut { subscription, existed, scan_refused }))
 }
 

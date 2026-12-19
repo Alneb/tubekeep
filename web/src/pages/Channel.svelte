@@ -1,6 +1,6 @@
 <script>
   // One channel: its header and its videos, by type.
-  import { del, get, post, qs } from "../lib/api.js";
+  import { del, get, patch, post, qs } from "../lib/api.js";
   import { session } from "../lib/session.svelte.js";
   import Icon from "../lib/Icon.svelte";
   import { go, param, route } from "../lib/router.svelte.js";
@@ -24,19 +24,32 @@
   let subError = $state(null);
   $effect(() => {
     subscribed = null;
-    get("/subscriptions").then((r) => (subscribed = r.subscriptions.some((s) => s.id === id)), () => {});
+    get("/subscriptions").then((r) => (subscribed = r.subscriptions.some((s) => s.id === id && s.active)), () => {});
   });
   async function toggle() {
     subError = null;
     try {
       if (subscribed) {
-        if (!confirm(`Unsubscribe from ${ch.name}? Its videos stay.`)) return;
+        if (!confirm(`Unsubscribe from ${ch.name}? Its downloaded videos stay; what is still waiting leaves the queue.`)) return;
         await del(`/subscriptions/${id}`);
         subscribed = false;
       } else {
-        await post("/subscriptions", { target: id });
+        const r = await post("/subscriptions", { target: id });
+        if (!r.subscription.active) await patch(`/subscriptions/${id}`, { active: true });
         subscribed = true;
       }
+    } catch (e) {
+      subError = e.message;
+    }
+  }
+  // A subscription takes what comes out next; this takes everything the channel has, once.
+  let older = $state(null);
+  async function downloadOlder() {
+    if (!confirm(`Download every video ${ch.name} has on YouTube? It can be many.`)) return;
+    subError = null;
+    try {
+      const r = await post("/subscriptions", { target: id, all: true });
+      older = r.scan_refused ? `Not started: ${r.scan_refused}` : "Listing the channel: its videos join the download queue.";
     } catch (e) {
       subError = e.message;
     }
@@ -56,10 +69,12 @@
     </div>
     {#if subscribed !== null && session.me?.admin}
       <button class="tk-btn" class:primary={!subscribed} onclick={toggle}><Icon name={subscribed ? "check" : "subs"} size={16} />{subscribed ? "Subscribed" : "Subscribe"}</button>
+      <button class="tk-btn" onclick={downloadOlder} title="Subscribing downloads only what comes out next; this queues all its videos once"><Icon name="download" size={16} />Download older videos</button>
     {:else if subscribed}
       <span class="tk-sub">Subscribed</span>
     {/if}
   </header>
+  {#if older}<p class="tk-sub">{older}</p>{/if}
   {#if subError}<p class="tk-error">{subError}</p>{/if}
   <div class="tk-chips">
     {#each kinds as [k, label]}

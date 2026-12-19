@@ -154,6 +154,17 @@ impl Store {
         Ok(())
     }
 
+    /// Notes the subscription that queued the item (unsubscribing takes it out again).
+    pub fn queue_from(&self, id: &VideoId, subscription: &str) -> Result<(), StoreError> {
+        self.db.execute("UPDATE queue SET subscription = ?2 WHERE video_id = ?1", [id.as_str(), subscription])?;
+        Ok(())
+    }
+
+    /// Takes every item in one state (`pending`, `priority`, `failed`, `ignored`) out of the queue; returns how many.
+    pub fn queue_clear(&self, state: &str) -> Result<usize, StoreError> {
+        Ok(self.db.execute("DELETE FROM queue WHERE state = ?1", [state])?)
+    }
+
     pub fn queue_remove(&self, id: &VideoId) -> Result<(), StoreError> {
         self.db.execute("DELETE FROM queue WHERE video_id = ?1", [id.as_str()])?;
         Ok(())

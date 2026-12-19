@@ -105,23 +105,22 @@ async function followState({ id, handle }, fresh) {
 
 /** Subscribes (`all`: false), or downloads everything it has once (`all`: true, a paused subscription without
  *  size limits, scanned now). An existing subscription is changed, never doubled. */
-async function follow({ target, playlist, all }) {
+async function follow({ target, all }) {
   known = null;
-  const limits = all ? (playlist ? { playlist: "all" } : { videos: "all", streams: "all" }) : undefined;
-  const r = await call("POST", "/subscriptions", { target, scan: false, ...(limits ? { limits } : {}) });
+  // The server does the rest: a new subscription follows what comes out next; `all` takes everything once
+  // (a new one made so stays paused: it downloads, it does not follow).
+  const r = await call("POST", "/subscriptions", { target, all: !!all });
   if (r.kind !== "ok") return r;
   const sub = r.json.subscription;
-  const patch = all ? (r.json.existed ? { limits } : { active: false }) : sub.active ? null : { active: true };
-  if (patch) {
-    const p = await call("PATCH", `/subscriptions/${encodeURIComponent(sub.id)}`, patch);
+  if (!all && !sub.active) {
+    const p = await call("PATCH", `/subscriptions/${encodeURIComponent(sub.id)}`, { active: true });
     if (p.kind !== "ok") return p;
   }
-  const scan = await call("POST", "/subscriptions/scan", { ids: [sub.id] });
-  const started = scan.kind === "ok" ? "" : ` (the scan did not start: ${scan.text})`;
+  const refused = r.json.scan_refused ? ` (the scan did not start: ${r.json.scan_refused})` : "";
   const text = all
-    ? `Downloading all of ${sub.name}: tubekeep is listing it now${r.json.existed && sub.active ? "; it stays subscribed" : ""}.${started}`
-    : `Subscribed to ${sub.name}: tubekeep is looking for its videos now.${started}`;
-  return { kind: "ok", id: sub.id, state: all && !(r.json.existed && sub.active) ? "paused" : "active", text };
+    ? `Downloading all of ${sub.name}: tubekeep is listing it now${sub.active ? "; it stays subscribed" : ""}.${refused}`
+    : `Subscribed to ${sub.name}: its new videos will be downloaded. Older ones: "Download all".${refused}`;
+  return { kind: "ok", id: sub.id, state: sub.active || !all ? "active" : "paused", text };
 }
 
 /** A picture from the server (a queue cover) as a data: URL, signed in like any call: an <img> in the popup could

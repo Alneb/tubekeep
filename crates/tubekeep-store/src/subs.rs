@@ -89,12 +89,43 @@ impl Store {
         self.subs_where(&format!("{SELECT} ORDER BY kind, name COLLATE NOCASE"), [])
     }
 
-    /// Returns whether there was one to remove. The videos it brought stay.
+    /// Returns whether there was one to remove. The videos it brought stay; what it queued and is still waiting
+    /// (or failed) leaves the queue. Items queued before the queue remembered its subscription are matched by
+    /// channel name and the person who subscribed.
     pub fn sub_remove(&self, id: &str) -> Result<bool, StoreError> {
+        let Some(sub) = self.sub_get(id)? else { return Ok(false) };
+        self.db.execute(
+            "DELETE FROM queue WHERE state IN ('pending', 'priority', 'failed')
+               AND (subscription = ?1 OR (subscription IS NULL AND channel_name = ?2 AND added_by IS ?3))",
+            params![id, sub.name, sub.added_by],
+        )?;
+        self.db.execute("DELETE FROM sub_seen WHERE sub_id = ?1", [id])?;
         Ok(self.db.execute("DELETE FROM subscriptions WHERE id = ?1", [id])? > 0)
     }
 
-    /// Records a scan's outcome (and the name YouTube now gives, when it said one).
+    /// Whether the next scan queues everything once (older videos too).
+    pub fn sub_backfill(&self, id: &str) -> Result<bool, StoreError> {
+        Ok(self.db.query_row("SELECT backfill FROM subscriptions WHERE id = ?1", [id], |r| r.get(0)).optional()?.unwrap_or(false))
+    }
+
+    pub fn sub_set_backfill(&self, id: &str, on: bool) -> Result<(), StoreError> {
+        self.db.execute("UPDATE subscriptions SET backfill = ?2 WHERE id = ?1", params![id, on])?;
+        Ok(())
+    }
+
+    /// Whether this subscription's scans have already seen the video (so it is not new).
+    pub fn sub_seen(&self, id: &str, video: &str) -> Result<bool, StoreError> {
+        Ok(self.db.query_row("SELECT 1 FROM sub_seen WHERE sub_id = ?1 AND video_id = ?2", [id, video], |_| Ok(())).optional()?.is_some())
+    }
+
+    pub fn sub_see(&self, id: &str, videos: &[&str]) -> Result<(), StoreError> {
+        let mut st = self.db.prepare_cached("INSERT OR IGNORE INTO sub_seen (sub_id, video_id) VALUES (?1, ?2)")?;
+        for v in videos {
+            st.execute([id, v])?;
+        }
+        Ok(())
+    }
+
     pub fn sub_scanned(&self, id: &str, at: i64, added: u32, error: Option<&str>, name: Option<&str>) -> Result<(), StoreError> {
         self.db.execute(
             "UPDATE subscriptions SET scanned_at = ?2, last_added = ?3, last_error = ?4, name = COALESCE(?5, name) WHERE id = ?1",

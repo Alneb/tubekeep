@@ -698,8 +698,8 @@ impl World {
 }
 
 #[test]
-fn a_scan_queues_only_what_is_new_with_the_subscriptions_keep() {
-    // A is in the queue already (any state counts), B is ignored, C is new; the upcoming and the private entries wait.
+fn a_new_subscription_queues_only_what_comes_out_after_it_and_a_backfill_queues_the_rest() {
+    // First scan: A (in the queue), B (ignored), C (old) are only noted; nothing is queued.
     let w = World::new(&[(A, false)]);
     let store = w.store();
     store.queue_put(&QueueItem::pending(vid(B), Keep::Archive, false, "t".into(), None), false).expect("b");
@@ -708,33 +708,55 @@ fn a_scan_queues_only_what_is_new_with_the_subscriptions_keep() {
         tubekeep_core::Limits { shorts: Some(tubekeep_core::Limit::Off), streams: Some(tubekeep_core::Limit::All), ..Default::default() };
     subscribe(&store, JAWED, tubekeep_store::SubKind::Channel, own);
     let videos = tab_url(&JAWED.parse().expect("c"), tubekeep_core::Tab::Videos);
+    let streams = tab_url(&JAWED.parse().expect("c"), tubekeep_core::Tab::Streams);
+    let new = "fffffffffff";
     let fake = Fake::default();
     fake.listings.borrow_mut().insert(
         videos.clone(),
-        vec![Ok(listing("jawed", &[(A, ""), (B, ""), (C, ""), ("ddddddddddd", "upcoming"), ("eeeeeeeeeee", "private")]))],
+        vec![
+            Ok(listing("jawed", &[(A, ""), (B, ""), (C, ""), ("ddddddddddd", "upcoming"), ("eeeeeeeeeee", "private")])),
+            Ok(listing("jawed", &[(new, ""), (A, ""), (B, ""), (C, "")])),
+            Ok(listing("jawed", &[(new, ""), (A, ""), (B, ""), (C, "")])),
+            Ok(listing("jawed", &[(new, ""), (A, ""), (B, ""), (C, "")])),
+        ],
     );
 
-    let (end, added, events) = w.scan(&fake);
-    assert_eq!((end, added), (RunEnd::Drained, 1));
-    let asked: Vec<(String, Option<u32>)> = fake.listed.borrow().clone();
+    let (end, added, _) = w.scan(&fake);
+    assert_eq!((end, added), (RunEnd::Drained, 0), "the first scan only notes what is there");
     assert_eq!(
-        asked,
-        vec![(videos, Some(50)), (tab_url(&JAWED.parse().expect("c"), tubekeep_core::Tab::Streams), None)],
+        fake.listed.borrow().clone(),
+        vec![(videos.clone(), Some(50)), (streams.clone(), None)],
         "videos at the library's size, shorts off, streams all"
     );
-    let c = store.queue_get(&vid(C)).expect("get").expect("queued");
-    assert_eq!(
-        (c.keep, c.title.as_str(), c.channel_name.as_str(), c.added_by.as_deref()),
-        (Keep::WATCH_LATER_DEFAULT, "Video ccccccccccc", "jawed", Some("ana"))
-    );
-    assert_eq!(store.queue_get(&vid(B)).expect("get").expect("b").state, QueueState::Ignored, "an ignored video stays ignored");
+    assert!(store.queue_get(&vid(C)).expect("get").is_none());
     let sub = store.sub_get(JAWED).expect("get").expect("sub");
-    assert_eq!((sub.name.as_str(), sub.last_added, sub.last_error.as_deref()), ("jawed", 1, None), "renamed from what YouTube says");
+    assert_eq!((sub.name.as_str(), sub.last_error.as_deref()), ("jawed", None), "renamed from what YouTube says");
     assert!(sub.scanned_at.is_some());
-    assert!(events.iter().any(|e| matches!(e, Event::Scanned { added: 1, .. })));
 
-    let (_, again, _) = w.scan(&fake);
-    assert_eq!(again, 0, "a second scan finds nothing new");
+    // Second scan: the video that came out since is queued, with the subscription's keep.
+    let (_, added, events) = w.scan(&fake);
+    assert_eq!(added, 1);
+    let f = store.queue_get(&vid(new)).expect("get").expect("queued");
+    assert_eq!(
+        (f.keep, f.title.as_str(), f.channel_name.as_str(), f.added_by.as_deref()),
+        (Keep::WATCH_LATER_DEFAULT, "Video fffffffffff", "jawed", Some("ana"))
+    );
+    assert!(events.iter().any(|e| matches!(e, Event::Scanned { added: 1, .. })));
+    assert_eq!(w.scan(&fake).1, 0, "a third scan finds nothing new");
+
+    // A backfill queues the older ones too, uncapped, once; an ignored video stays ignored.
+    store.sub_set_backfill(JAWED, true).expect("backfill");
+    fake.listed.borrow_mut().clear();
+    assert_eq!(w.scan(&fake).1, 1, "C");
+    assert!(store.queue_get(&vid(C)).expect("get").is_some());
+    assert_eq!(fake.listed.borrow()[0], (videos, None), "a backfill lists everything");
+    assert_eq!(store.queue_get(&vid(B)).expect("get").expect("b").state, QueueState::Ignored);
+    assert!(!store.sub_backfill(JAWED).expect("flag"), "once");
+
+    // Unsubscribing takes what it queued out of the queue.
+    assert!(store.sub_remove(JAWED).expect("remove"));
+    assert!(store.queue_get(&vid(new)).expect("get").is_none() && store.queue_get(&vid(C)).expect("get").is_none());
+    assert_eq!(store.queue_get(&vid(B)).expect("get").expect("b").state, QueueState::Ignored, "ignored stays");
 }
 
 #[test]
@@ -785,6 +807,7 @@ fn a_playlist_scan_writes_the_playlist_file_and_a_capped_one_keeps_the_rest() {
     let lib = Library::new(&w.root);
     let pl = "PLbpi6ZahtOH6Blw3RGYpWkSByi_T7Rygb";
     subscribe(&store, pl, tubekeep_store::SubKind::Playlist, tubekeep_core::Limits { audio_only: true, ..Default::default() });
+    store.sub_scanned(pl, 1, 0, None, None).expect("scanned before"); // an existing subscription: new videos queue
     // What an earlier, longer scan had seen.
     let entry = |id: &str| tubekeep_core::PlaylistEntry { id: id.into(), title: format!("old {id}"), channel_name: None };
     lib.save_playlist(&tubekeep_core::Playlist {

@@ -25,6 +25,19 @@ channel* (as in TubeArchivist), and the name is taken from YouTube's answer. A s
   the library's (`subscriptions.videos` etc., default 50 each, as TA's defaults).
 - **active**: a paused subscription is left out of scans.
 
+**A subscription takes what comes out next, not the back catalogue.** Its first scan only notes the videos the
+channel (or playlist) already lists, in `sub_seen`, and queues nothing; later scans queue the entries not seen
+before. The older videos are one deliberate step away: *Download older videos* on the channel's page (or *Download
+all* in the browser extension) sends `{"target": …, "all": true}`, which sets the subscription's `backfill` flag
+and scans it once: every listed entry not in the library is queued, uncapped by the sizes, and the flag clears. A
+subscription created that way is **paused**: it downloads the catalogue, it does not follow the channel.
+An upcoming premiere is not noted, so it is queued once it is out. Subscriptions that existed before this
+(scanned already, nothing noted) queue what their listing holds that is not in the library, as before.
+
+Each queued item remembers the subscription that brought it (`queue.subscription`). **Unsubscribing** takes that
+subscription's waiting and failed items out of the queue (ignored ones stay: they keep a rescan from re-adding
+them); items queued before the column existed are matched by channel name and the person who subscribed.
+
 Subscriptions are not YouTube's data and live in no sidecar. They are in the index (they survive `rebuild`), and
 the state export (`.tubekeep/state/state.json`) carries them, so losing the database does not lose them.
 

@@ -694,8 +694,12 @@ async fn subscriptions() {
     assert_eq!(v["subscription"]["limits"], json!({"shorts": "off", "streams": "off"}), "one listing: no pause in this test");
     let again = w.json("POST", "/api/v1/subscriptions", "root", Some(json!({"target": "UC4QobU6STFB0P71PMvOGN5A"}))).await.1;
     assert_eq!(again["existed"], true);
+    // A subscription takes what comes out next (its first scan only notes the channel's videos); "all" takes
+    // the older ones once, and an active subscription stays active.
+    let all = w.json("POST", "/api/v1/subscriptions", "root", Some(json!({"target": "UC4QobU6STFB0P71PMvOGN5A", "all": true}))).await.1;
+    assert_eq!((all["existed"].clone(), all["subscription"]["active"].clone()), (json!(true), json!(true)), "{all}");
 
-    // The scan it started queued the one new video (the zoo is in the library); then the runner tried it.
+    // The backfill queued the one video not in the library (the zoo is); then the runner tried it.
     let mut queued = Value::Null;
     for _ in 0..100 {
         queued = w.json("GET", "/api/v1/queue", "alex", None).await.1;

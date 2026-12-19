@@ -250,6 +250,16 @@ const MIGRATIONS: &[&str] = &[
     // new items, their played state gone) an old agreement must not read as "Jellyfin unwatched it". Rows from
     // before carry '' = no known item = no agreement (the first-run rule: watched on either side stays watched).
     "ALTER TABLE jellyfin_sync ADD COLUMN jf_item TEXT NOT NULL DEFAULT '';",
+    // 15: a subscription follows what comes out from now on. Its first scan only notes what the channel already
+    // has (`sub_seen`); `backfill` asks the next scan to queue everything once (the channel page's "download
+    // older videos"). A queued item remembers the subscription that brought it, so unsubscribing drops it.
+    "CREATE TABLE sub_seen (
+        sub_id TEXT NOT NULL,
+        video_id TEXT NOT NULL,
+        PRIMARY KEY (sub_id, video_id)
+    ) STRICT, WITHOUT ROWID;
+    ALTER TABLE subscriptions ADD COLUMN backfill INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE queue ADD COLUMN subscription TEXT;",
 ];
 
 /// One row of a listing or a search hit.

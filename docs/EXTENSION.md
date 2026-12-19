@@ -11,9 +11,10 @@ Both offer the same two buttons, **Watch later** (download it and put it on your
 - **Buttons in YouTube's own places**, in YouTube's look (its colours, light or dark; its pill buttons):
   - beside the channel's *Subscribe* on a video's page: tubekeep's *Subscribe* / *Subscribed* for the channel,
     *Download* (✓ *In tubekeep* once kept: a link to the video in tubekeep) and *Watch later*;
-  - on a channel's page and a playlist's page: *Subscribe* and *Download all*. *Download all* takes everything
-    once without following it: a paused subscription with no size limits, scanned at once (it shows on the
-    Subscriptions page; *Subscribe* turns it into a followed one);
+  - on a channel's page and a playlist's page: *Subscribe* and *Download all*. *Subscribe* follows what comes
+    out next; *Download all* takes everything the channel has, once (the server's `all`: a backfill scan; made
+    on a channel not yet followed it is a paused subscription, shown on the Subscriptions page, and *Subscribe*
+    turns it into a followed one);
   - over any thumbnail the pointer rests on: ⬇ (✓ kept, opens it; 🕒 queued) and *Watch later*. This is one
     floating element that follows the pointer, found by event delegation and placed by the thumbnail's rectangle:
     no markup is added per thumbnail, so long pages cost nothing and clipped containers cannot hide it.

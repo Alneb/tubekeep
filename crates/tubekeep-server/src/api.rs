@@ -40,9 +40,10 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/search", get(search))
         .route("/channels", get(channels))
         .route("/channels/{id}", get(channel))
-        .route("/queue", get(queue).post(queue_add))
+        .route("/queue", get(queue).post(queue_add).delete(queue_clear))
         .route("/queue/{id}", delete(queue_remove))
         .route("/queue/{id}/retry", post(queue_retry))
+        .route("/queue/{id}/ignore", post(queue_ignore))
         .route("/tasks", get(tasks))
         .route("/tasks/download", post(task_download))
         .route("/tasks/refresh", post(task_refresh))
@@ -714,6 +715,40 @@ async fn queue_remove(State(app): State<Arc<App>>, _: Admin, Path(id): Path<Stri
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct ClearQuery {
+    state: String,
+}
+
+#[derive(Serialize)]
+struct ClearOut {
+    removed: usize,
+}
+
+/// Empties one state of the queue (the Downloads page's "Remove all" for the shown filter).
+async fn queue_clear(State(app): State<Arc<App>>, _: Admin, Q(q): Q<ClearQuery>) -> Result<Json<ClearOut>, ApiError> {
+    if !["pending", "priority", "failed", "ignored"].contains(&q.state.as_str()) {
+        return Err(ApiError::bad_request("state is pending, priority, failed or ignored"));
+    }
+    let removed = app.db(move |s| s.queue_clear(&q.state)).await?;
+    Ok(Json(ClearOut { removed }))
+}
+
+/// Never download this one (a later scan does not queue it again).
+async fn queue_ignore(State(app): State<Arc<App>>, _: Admin, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
+    let id = parse_video(&id)?;
+    let found = app
+        .db(move |s| {
+            if s.queue_get(&id)?.is_none() {
+                return Ok(false);
+            }
+            s.queue_set_state(&id, &QueueState::Ignored)?;
+            Ok(true)
+        })
+        .await?;
+    if found { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::not_found("not in the queue")) }
 }
 
 /// A failed or ignored item goes back to pending, its attempts reset.

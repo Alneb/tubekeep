@@ -28,6 +28,11 @@
     tasks.changes;
     load();
   });
+  // Live: scans queue new items and the runner moves on without telling every step; look again while shown.
+  $effect(() => {
+    const t = setInterval(() => document.visibilityState === "visible" && load(), 5000);
+    return () => clearInterval(t);
+  });
   $effect(() => {
     route.n;
     if (route.hash === "#add") input?.focus();
@@ -64,7 +69,7 @@
 
   // The queue as cards with YouTube's picture (fetched by the server), filtered by state, a page at a time.
   const FILTERS = [["all", "All"], ["pending", "Waiting"], ["priority", "Next"], ["failed", "Failed"], ["ignored", "Ignored"]];
-  let filter = $state("all");
+  let filter = $state("pending"); // what is still to come, first
   let grid = $state(localStorage.getItem("tubekeep-queue-view") !== "list");
   const PAGE = 60;
   let shown = $state(PAGE);
@@ -142,8 +147,12 @@
   <div class="tk-chips" role="tablist">
     {#each FILTERS as [f, name]}
       {@const n = f === "all" ? queue.length : (counts[f] ?? 0)}
-      {#if f === "all" || n}<button class="tk-chip" role="tab" aria-selected={filter === f} class:on={filter === f} onclick={() => { filter = f; shown = PAGE; }}>{name} <span class="n">{n}</span></button>{/if}
+      {#if f === "all" || f === filter || n}<button class="tk-chip" role="tab" aria-selected={filter === f} class:on={filter === f} onclick={() => { filter = f; shown = PAGE; }}>{name} <span class="n">{n}</span></button>{/if}
     {/each}
+    {#if admin && filter !== "all" && visible.length}
+      <span class="tk-grow"></span>
+      <button class="tk-btn danger" onclick={() => confirm(`Remove all ${visible.length} ${stateText[filter]} items from the queue?`) && act(() => del(`/queue?state=${filter}`))}><Icon name="trash" size={14} />Remove all {visible.length}</button>
+    {/if}
   </div>
 {:else}
   <p class="tk-empty">The queue is empty. Paste links above, or subscribe to channels and playlists.</p>
@@ -166,6 +175,7 @@
       {#if admin}
         <div class="acts">
           {#if q.state === "failed" || q.state === "ignored"}<button class="tk-btn" onclick={() => act(() => post(`/queue/${q.id}/retry`))}>Retry</button>{/if}
+          {#if q.state === "pending" || q.state === "priority"}<button class="tk-btn" title="Never download it (a scan does not queue it again)" onclick={() => act(() => post(`/queue/${q.id}/ignore`))}>Ignore</button>{/if}
           <button class="tk-icon-btn" aria-label="Remove from the queue" title="Remove from the queue" onclick={() => act(() => del(`/queue/${q.id}`))}><Icon name="trash" size={16} /></button>
         </div>
       {/if}
