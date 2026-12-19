@@ -13,6 +13,8 @@ async function settings() {
   return loadSettings(ext.storage.local);
 }
 
+const TIMEOUT_MS = 20_000;
+
 /** One API call: `{kind: "ok", json} | {kind: "signin"} | {kind: "error", text} | {kind: "setup", text}`. */
 export async function call(method, path, body) {
   const s = await settings();
@@ -32,9 +34,12 @@ export async function call(method, path, body) {
       credentials: "include",
       redirect: "manual",
       cache: "no-store",
+      // A busy server (its disk shared with a media scan) must not leave a button spinning for good.
+      signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-  } catch {
-    return { kind: "error", text: `${new URL(server).host} cannot be reached` };
+  } catch (e) {
+    const host = new URL(server).host;
+    return { kind: "error", text: e?.name === "TimeoutError" ? `${host} is slow to answer; try again in a moment` : `${host} cannot be reached` };
   }
   const isJson = (r.headers.get("content-type") || "").includes("json");
   let json = null;
@@ -46,8 +51,15 @@ export async function call(method, path, body) {
 
 // The subscriptions, the channels' handles and the queue, kept a minute: a page full of thumbnails asks often.
 let known = null;
-async function library(fresh) {
-  if (!fresh && known && Date.now() - known.at < 60_000) return known;
+// One load at a time: a page of thumbnails asks for it all at once, and each answer serves them all.
+let loading = null;
+function library(fresh) {
+  if (!fresh && known && Date.now() - known.at < 60_000) return Promise.resolve(known);
+  if (!fresh && loading) return loading;
+  const p = loadLibrary().finally(() => loading === p && (loading = null));
+  return (loading = p);
+}
+async function loadLibrary() {
   const subs = await call("GET", "/subscriptions");
   if (subs.kind !== "ok") return subs;
   const handles = new Map();

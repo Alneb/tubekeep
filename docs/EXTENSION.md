@@ -18,7 +18,10 @@ Both offer the same two buttons, **Watch later** (download it and put it on your
     floating element that follows the pointer, found by event delegation and placed by the thumbnail's rectangle:
     no markup is added per thumbnail, so long pages cost nothing and clipped containers cannot hide it.
   States come from the background script, which keeps the subscriptions, the channels' handles and the queue
-  for a minute. YouTube navigates without reloading: the buttons follow (its `yt-navigate-finish` event and a
+  for a minute. A page of thumbnails asks once: the background loads that list one time for all of them, and
+  the page shares one question per video. Every request gives up after 20 seconds with "slow to answer" (a
+  server whose disk is busy, e.g. with a media scan, otherwise left the buttons spinning for good), and an
+  error is not remembered: the next hover asks again. YouTube navigates without reloading: the buttons follow (its `yt-navigate-finish` event and a
   mutation observer). They can be switched off in the options. The design follows TubeArchivist's companion
   extension ([CREDITS.md](CREDITS.md)).
 - **The context menu** on any YouTube link, on any site (*Add to tubekeep → Add to my Watch later / Just add*), and on a

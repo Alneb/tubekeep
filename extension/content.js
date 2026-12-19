@@ -67,13 +67,23 @@
   }
 
   // ── the state of videos, kept for the page's life (the background asks the server) ──
+  // An error is not kept: the next look at that video asks again (a busy server answers later).
   const states = new Map(); // id -> {state, url?}
-  async function stateOf(id, fresh) {
-    if (!fresh && states.has(id)) return states.get(id);
-    const r = await ask({ op: "video", id });
-    const s = r.kind === "ok" ? r : { state: "error", text: r.kind === "signin" ? "Sign in to tubekeep first (the toolbar button)." : r.text };
-    states.set(id, s);
-    return s;
+  const asking = new Map(); // id -> the answer on its way, shared by everything showing that video
+  function stateOf(id, fresh) {
+    if (!fresh && states.has(id)) return Promise.resolve(states.get(id));
+    if (!fresh && asking.has(id)) return asking.get(id);
+    const p = ask({ op: "video", id }).then((r) => {
+      if (asking.get(id) === p) asking.delete(id);
+      if (r.kind === "ok") {
+        states.set(id, r);
+        return r;
+      }
+      states.delete(id);
+      return { state: "error", text: r.kind === "signin" ? "Sign in to tubekeep first (the toolbar button)." : r.text };
+    });
+    asking.set(id, p);
+    return p;
   }
 
   /** Draws a download button for `id` in its state; a click downloads it, or opens it when kept. */
