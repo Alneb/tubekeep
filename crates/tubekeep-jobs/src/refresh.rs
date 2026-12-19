@@ -109,7 +109,12 @@ pub fn due(candidates: &[RefreshCandidate], now: i64, s: &Schedule) -> Vec<(Vide
     }
     oldest.sort();
     let slice = slice_size(candidates.len(), s.interval_days);
-    rechecks.into_iter().chain(gone).chain(ladder).chain(oldest.into_iter().take(slice).map(|(_, id)| (id.clone(), Reason::Oldest))).collect()
+    rechecks
+        .into_iter()
+        .chain(gone)
+        .chain(ladder)
+        .chain(oldest.into_iter().take(slice).map(|(_, id)| (id.clone(), Reason::Oldest)))
+        .collect()
 }
 
 /// TA's daily share: enough that every video comes round once per interval, plus 20 %.

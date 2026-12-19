@@ -52,6 +52,10 @@
   let toast = $state(null); // { text, undo }
   let error = $state(null);
   let noPicture = $state(false);
+  let buffering = $state(false); // waiting for data: a spinner, shown after a short delay so quick seeks don't flash it
+  let bufferTimer;
+  function waitingOn() { clearTimeout(bufferTimer); bufferTimer = setTimeout(() => (buffering = true), 250); }
+  function waitingOff() { clearTimeout(bufferTimer); buffering = false; }
   let full = $state(false);
   let sbMuted = $state(false);
   let ask = $state(null);
@@ -415,7 +419,8 @@
   onpointermove={wake} role="region" aria-label="Video player">
   <!-- svelte-ignore a11y_media_has_caption (captions are drawn by the player, from the same WebVTT files) -->
   <video bind:this={video} src={v.media_url} poster={v.thumb_url} preload="metadata" playsinline
-    onloadedmetadata={loaded} ontimeupdate={timeupdate} onprogress={progressed} onseeked={tick}
+    onloadedmetadata={loaded} ontimeupdate={timeupdate} onwaiting={waitingOn} onstalled={() => !video.paused && waitingOn()}
+    onplaying={waitingOff} oncanplay={waitingOff} onseeking={() => started && waitingOn()} onprogress={progressed} onseeked={() => { waitingOff(); tick(); }}
     onplay={() => { playing = true; started = true; wake(); mediaState("playing"); }} onpause={() => { playing = false; idle = false; save(true); mediaState("paused"); }}
     onended={() => { playing = false; idle = false; save(true); mediaState("none"); onended?.(); }}
     onerror={failed}></video>
@@ -425,6 +430,8 @@
   {#if capText}
     <div class="tk-pl-cap" data-bg={settings.captionBg}><span>{capText}</span></div>
   {/if}
+
+  {#if buffering && !error}<div class="tk-pl-spin" role="status" aria-label="Loading"></div>{/if}
 
   {#if !started && !error}
     <button class="tk-pl-big" aria-label="Play" onclick={toggle}><Icon name="play" size={40} /></button>

@@ -131,6 +131,35 @@
       ? `${p.tubekeep} ↔ ${p.jellyfin}: ${p.error}`
       : `${p.tubekeep} ↔ ${p.jellyfin}: ${p.matched} of ${p.items} items are videos here; ${p.to_tubekeep.length} into tubekeep, ${p.to_jellyfin.length} into Jellyfin${p.failed.length ? `, ${p.failed.length} failed` : ""}`;
 
+  // The index on the left: every section of the page, the one in view marked (an observer, no scroll handler).
+  const isAdmin = $derived(!!session.me?.admin);
+  const sections = $derived([
+    ["You", [["appearance", "Appearance"], ["playback", "Playback"], ["account", "Account"], ["tokens", "API tokens"]]],
+    ["Server", isAdmin ? [
+      ...(login ? [["accounts", "Accounts"]] : []),
+      ["downloads", "Downloads"], ["subscriptions", "Subscriptions"], ["schedule", "Schedule"], ["notifications", "Notifications"],
+      ["jellyfin", "Jellyfin"], ["comments", "Comments"], ["cookies", "Cookies"], ["library", "Library"],
+    ] : []],
+  ]);
+  let body = $state();
+  let seen = $state("appearance");
+  $effect(() => {
+    if (!body) return;
+    sections; // again when the administrator's sections appear
+    const io = new IntersectionObserver(
+      (es) => { const e = es.filter((x) => x.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0]; if (e) seen = e.target.id; },
+      { rootMargin: "0px 0px -70% 0px" },
+    );
+    body.querySelectorAll(":scope > [id]").forEach((el) => io.observe(el));
+    return () => io.disconnect();
+  });
+  function jump(e, id) {
+    e.preventDefault();
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    history.replaceState(history.state, "", `#${id}`);
+    seen = id;
+  }
+
   async function signOut() {
     await post("/logout").catch(() => {});
     disconnectTasks();
@@ -141,7 +170,18 @@
 
 <div class="tk-section-head"><h2>Settings</h2></div>
 
-<section class="tk-card-box tk-settings">
+<div class="tk-settings-layout">
+<nav class="tk-settings-nav" aria-label="Settings sections">
+  {#each sections as [group, items]}
+    {#if items.length}
+      <h6>{group}</h6>
+      {#each items as [id, name]}<a href={`#${id}`} class:on={seen === id} onclick={(e) => jump(e, id)}>{name}</a>{/each}
+    {/if}
+  {/each}
+</nav>
+<div class="tk-settings-body" bind:this={body}>
+
+<section class="tk-card-box tk-settings" id="appearance">
   <h3>Appearance</h3>
   <div class="tk-setting">
     <span>Theme</span>
@@ -200,7 +240,7 @@
   {/each}
 </section>
 
-<section class="tk-card-box tk-settings">
+<section class="tk-card-box tk-settings" id="account">
   <h3>Account</h3>
   <div class="tk-setting"><span>Signed in as <strong>{session.me?.name}</strong>{session.me?.admin ? " (administrator)" : ""}</span>
     {#if login}<button class="tk-btn" onclick={signOut}><Icon name="logout" size={16} />Sign out</button>{:else}<span class="tk-sub">through your sign-in proxy</span>{/if}
@@ -218,7 +258,7 @@
   {/if}
 </section>
 
-<section class="tk-card-box tk-settings">
+<section class="tk-card-box tk-settings" id="tokens">
   <h3>API tokens</h3>
   <p class="tk-hint">For the browser extension and scripts: they send <code>Authorization: Bearer tk_…</code> and act as you.</p>
   {#each tokens as t (t.id)}
@@ -245,7 +285,7 @@
 </section>
 
 {#if login && session.me?.admin}
-  <section class="tk-card-box tk-settings">
+  <section class="tk-card-box tk-settings" id="accounts">
     <h3>Accounts</h3>
     {#each users as u (u.name)}
       <div class="tk-setting"><span>{u.name} <span class="tk-sub">{u.admin ? "administrator" : "user"} · since {u.created_at.slice(0, 10)}</span></span>
@@ -433,7 +473,7 @@
   </form>
 {/if}
 {#if stats}
-  <section class="tk-card-box tk-settings">
+  <section class="tk-card-box tk-settings" id="library">
     <h3>Library</h3>
     <div class="tk-stats">
       <div><b>{stats.videos}</b>videos</div>
@@ -447,3 +487,5 @@
     </div>
   </section>
 {/if}
+</div>
+</div>
