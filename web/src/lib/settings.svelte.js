@@ -16,8 +16,9 @@ const SCHEMA = {
   autoplay: { values: [false, true], default: false },
   // Listen without the picture (the thumbnail instead); audio-only files always look like this.
   audioMode: { values: [false, true], default: false },
-  // Captions: the language last chosen ("" = off), their size and backdrop.
-  captions: { test: (v) => typeof v === "string" && /^[A-Za-z0-9_.-]{0,40}$/.test(v), default: "" },
+  // Captions: shown when a video opens or not, in which languages first (empty: the browser's), size, backdrop.
+  captionsOn: { values: [false, true], default: false },
+  captionLangs: { test: (v) => Array.isArray(v) && v.length <= 20 && v.every((l) => typeof l === "string" && /^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*$/.test(l)), default: [] },
   captionSize: { values: ["small", "medium", "large", "huge"], default: "medium" },
   // The backdrop: "none" draws an outline round the letters instead; the others are a box this opaque.
   captionBg: { values: ["none", "light", "dark", "solid"], default: "dark" },
@@ -35,6 +36,11 @@ function load() {
     raw = JSON.parse(localStorage.getItem(KEY) || "{}") || {};
   } catch {
     raw = {};
+  }
+  // Before captionsOn and captionLangs, "captions" held the track last chosen ("es", "en.auto"; "" = off).
+  if (raw.captionsOn === undefined && typeof raw.captions === "string") {
+    raw.captionsOn = !!raw.captions;
+    raw.captionLangs = raw.captions ? [raw.captions.split(".")[0]] : [];
   }
   const out = {};
   for (const [k, spec] of Object.entries(SCHEMA)) out[k] = valid(spec, raw[k]) ? raw[k] : spec.default;

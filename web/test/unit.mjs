@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { askAt, highlight, muteAt, skipFrom } from "../src/lib/player/sponsorblock.js";
 import { keyAction, stepSpeed } from "../src/lib/player/keys.js";
-import { cueIndex, cuesAt, parseVtt, pieces, preferredTrack } from "../src/lib/text.js";
+import { captionLangs, cueIndex, cuesAt, orderTracks, parseVtt, pickTrack, pieces, preferredTrack, trackName } from "../src/lib/text.js";
 
 const seg = (uuid, category, start_s, end_s) => ({ uuid, category, start_s, end_s });
 const defaults = { sponsor: "skip", selfpromo: "skip", intro: "show", filler: "mute", outro: "ask" };
@@ -88,14 +88,27 @@ test("descriptions: links and timestamps", () => {
   assert.deepEqual(pieces(""), []);
 });
 
-test("the first subtitle track: last choice, the video's language, the browser's, any manual one", () => {
-  const subs = [{ lang: "de", auto: false }, { lang: "en", auto: false }, { lang: "fr", auto: true }];
-  assert.equal(preferredTrack(subs, null, "fr.auto", ["en-US"]), "fr.auto");
-  assert.equal(preferredTrack(subs, "de", "", ["en-US"]), "de");
-  assert.equal(preferredTrack(subs, null, "", ["en-US", "de"]), "en");
-  assert.equal(preferredTrack(subs, null, "gone", ["ja"]), "de");
-  assert.equal(preferredTrack([{ lang: "fr", auto: true }], null, "", []), "fr.auto");
-  assert.equal(preferredTrack([], null, "", []), "");
+test("captions: the wanted languages in order, a person's track before the automatic one", () => {
+  const subs = [{ lang: "de", auto: true }, { lang: "en", auto: false }, { lang: "es", auto: true }, { lang: "pt-PT", auto: true }];
+  assert.equal(pickTrack(subs, ["es", "en"]), "es.auto");
+  assert.equal(pickTrack([...subs, { lang: "es", auto: false }], ["es", "en"]), "es");
+  assert.equal(pickTrack(subs, ["pt"]), "pt-PT.auto", "a bare language takes its regions");
+  assert.equal(pickTrack(subs, ["pt-BR"]), "", "another region is not it");
+  assert.equal(pickTrack(subs, ["ja"]), "", "none wanted: captions stay off");
+  assert.equal(preferredTrack(subs, null, ["ja"]), "en", "something must show: a person's track");
+  assert.equal(preferredTrack(subs, "de", []), "en", "no manual German: the first manual one");
+  assert.equal(preferredTrack([{ lang: "fr", auto: true }], null, []), "fr.auto");
+  assert.equal(preferredTrack([], null, []), "");
+  assert.deepEqual(captionLangs([], ["es-ES", "es", "en-US"]), ["es", "en"]);
+  assert.deepEqual(captionLangs(["it"], ["es"]), ["it"]);
+});
+
+test("captions menu: the wanted languages first, then people's tracks by name, then automatic ones", () => {
+  const subs = [{ lang: "de", auto: true }, { lang: "it", auto: false }, { lang: "en", auto: false }, { lang: "es", auto: true }, { lang: "fr", auto: false }, { lang: "en", auto: true }];
+  const order = orderTracks(subs, ["es", "en"]).map((s) => `${s.lang}${s.auto ? "*" : ""}`);
+  assert.deepEqual(order, ["es*", "en", "en*", "fr", "it", "de*"]);
+  assert.equal(trackName({ lang: "pt-PT", auto: true }), "European Portuguese (auto)");
+  assert.equal(trackName({ lang: "xx-nope!", auto: false }), "xx-nope!");
 });
 
 // ── the share sheet (lib/share.js) ──

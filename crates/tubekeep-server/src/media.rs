@@ -12,6 +12,7 @@ use std::sync::Arc;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use tubekeep_core::VideoId;
+use tubekeep_files::Library;
 
 /// `rel` (from the index) under the library root, refusing anything that could leave it.
 pub(crate) fn inside(app: &App, rel: &str) -> Result<PathBuf, ApiError> {
@@ -110,14 +111,57 @@ pub async fn thumb(
     let path = match width {
         None => original,
         Some(w) => {
-            let cache = app.library.thumb_cache();
-            let name = format!("{}-{}.jpg", id.as_str(), w as u32);
-            tokio::task::spawn_blocking(move || small_copy(&original, &cache.join(name), w as u32))
+            let copy = thumb_copy(&app.library, id.as_str(), w);
+            tokio::task::spawn_blocking(move || small_copy(&original, &copy, w as u32))
                 .await
                 .map_err(|e| ApiError::internal(format!("thumbnail task: {e}")))?
         }
     };
     send(path, req).await.map(cached)
+}
+
+/// Where the small copy of a video's thumbnail is kept.
+fn thumb_copy(library: &Library, id: &str, w: Width) -> PathBuf {
+    library.thumb_cache().join(format!("{id}-{}.jpg", w as u32))
+}
+
+/// Where the small copy of a channel's picture (`poster` or `banner`) is kept.
+fn art_copy(library: &Library, id: &str, kind: &str, w: Width) -> PathBuf {
+    library.thumb_cache().join("channels").join(format!("{id}-{kind}-{}.jpg", w as u32))
+}
+
+/// Makes the small copies a first visit would otherwise wait for: every card's thumbnail at 640 (what a card
+/// asks for at any pixel density, as it is drawn about 360 pixels wide) and every channel's avatar at 96. Copies
+/// already there and current are left alone, so a pass after the first only does the new videos. Newest videos
+/// first, as the home page shows them. Says how many copies it made.
+pub(crate) fn warm(library: &Library, store: &tubekeep_store::Store, stop: &dyn Fn() -> bool) -> Result<usize, String> {
+    let (videos, channels) = store.picture_sources().map_err(|e| e.to_string())?;
+    let mut made = 0;
+    let mut make = |original: PathBuf, copy: PathBuf, w: Width| {
+        let fresh = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        if let (Some(o), Some(c)) = (fresh(&original), fresh(&copy))
+            && c >= o
+        {
+            return;
+        }
+        if small_copy(&original, &copy, w as u32) == copy {
+            made += 1;
+        }
+    };
+    for (id, dir, stem) in videos {
+        if stop() {
+            break;
+        }
+        let original = library.root.join(&dir).join(format!("{stem}{}", tubekeep_files::names::THUMB_SUFFIX));
+        make(original, thumb_copy(library, &id, Width::Large), Width::Large);
+    }
+    for (id, dir) in channels {
+        if stop() {
+            break;
+        }
+        make(library.root.join(&dir).join("poster.jpg"), art_copy(library, &id, "poster", Width::Avatar), Width::Avatar);
+    }
+    Ok(made)
 }
 
 /// The cached copy `w` wide, made now when missing or older than the original. Whatever goes wrong (an odd
@@ -130,8 +174,7 @@ fn small_copy(original: &std::path::Path, copy: &std::path::Path, w: u32) -> Pat
         _ => {}
     }
     match shrink(original, copy, w) {
-        Ok(true) => copy.to_path_buf(),
-        Ok(false) => original.to_path_buf(),
+        Ok(()) => copy.to_path_buf(),
         Err(e) => {
             eprintln!("[thumb] {}: no small copy ({e}); serving the original", original.display());
             original.to_path_buf()
@@ -139,23 +182,25 @@ fn small_copy(original: &std::path::Path, copy: &std::path::Path, w: u32) -> Pat
     }
 }
 
-/// Writes `copy` (JPEG, quality 82) and says true, or false when the original is no wider than `w`.
-fn shrink(original: &std::path::Path, copy: &std::path::Path, w: u32) -> Result<bool, String> {
+/// Writes `copy` (JPEG, quality 82): `w` wide, or the original's own size when that is no wider.
+fn shrink(original: &std::path::Path, copy: &std::path::Path, w: u32) -> Result<(), String> {
     let img = image::ImageReader::open(original)
         .map_err(|e| e.to_string())?
         .with_guessed_format()
         .map_err(|e| e.to_string())?
         .decode()
         .map_err(|e| e.to_string())?;
-    if img.width() <= w {
-        return Ok(false);
-    }
-    let h = (u64::from(img.height()) * u64::from(w) / u64::from(img.width())).max(1) as u32;
-    let small = img.resize_exact(w, h, image::imageops::FilterType::Triangle).into_rgb8();
+    // An original no wider than asked is kept at its own size, as a JPEG like every copy: without a copy, every
+    // request would read and decode it again just to learn that.
+    let small = if img.width() <= w {
+        img.into_rgb8()
+    } else {
+        let h = (u64::from(img.height()) * u64::from(w) / u64::from(img.width())).max(1) as u32;
+        img.resize_exact(w, h, image::imageops::FilterType::Triangle).into_rgb8()
+    };
     let mut bytes = Vec::with_capacity(64 * 1024);
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 82).encode_image(&small).map_err(|e| e.to_string())?;
-    write_aside(copy, &bytes)?;
-    Ok(true)
+    write_aside(copy, &bytes)
 }
 
 /// The picture of a video still in the queue: YouTube's 320-wide one, fetched by the server the first time and
@@ -239,7 +284,7 @@ pub async fn channel_art(
     let path = match width {
         None => path,
         Some(w) => {
-            let copy = app.library.thumb_cache().join("channels").join(format!("{}-{kind}-{}.jpg", id.as_str(), w as u32));
+            let copy = art_copy(&app.library, id.as_str(), &kind, w);
             tokio::task::spawn_blocking(move || small_copy(&path, &copy, w as u32))
                 .await
                 .map_err(|e| ApiError::internal(format!("picture task: {e}")))?
@@ -262,10 +307,13 @@ mod tests {
         let made = std::fs::metadata(&copy).and_then(|m| m.modified()).expect("mtime");
         assert_eq!(super::small_copy(&original, &copy, 320), copy);
         assert_eq!(std::fs::metadata(&copy).and_then(|m| m.modified()).expect("mtime"), made, "not made again");
-        // An original narrower than asked is served as it is.
+        // An original narrower than asked is kept at its size (as a JPEG, so it is not decoded on every request).
         let tiny = dir.path().join("t.png");
         image::RgbImage::new(200, 100).save(&tiny).expect("png");
-        assert_eq!(super::small_copy(&tiny, &dir.path().join("cache/t-320.jpg"), 320), tiny);
+        let tiny_copy = dir.path().join("cache/t-320.jpg");
+        assert_eq!(super::small_copy(&tiny, &tiny_copy, 320), tiny_copy);
+        let img = image::open(&tiny_copy).expect("jpeg");
+        assert_eq!((img.width(), img.height()), (200, 100));
         // An unreadable one too.
         let bad = dir.path().join("b.jpg");
         std::fs::write(&bad, b"not a picture").expect("write");

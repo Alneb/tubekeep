@@ -28,23 +28,39 @@
   loadSession();
   const signedIn = $derived(session.ready && session.me && !session.signedOut);
   let channels = $state([]);
+  let channelTotal = $state(0);
   let allShown = $state(false);
   const SHOWN = 7; // channels in the column before "Show more", as on YouTube
-  // Every channel, a page of 200 at a time: the column lists them all, the page size is the server's cap.
-  async function allChannels() {
+  // The column shows the first few channels; every one (a page of 200 at a time, the server's cap) only once
+  // "Show more" is open. Hundreds of channels on every page load and every finished download were most of the
+  // shell's requests.
+  async function loadChannels(all) {
     let out = [];
     for (let n = 1; ; n++) {
-      const p = await get(`/channels?page=${n}&size=200`);
+      const p = await get(`/channels?page=${n}&size=${all ? 200 : SHOWN}`);
       out = out.concat(p.items);
-      if (!p.items.length || out.length >= p.total) return out;
+      channelTotal = p.total;
+      if (!all || !p.items.length || out.length >= p.total) return out;
     }
   }
   let stats = $state(null);
+  // Re-read after a run brought or removed something, at most once every few seconds: a run reports every item.
+  let changed = $state(0);
+  let seen = tasks.changes;
+  $effect(() => {
+    if (tasks.changes === seen) return;
+    seen = tasks.changes;
+    const calm = setTimeout(() => changed++, 3000);
+    return () => clearTimeout(calm);
+  });
   $effect(() => {
     if (!signedIn) return;
     connectTasks();
-    tasks.changes;
-    allChannels().then((l) => (channels = l), () => {});
+  });
+  $effect(() => {
+    if (!signedIn) return;
+    changed;
+    loadChannels(allShown).then((l) => (channels = l), () => {});
     get("/stats").then((s) => (stats = s), () => {});
   });
 
@@ -211,9 +227,9 @@
         {#each allShown ? channels : channels.slice(0, SHOWN) as c (c.id)}
           <a href={`/channel/${c.id}`} class:on={route.path === `/channel/${c.id}`} title={c.name}><Avatar id={c.id} name={c.name} size={22} /><span class="label">{c.name}</span></a>
         {/each}
-        {#if channels.length > SHOWN}
+        {#if channelTotal > SHOWN}
           <button class="tk-nav-more" onclick={() => (allShown = !allShown)}>
-            <Icon name={allShown ? "up" : "down"} /><span class="label">{allShown ? "Show fewer" : `Show ${channels.length - SHOWN} more`}</span></button>
+            <Icon name={allShown ? "up" : "down"} /><span class="label">{allShown ? "Show fewer" : `Show ${channelTotal - SHOWN} more`}</span></button>
         {/if}
         </div>
       {/if}

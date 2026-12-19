@@ -281,10 +281,13 @@ Custom controls over the browser's `<video>` element.
   until it is passed. Defaults: sponsor, self-promotion and interaction skip; the rest are only drawn.
 - **Captions are drawn by the player**, not by the browser's `<track>`: the same WebVTT cues feed the captions
   and the transcript, the style (four sizes, a backdrop or a shadow) works the same in every browser, and the
-  captions move up when the controls show. The first track is the one chosen last, else a manual track in the
-  video's language, then in the browser's languages, then any.
+  captions move up when the controls show. Captions on or off and a list of languages in order (empty: the
+  browser's) are settings: a video opens with the first listed language it has, a track written by a person
+  before an automatic one, or with none (never a language nobody asked for); a track chosen in the player turns
+  captions on and moves its language to the front. The menu lists the wanted languages first, then the rest by
+  name ("European Portuguese (auto)"), people's tracks before automatic ones.
 - **Settings are per browser** (localStorage, validated like the theme): speed, volume, mute, theater,
-  autoplay, captions, caption style, and the nine SponsorBlock actions.
+  autoplay, captions (on, languages, style), and the nine SponsorBlock actions.
 - **No request to Google.** Comment avatars and chat emoji images are not sent by the server; avatars are drawn
   from the name.
 - **Comments**: threads with every reply under its top comment (a reply may answer a reply), pinned first,

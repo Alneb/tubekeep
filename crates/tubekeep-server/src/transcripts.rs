@@ -1,6 +1,7 @@
 //! The transcript index's own thread: one pass at start (the first one reads every subtitle file, later
 //! ones only what changed) and one after every run that brought or refreshed videos. Pokes that arrive while
-//! a pass runs become one more pass, never two at once.
+//! a pass runs become one more pass, never two at once. After the transcripts, the same pass makes the grids'
+//! small pictures that are missing (see [`crate::media::warm`]), so a first visit does not wait for them.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,10 +26,16 @@ impl Indexer {
             while rx.recv().is_ok() {
                 while rx.try_recv().is_ok() {}
                 busy.store(true, Ordering::SeqCst);
-                let result = Store::open(&db)
-                    .map_err(|e| format!("{}: {e}", db.display()))
-                    .and_then(|store| tubekeep_jobs::index_transcripts(&library, &store, &|| false));
+                let store = Store::open(&db).map_err(|e| format!("{}: {e}", db.display()));
+                let result = store.as_ref().map_err(Clone::clone).and_then(|store| tubekeep_jobs::index_transcripts(&library, store, &|| false));
                 busy.store(false, Ordering::SeqCst);
+                if let Ok(store) = &store {
+                    match crate::media::warm(&library, store, &|| false) {
+                        Ok(0) => {}
+                        Ok(n) => eprintln!("[thumbs] {n} small pictures made ahead of time"),
+                        Err(e) => eprintln!("[thumbs] no pictures made ahead of time: {e}"),
+                    }
+                }
                 match result {
                     Ok(r) => {
                         if r.indexed > 0 || r.dropped > 0 {

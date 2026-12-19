@@ -73,19 +73,66 @@ export function pieces(text, max = Infinity) {
   return out;
 }
 
+const trackKey = (s) => (s.auto ? `${s.lang}.auto` : s.lang);
+const baseLang = (l) => (l || "").toLowerCase().split(/[-_]/)[0];
+// Does track language `lang` answer the wanted `want`? "pt" takes "pt-PT"; "pt-BR" only "pt-BR" (or a bare "pt").
+const fits = (lang, want) => {
+  const [a, w] = [(lang || "").toLowerCase(), (want || "").toLowerCase()];
+  return a === w || (!w.includes("-") && baseLang(a) === w) || (!a.includes("-") && a === baseLang(w));
+};
+
+/** The caption languages to use: the ones set, else the browser's (bare codes, no repeats). */
+export function captionLangs(set, browser = typeof navigator === "object" ? navigator.languages : []) {
+  const list = set?.length ? set : (browser || []).map(baseLang);
+  return [...new Set(list.filter(Boolean))];
+}
+
 /**
- * Which subtitle track to show first: the one chosen last time, else a manual track in the video's language,
- * then in the browser's languages, then any manual one, then the first. Returns a track label (`en`, `en.auto`).
+ * The track to show when a video opens with captions on: for each wanted language in order, the one written by a
+ * person, then the automatic one. "" when the video has none of them (captions stay off rather than show a
+ * language nobody asked for). Returns a track label (`en`, `en.auto`).
  */
-export function preferredTrack(subs, videoLang, last = "", browser = typeof navigator === "object" ? navigator.languages : []) {
-  const label = (s) => (s.auto ? `${s.lang}.auto` : s.lang);
-  const base = (l) => (l || "").toLowerCase().split(/[-_]/)[0];
+export function pickTrack(subs, langs) {
+  for (const want of langs || []) {
+    const pick = subs.find((s) => !s.auto && fits(s.lang, want)) ?? subs.find((s) => s.auto && fits(s.lang, want));
+    if (pick) return trackKey(pick);
+  }
+  return "";
+}
+
+/**
+ * Which track to show when something must be shown (the captions button, the transcript): the wanted languages
+ * first (as `pickTrack`), else a manual track in the video's language, then any manual one, then the first.
+ */
+export function preferredTrack(subs, videoLang, langs = []) {
   const manual = subs.filter((s) => !s.auto);
   const pick =
-    subs.find((s) => label(s) === last) ??
-    manual.find((s) => videoLang && base(s.lang) === base(videoLang)) ??
-    (browser || []).map((b) => manual.find((s) => base(s.lang) === base(b))).find(Boolean) ??
-    manual[0] ??
-    subs[0];
-  return pick ? label(pick) : "";
+    pickTrack(subs, langs) ||
+    trackKey(manual.find((s) => videoLang && fits(s.lang, videoLang)) ?? manual[0] ?? subs[0] ?? { lang: "" });
+  return pick === ".auto" ? "" : pick;
+}
+
+/** The tracks in menu order: the wanted languages first (as `pickTrack` ranks them), then the rest by name,
+ * those written by people before the automatic ones. */
+export function orderTracks(subs, langs = []) {
+  const rank = (s) => {
+    const i = (langs || []).findIndex((w) => fits(s.lang, w));
+    return i < 0 ? Infinity : i;
+  };
+  return [...subs].sort((a, b) => rank(a) - rank(b) || a.auto - b.auto || trackName(a).localeCompare(trackName(b)));
+}
+
+let names;
+/** A track's name in menus: "Spanish", "English (auto)", "European Portuguese". */
+export function trackName(s) {
+  try {
+    names ??= new Intl.DisplayNames(["en"], { type: "language" });
+  } catch {
+    names = null;
+  }
+  let n = s.lang;
+  try {
+    n = names?.of(s.lang) ?? s.lang;
+  } catch {}
+  return s.auto ? `${n} (auto)` : n;
 }

@@ -2,13 +2,13 @@
   // The transcript: every cue of one subtitle track, the current line highlighted and kept in view (unless the
   // viewer scrolled the list in the last few seconds); a click seeks there.
   import { duration } from "../format.js";
-  import { cueIndex, parseVtt, preferredTrack } from "../text.js";
+  import { captionLangs, cueIndex, orderTracks, parseVtt, preferredTrack, trackName } from "../text.js";
   import { settings } from "../settings.svelte.js";
   let { subtitles = [], language = null, time = 0, onseek } = $props();
 
   const label = (s) => (s.auto ? `${s.lang}.auto` : s.lang);
   // The captions' track if any, else the best guess (the page remounts this per video).
-  const first = () => preferredTrack(subtitles, language, settings.captions);
+  const first = () => preferredTrack(subtitles, language, captionLangs(settings.captionLangs));
   let chosen = $state(first());
   let cues = $state([]);
   let error = $state(null);
@@ -36,7 +36,7 @@
 <div class="tk-transcript">
   {#if subtitles.length > 1}
     <select class="tk-input" bind:value={chosen} aria-label="Transcript language">
-      {#each subtitles as s}<option value={label(s)}>{s.lang}{s.auto ? " (auto)" : ""}</option>{/each}
+      {#each orderTracks(subtitles, captionLangs(settings.captionLangs)) as s}<option value={label(s)}>{trackName(s)}</option>{/each}
     </select>
   {/if}
   {#if error}<p class="tk-sub">Could not load the transcript: {error}.</p>{/if}

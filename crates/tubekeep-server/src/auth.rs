@@ -156,11 +156,12 @@ pub struct User {
     pub scope: TokenScope,
 }
 
-/// What a `queue` token may reach: adding to the queue, reading it and the runner's state, and who it is.
+/// What a `queue` token may reach: adding to the queue, reading it and the runner's state, who it is, and the
+/// library's counts (a dashboard tile).
 fn scope_allows(scope: TokenScope, method: &Method, path: &str) -> bool {
     match scope {
         TokenScope::Full => true,
-        TokenScope::Queue => matches!((method.as_str(), path), ("GET" | "POST", "/api/v1/queue") | ("GET", "/api/v1/tasks" | "/api/v1/me")),
+        TokenScope::Queue => matches!((method.as_str(), path), ("GET" | "POST", "/api/v1/queue") | ("GET", "/api/v1/tasks" | "/api/v1/me" | "/api/v1/stats")),
     }
 }
 
@@ -283,6 +284,7 @@ mod tests {
     fn queue_tokens_reach_only_the_queue() {
         let q = TokenScope::Queue;
         assert!(scope_allows(q, &Method::POST, "/api/v1/queue") && scope_allows(q, &Method::GET, "/api/v1/tasks"));
+        assert!(scope_allows(q, &Method::GET, "/api/v1/stats"), "the counts, for a dashboard tile");
         assert!(!scope_allows(q, &Method::DELETE, "/api/v1/videos/x") && !scope_allows(q, &Method::GET, "/media/x"));
         assert!(!scope_allows(q, &Method::POST, "/api/v1/tasks/stop") && !scope_allows(q, &Method::DELETE, "/api/v1/queue/x"));
         assert!(scope_allows(TokenScope::Full, &Method::DELETE, "/api/v1/videos/x"));

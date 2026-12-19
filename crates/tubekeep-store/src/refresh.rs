@@ -41,6 +41,20 @@ impl Store {
             .optional()?)
     }
 
+    /// Where every picture comes from, for making the grids' small copies ahead of time: `(video id, channel
+    /// folder, stem)` of every video, newest first, and `(channel id, folder)` of every channel.
+    #[allow(clippy::type_complexity)]
+    pub fn picture_sources(&self) -> Result<(Vec<(String, String, String)>, Vec<(String, String)>), StoreError> {
+        let mut st = self.db.prepare(
+            "SELECT v.id, c.dir, v.stem FROM videos v JOIN channels c ON c.id = v.channel_id
+             ORDER BY v.added_at DESC, v.id",
+        )?;
+        let videos = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+        let mut st = self.db.prepare("SELECT id, dir FROM channels ORDER BY id")?;
+        let channels = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        Ok((videos, channels))
+    }
+
     /// Every video in the index with what the schedule needs, in id order.
     pub fn refresh_candidates(&self) -> Result<Vec<RefreshCandidate>, StoreError> {
         let mut st = self.db.prepare(

@@ -3,6 +3,7 @@
   import { del, get, post, put } from "../lib/api.js";
   import { session } from "../lib/session.svelte.js";
   import { CAPTION_BGS, settings, setSetting } from "../lib/settings.svelte.js";
+  import { captionLangs } from "../lib/text.js";
   import { disconnectTasks } from "../lib/tasks.svelte.js";
   import Icon from "../lib/Icon.svelte";
   import { ago, hours } from "../lib/format.js";
@@ -146,7 +147,7 @@
   // The index on the left: every section of the page, the one in view marked (an observer, no scroll handler).
   const isAdmin = $derived(!!session.me?.admin);
   const sections = $derived([
-    ["You", [["appearance", "Appearance"], ["playback", "Playback"], ["account", "Account"], ["tokens", "API tokens"]]],
+    ["You", [["appearance", "Appearance"], ["playback", "Playback"], ["captions", "Captions"], ["sponsorblock", "SponsorBlock"], ["account", "Account"], ["tokens", "API tokens"]]],
     ["Server", isAdmin ? [
       ...(login ? [["accounts", "Accounts"]] : []),
       // In the page's order, so the marked entry moves down the list as the page scrolls.
@@ -213,7 +214,7 @@
 
 <section class="tk-card-box tk-settings" id="playback">
   <h3>Playback</h3>
-  <p class="tk-sub">Kept in this browser.</p>
+  <p class="tk-sub">This section and the next two are kept in this browser.</p>
   <div class="tk-setting">
     <span>Speed</span>
     <select class="tk-input" value={settings.speed} onchange={(e) => setSetting("speed", +e.currentTarget.value)} aria-label="Default speed">
@@ -224,8 +225,21 @@
     <span>Play the next video when one ends</span>
     <input type="checkbox" checked={settings.autoplay} onchange={(e) => setSetting("autoplay", e.currentTarget.checked)} aria-label="Autoplay" />
   </div>
+</section>
+
+<section class="tk-card-box tk-settings" id="captions">
+  <h3>Captions</h3>
   <div class="tk-setting">
-    <span>Caption size</span>
+    <span>Show captions when a video opens<span class="tk-sub">The player's captions button changes this too.</span></span>
+    <input type="checkbox" checked={settings.captionsOn} onchange={(e) => setSetting("captionsOn", e.currentTarget.checked)} aria-label="Captions on" data-testid="captions-on" />
+  </div>
+  <div class="tk-setting">
+    <span>Languages, in order<span class="tk-sub">The first one a video has is shown, a track written by a person before an automatic one. A language chosen in the player moves to the front. Empty: this browser's languages ({captionLangs([]).join(", ") || "none"}).</span></span>
+    <input class="tk-input" value={settings.captionLangs.join(", ")} placeholder={captionLangs([]).join(", ") || "es, en"}
+      onchange={(e) => { const l = langList(e.currentTarget.value); try { setSetting("captionLangs", l); } catch { e.currentTarget.value = settings.captionLangs.join(", "); } }} data-testid="caption-order" />
+  </div>
+  <div class="tk-setting">
+    <span>Size</span>
     <div class="tk-seg">
       {#each ["small", "medium", "large", "huge"] as c}
         <label class:on={settings.captionSize === c}><input type="radio" name="capsize" checked={settings.captionSize === c} onchange={() => setSetting("captionSize", c)} />{c[0].toUpperCase() + c.slice(1)}</label>
@@ -233,14 +247,17 @@
     </div>
   </div>
   <div class="tk-setting">
-    <span>Caption backdrop</span>
+    <span>Backdrop</span>
     <div class="tk-seg">
       {#each CAPTION_BGS as [c, name]}
         <label class:on={settings.captionBg === c}><input type="radio" name="capbg" checked={settings.captionBg === c} onchange={() => setSetting("captionBg", c)} />{name}</label>
       {/each}
     </div>
   </div>
-  <h3 class="tk-settings-sub">SponsorBlock</h3>
+</section>
+
+<section class="tk-card-box tk-settings" id="sponsorblock">
+  <h3>SponsorBlock</h3>
   <p class="tk-sub">What the player does in each kind of segment. Skips show an Undo; “Ask” shows a Skip button.</p>
   {#each CATEGORIES as c}
     <div class="tk-setting">
@@ -265,7 +282,7 @@
   </div>
   {#if login}
     <form class="tk-setting" onsubmit={changePassword}>
-      <span>New password <span class="tk-sub">(8 characters at least; signs you out everywhere)</span></span>
+      <span>New password<span class="tk-sub">8 characters at least; signs you out everywhere</span></span>
       <div class="tk-inline">
         <input class="tk-input" type="password" autocomplete="new-password" bind:value={pw.now} placeholder="new password" minlength="8" required />
         <input class="tk-input" type="password" autocomplete="new-password" bind:value={pw.again} placeholder="again" required />
@@ -330,19 +347,19 @@
     <p class="tk-sub">A light pass with each download, then one deeper pass at the first refresh after the video has
       settled, merged in: nothing kept is ever dropped. Top-level comments are cheap (~20 per request to YouTube);
       replies cost a request per thread, so they are capped per thread when a video has more comments than the pass takes.</p>
-    <div class="tk-setting"><span>At download, up to <span class="tk-sub">(0: no comments)</span></span>
+    <div class="tk-setting"><span>At download, up to<span class="tk-sub">0: no comments</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="100000" step="100" bind:value={c.max} /></div>
-    <div class="tk-setting"><span>Replies per thread <span class="tk-sub">(10 = one request each; all replies when everything fits)</span></span>
+    <div class="tk-setting"><span>Replies per thread<span class="tk-sub">10 = one request each; all replies when everything fits</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="10000" bind:value={c.replies_per_thread} /></div>
-    <div class="tk-setting"><span>Deeper pass, up to <span class="tk-sub">(0: never)</span></span>
+    <div class="tk-setting"><span>Deeper pass, up to<span class="tk-sub">0: never</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="500000" step="1000" bind:value={c.deep_max} /></div>
-    <div class="tk-setting"><span>Deeper pass after <span class="tk-sub">(days after publication)</span></span>
+    <div class="tk-setting"><span>Deeper pass after<span class="tk-sub">Days after publication</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="3650" bind:value={c.deep_after_days} /></div>
-    <div class="tk-setting"><span>Deeper passes per night <span class="tk-sub">(youngest videos first; the rest wait for the next nights)</span></span>
+    <div class="tk-setting"><span>Deeper passes per night<span class="tk-sub">Youngest videos first; the rest wait for the next nights</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="1000" bind:value={c.deep_per_night} /></div>
-    <div class="tk-setting"><span>Deeper pass for videos imported from TubeArchivist <span class="tk-sub">(off: TA's comments stay as they came)</span></span>
+    <div class="tk-setting"><span>Deeper pass for videos imported from TubeArchivist<span class="tk-sub">Off: TA's comments stay as they came</span></span>
       <input type="checkbox" bind:checked={c.deep_imported} aria-label="Deeper pass for imported videos" /></div>
-    <div class="tk-setting"><span>Pause between requests <span class="tk-sub">(ms; slower is kinder to rate limits)</span></span>
+    <div class="tk-setting"><span>Pause between requests<span class="tk-sub">ms; slower is kinder to rate limits</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="60000" step="100" bind:value={c.pause_ms} /></div>
     <div class="tk-setting"><span>Order</span>
       <select class="tk-input" bind:value={c.sort}><option value="top">Top (YouTube's ranking)</option><option value="new">Newest</option></select></div>
@@ -370,7 +387,7 @@
   <form class="tk-card-box tk-settings" id="schedule" onsubmit={saveLib("sched")}>
     <h3>Schedule</h3>
     <p class="tk-sub">What the server does on its own, in its local time. Nothing starts while YouTube has asked us to slow down.</p>
-    <div class="tk-setting"><span>Scan the subscriptions every <span class="tk-sub">(hours; 0: only by hand)</span></span>
+    <div class="tk-setting"><span>Scan the subscriptions every<span class="tk-sub">Hours; 0: only by hand</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="720" bind:value={lib.schedule.scan_every_hours} /></div>
     <div class="tk-setting"><span>Refresh what is due, daily at</span>
       <select class="tk-input" value={lib.schedule.refresh_at_hour ?? ""} onchange={(e) => (lib.schedule.refresh_at_hour = e.currentTarget.value === "" ? null : +e.currentTarget.value)}>
@@ -378,7 +395,7 @@
     <div class="tk-setting"><span>Back up the index, daily at</span>
       <select class="tk-input" value={lib.schedule.backup_at_hour ?? ""} onchange={(e) => (lib.schedule.backup_at_hour = e.currentTarget.value === "" ? null : +e.currentTarget.value)}>
         <option value="">never</option>{#each hourOptions as h}<option value={h}>{hourText(h)}</option>{/each}</select></div>
-    <div class="tk-setting"><span>Backups to keep <span class="tk-sub">(daily copies of the index in .tubekeep/backups; the videos and sidecars are already plain files)</span></span>
+    <div class="tk-setting"><span>Backups to keep<span class="tk-sub">Daily copies of the index in .tubekeep/backups; the videos and sidecars are already plain files</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="365" bind:value={lib.backups.keep} /></div>
     <div class="tk-setting"><span></span><button class="tk-btn primary">Save</button></div>
     {#if msg.sched}<p class={msg.sched.bad ? "tk-error" : "tk-ok"}>{msg.sched.text}</p>{/if}
@@ -390,7 +407,7 @@
     <textarea class="tk-input" rows="3" bind:value={urlsText} placeholder="ntfy://ntfy.example/tubekeep"></textarea>
     <div class="tk-setting"><span>When downloads finish</span><input type="checkbox" bind:checked={lib.notifications.on_downloads} aria-label="On downloads" /></div>
     <div class="tk-setting"><span>When a scan finds new videos</span><input type="checkbox" bind:checked={lib.notifications.on_scan} aria-label="On scan" /></div>
-    <div class="tk-setting"><span>When something needs you <span class="tk-sub">(bot check, failed videos, YouTube slowing us down)</span></span><input type="checkbox" bind:checked={lib.notifications.on_problems} aria-label="On problems" /></div>
+    <div class="tk-setting"><span>When something needs you<span class="tk-sub">Bot check, failed videos, YouTube slowing us down</span></span><input type="checkbox" bind:checked={lib.notifications.on_problems} aria-label="On problems" /></div>
     <div class="tk-setting"><span></span><button class="tk-btn primary">Save</button></div>
     {#if msg.notify}<p class={msg.notify.bad ? "tk-error" : "tk-ok"}>{msg.notify.text}</p>{/if}
   </form>
@@ -406,13 +423,13 @@
       {:else if !jf.token}<b>Waiting for an API key:</b> make one in Jellyfin (Dashboard → API Keys) and give it to tubekeep as <code>{jf.token_env}</code>; until then nothing is sent to Jellyfin.
       {:else if !j.users.length}<b>No user pairs:</b> nothing is synced{j.scan_after_downloads ? "; Jellyfin is still asked to scan after downloads" : ""}.
       {:else}<b>On:</b> {j.every_minutes ? `syncs every ${j.every_minutes} minutes` : "syncs only by hand"}{j.scan_after_downloads ? ", and asks Jellyfin to scan after downloads" : ""}.{/if}</p>
-    <div class="tk-setting"><span>Address <span class="tk-sub">(as tubekeep reaches it; empty: no sync)</span></span>
+    <div class="tk-setting"><span>Address<span class="tk-sub">As tubekeep reaches it; empty: no sync</span></span>
       <input class="tk-input" bind:value={j.url} placeholder="http://jellyfin:8096" /></div>
-    <div class="tk-setting"><span>Only the library <span class="tk-sub">(its name in Jellyfin; empty: every library)</span></span>
+    <div class="tk-setting"><span>Only the library<span class="tk-sub">Its name in Jellyfin; empty: every library</span></span>
       <input class="tk-input" bind:value={j.library} placeholder="YouTube" /></div>
-    <div class="tk-setting"><span>Sync every <span class="tk-sub">(minutes; 0: only by hand)</span></span>
+    <div class="tk-setting"><span>Sync every<span class="tk-sub">Minutes; 0: only by hand</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="1440" bind:value={j.every_minutes} /></div>
-    <div class="tk-setting"><span>Ask Jellyfin to scan after downloads <span class="tk-sub">(new videos show up without waiting for its next scan)</span></span>
+    <div class="tk-setting"><span>Ask Jellyfin to scan after downloads<span class="tk-sub">New videos show up without waiting for its next scan</span></span>
       <input type="checkbox" bind:checked={j.scan_after_downloads} aria-label="Scan after downloads" /></div>
     {#each j.users as pair, i}
       <div class="tk-setting"><span>{i === 0 ? "Users" : ""}</span>
@@ -444,37 +461,37 @@
 
   <form class="tk-card-box tk-settings" id="downloads" onsubmit={saveLib("dl")}>
     <h3>Downloads</h3>
-    <div class="tk-setting"><span>Pause between requests <span class="tk-sub">(seconds, ±50 %: between two videos and two channel listings)</span></span>
+    <div class="tk-setting"><span>Pause between requests<span class="tk-sub">Seconds, ±50 %: between two videos and two channel listings</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="3600" value={lib.downloads.pause_seconds} oninput={(e) => (lib.downloads.pause_seconds = +e.currentTarget.value)} /></div>
-    <div class="tk-setting"><span>Speed limit <span class="tk-sub">(KiB/s; empty: none)</span></span>
+    <div class="tk-setting"><span>Speed limit<span class="tk-sub">KiB/s; empty: none</span></span>
       <input class="tk-input tk-num" type="number" min="1" value={lib.downloads.rate_limit_kib ?? ""} oninput={(e) => (lib.downloads.rate_limit_kib = e.currentTarget.value === "" ? null : +e.currentTarget.value)} /></div>
-    <div class="tk-setting"><span>Throttled below <span class="tk-sub">(KiB/s: slower than this, yt-dlp fetches a fresh stream URL; empty: never)</span></span>
+    <div class="tk-setting"><span>Throttled below<span class="tk-sub">KiB/s: slower than this, yt-dlp fetches a fresh stream URL; empty: never</span></span>
       <input class="tk-input tk-num" type="number" min="1" value={lib.downloads.throttled_rate_kib ?? ""} oninput={(e) => (lib.downloads.throttled_rate_kib = e.currentTarget.value === "" ? null : +e.currentTarget.value)} /></div>
-    <div class="tk-setting"><span>File type <span class="tk-sub">(MKV keeps YouTube's streams as they are; MP4 also plays in Safari and on iPhone, where YouTube's best streams may not fit it)</span></span>
+    <div class="tk-setting"><span>File type<span class="tk-sub">MKV keeps YouTube's streams as they are; MP4 also plays in Safari and on iPhone, where YouTube's best streams may not fit it</span></span>
       <select class="tk-input" value={lib.downloads.container} onchange={(e) => (lib.downloads.container = e.currentTarget.value)} data-testid="container">
         <option value="mkv">MKV (recommended)</option>
         <option value="mp4">MP4</option>
       </select></div>
-    <div class="tk-setting"><span>Bundle everything inside the video file too <span class="tk-sub">(subtitles as tracks, title, channel, date, description and thumbnail as tags, and in an MKV the full YouTube metadata as an attachment; the separate files stay)</span></span>
+    <div class="tk-setting"><span>Bundle everything inside the video file too<span class="tk-sub">Subtitles as tracks, title, channel, date, description and thumbnail as tags, and in an MKV the full YouTube metadata as an attachment; the separate files stay</span></span>
       <input type="checkbox" checked={lib.downloads.embed_subtitles && lib.downloads.embed_metadata}
         onchange={(e) => (lib.downloads.embed_subtitles = lib.downloads.embed_metadata = e.currentTarget.checked)} data-testid="bundle" /></div>
-    <div class="tk-setting"><span>Other audio languages <span class="tk-sub">(dubs, kept next to the original; this player plays the original, Jellyfin and VLC switch)</span></span>
+    <div class="tk-setting"><span>Other audio languages<span class="tk-sub">Dubs, kept next to the original; this player plays the original, Jellyfin and VLC switch</span></span>
       <select class="tk-input" value={lib.downloads.dubs} onchange={(e) => (lib.downloads.dubs = e.currentTarget.value)} data-testid="dubs">
         <option value="off">None</option>
         <option value="human">Dubs made by people</option>
         <option value="all">All, YouTube's AI dubs too</option>
       </select></div>
     {#if lib.downloads.dubs !== "off"}
-      <div class="tk-setting"><span>Only in <span class="tk-sub">(languages, e.g. es, fr; empty: every language)</span></span>
+      <div class="tk-setting"><span>Only in<span class="tk-sub">Languages, e.g. es, fr; empty: every language</span></span>
         <input class="tk-input" value={lib.downloads.dub_langs.join(", ")} placeholder="every language" onchange={(e) => (lib.downloads.dub_langs = langList(e.currentTarget.value))} /></div>
     {/if}
-    <div class="tk-setting"><span>Subtitles written by people <span class="tk-sub">(only in these languages, plus the video's own; e.g. es, en; empty: every one the video has — each language is one request)</span></span>
+    <div class="tk-setting"><span>Subtitles written by people<span class="tk-sub">Only in these languages, plus the video's own; e.g. es, en; empty: every one the video has — each language is one request</span></span>
       <input class="tk-input" value={(lib.downloads.subtitle_langs ?? []).join(", ")} placeholder="every language" onchange={(e) => (lib.downloads.subtitle_langs = langList(e.currentTarget.value))} data-testid="sub-langs" /></div>
     <div class="tk-setting"><span>Automatic captions in the video's language</span>
       <input type="checkbox" checked={lib.downloads.auto_captions_original_language} onchange={(e) => (lib.downloads.auto_captions_original_language = e.currentTarget.checked)} /></div>
-    <div class="tk-setting"><span>Automatic captions also in <span class="tk-sub">(YouTube's translation, where no person wrote one; e.g. es, en, fr — each language is one more request)</span></span>
+    <div class="tk-setting"><span>Automatic captions also in<span class="tk-sub">YouTube's translation, where no person wrote one; e.g. es, en, fr — each language is one more request</span></span>
       <input class="tk-input" value={lib.downloads.auto_caption_langs.join(", ")} placeholder="none" onchange={(e) => (lib.downloads.auto_caption_langs = langList(e.currentTarget.value))} data-testid="caption-langs" /></div>
-    <div class="tk-setting"><span>PO token provider <span class="tk-sub">(a bgutil HTTP server of your own, e.g. the brainicism/bgutil-ytdlp-pot-provider container; the extension's tokens need none)</span></span>
+    <div class="tk-setting"><span>PO token provider<span class="tk-sub">A bgutil HTTP server of your own, e.g. the brainicism/bgutil-ytdlp-pot-provider container; the extension's tokens need none</span></span>
       <input class="tk-input" value={lib.downloads.pot_provider_url ?? ""} placeholder="http://bgutil:4416" oninput={(e) => (lib.downloads.pot_provider_url = e.currentTarget.value.trim() || null)} /></div>
     <div class="tk-setting"><span></span><button class="tk-btn primary">Save</button></div>
     {#if msg.dl}<p class={msg.dl.bad ? "tk-error" : "tk-ok"}>{msg.dl.text}</p>{/if}

@@ -18,7 +18,7 @@
   import Icon from "../Icon.svelte";
   import SeekBar from "./SeekBar.svelte";
   import { duration as fmt } from "../format.js";
-  import { cuesAt, parseVtt, preferredTrack } from "../text.js";
+  import { captionLangs, cuesAt, orderTracks, parseVtt, pickTrack, preferredTrack, trackName } from "../text.js";
   import { KEYS, SPEEDS, keyAction, stepSpeed } from "./keys.js";
   import { BY_ID, askAt, highlight, muteAt, skipFrom } from "./sponsorblock.js";
   import { CAPTION_BGS, setSetting, settings } from "../settings.svelte.js";
@@ -71,8 +71,11 @@
   const actionOf = (c) => settings[`sb_${c}`] ?? "show";
   const subs = $derived(v.subtitles ?? []);
   const label = (s) => (s.auto ? `${s.lang}.auto` : s.lang);
-  const subName = (s) => `${s.lang}${s.auto ? " (auto)" : ""}`;
-  const capLabel = $derived(subs.some((s) => label(s) === settings.captions) ? settings.captions : "");
+  const subName = (s) => (s ? trackName(s) : "");
+  const wanted = $derived(captionLangs(settings.captionLangs));
+  const menuSubs = $derived(orderTracks(subs, wanted));
+  // The track shown: on opening, the first wanted language the video has, when captions are on.
+  let capLabel = $state(untrack(() => (settings.captionsOn ? pickTrack(v.subtitles ?? [], captionLangs(settings.captionLangs)) : "")));
   const capText = $derived(capLabel ? cuesAt(cues, now).map((c) => c.text).join("\n") : "");
   const chapter = $derived(chapters.findLast?.((c) => c.start_s <= now)?.title ?? "");
 
@@ -88,16 +91,20 @@
       .catch(() => flash(`Captions ${subName(s)} could not be loaded`));
   });
 
+  // Choosing here is remembered: captions on or off for the next videos, and the chosen language first.
   function setCaptions(l) {
-    setSetting("captions", l);
-    if (l) lastCaptions = l;
+    capLabel = l;
+    setSetting("captionsOn", !!l);
+    if (l) {
+      const lang = l.split(".")[0];
+      setSetting("captionLangs", [lang, ...wanted.filter((w) => w.toLowerCase() !== lang.toLowerCase())].slice(0, 20));
+    }
     flash(l ? `Captions: ${subName(subs.find((s) => label(s) === l))}` : "Captions off");
   }
-  let lastCaptions = settings.captions;
   function toggleCaptions() {
     if (!subs.length) return flash("No captions for this video");
     if (capLabel) return setCaptions("");
-    setCaptions(preferredTrack(subs, v.language, lastCaptions));
+    setCaptions(preferredTrack(subs, v.language, wanted));
   }
 
   // ---- the per-frame check
@@ -481,7 +488,7 @@
       <div class="tk-pl-menu-h">Captions</div>
       <div class="tk-pl-chips">
         <button class:on={!capLabel} onclick={() => setCaptions("")}>Off</button>
-        {#each subs as s}<button class:on={capLabel === label(s)} onclick={() => setCaptions(label(s))}>{subName(s)}</button>{/each}
+        {#each menuSubs as s}<button class:on={capLabel === label(s)} onclick={() => setCaptions(label(s))}>{subName(s)}</button>{/each}
       </div>
       <div class="tk-pl-menu-h">Caption size</div>
       <div class="tk-pl-chips">

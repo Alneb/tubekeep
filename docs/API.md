@@ -50,8 +50,8 @@ accepted too, so its extension's setting carries over.
   `tubekeep token add <user> <label> [--scope queue]`. The secret (`tk_` + 64 hex) is shown **once**; the
   index keeps its SHA-256 only.
 - **Scope**: `full` (the default) acts as its owner everywhere; `queue` may only add to the queue and read the
-  queue, the runner's state and `/api/v1/me` (403 elsewhere). Give a plugin that only sends links a `queue`
-  token: leaked, it cannot delete or download anything.
+  queue, the runner's state, `/api/v1/me` and the counts (`/api/v1/stats`; 403 elsewhere). Give a plugin that
+  only sends links, or a dashboard tile, a `queue` token: leaked, it cannot delete or download anything.
 - A token acts as its owner with the owner's rights *as they are at each request*. In login mode the account
   must still exist (deleting it removes its tokens); in proxy mode no account is needed and `--proxy-admin`
   decides who is an administrator.
@@ -226,6 +226,27 @@ A second thread, the scheduler, looks at the clock once a minute: it asks for a 
 `schedule.scan_every_hours`, a refresh of what is due once a day at `schedule.refresh_at_hour`, and makes the
 daily index backup at `schedule.backup_at_hour` (`VACUUM INTO .tubekeep/backups/index-<date>.db`, the newest
 `backups.keep` kept). When each last ran is kept in the index, so a restart repeats nothing.
+
+## A dashboard tile
+
+[Homepage](https://gethomepage.dev)'s `customapi` widget shows the counts. Make a `queue` token
+(`tubekeep token add <user> homepage --scope queue`) and point the widget at tubekeep directly (not through a
+sign-in proxy):
+
+```yaml
+- tubekeep:
+    href: https://tube.example
+    widget:
+      type: customapi
+      url: http://tubekeep:8090/api/v1/stats
+      headers:
+        Authorization: Bearer {{HOMEPAGE_VAR_TUBEKEEP_TOKEN}}
+      mappings:
+        - { field: videos, label: Videos, format: number }
+        - { field: channels, label: Channels, format: number }
+        - { field: queue_pending, label: Queued, format: number }
+        - { field: queue_failed, label: Failed, format: number }
+```
 
 ## Privacy
 
