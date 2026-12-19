@@ -33,6 +33,8 @@ struct Fake {
     /// Press the stop button while downloading this video, then behave like yt-dlp being killed.
     stop_during: Option<(String, Stop)>,
     community_down: bool,
+    /// What SponsorBlock answers (`None`: one sponsor segment at 1–2 s).
+    segments: Option<Vec<Segment>>,
     downloads: RefCell<Vec<String>>,
     /// Scripted refresh answers per video, consumed in order; with none left, the download's metadata.
     metadata: RefCell<HashMap<String, Vec<Result<serde_json::Value, YtError>>>>,
@@ -147,7 +149,7 @@ impl Sources for Fake {
         if self.community_down {
             return Err(NetError::Status { service: "SponsorBlock", code: 503 });
         }
-        Ok(vec![Segment { uuid: "u".into(), category: SbCategory::Sponsor, start_s: 1.0, end_s: 2.0, votes: 3, locked: false }])
+        Ok(self.segments.clone().unwrap_or_else(|| vec![seg(SbCategory::Sponsor, 1.0, 2.0, 3)]))
     }
 
     fn votes(&self, _id: &VideoId) -> Result<Option<Votes>, NetError> {
@@ -416,6 +418,39 @@ fn a_live_video_waits_without_using_an_attempt() {
     let a = w.store().queue_get(&vid(A)).expect("get").expect("a");
     assert_eq!(a.attempts, 0);
     assert!(a.waiting.expect("waiting").until > unix_now() + 3600);
+}
+
+fn seg(category: SbCategory, start_s: f64, end_s: f64, votes: i64) -> Segment {
+    Segment { uuid: "u".into(), category, start_s, end_s, votes, locked: false }
+}
+
+#[test]
+fn sponsorblock_changes_go_in_the_history_and_votes_do_not() {
+    let w = World::new(&[(A, false)]);
+    w.run(&Fake::default(), &Stop::new());
+    let history = |w: &World| w.store().history(&vid(A)).expect("history");
+    assert!(history(&w).is_empty(), "the first answer is not a change");
+
+    // Same segment, more votes and a float wobble: nothing to record.
+    w.refresh(&Fake { segments: Some(vec![seg(SbCategory::Sponsor, 1.00001, 2.0, 40)]), ..Fake::default() }, &[A]);
+    assert!(history(&w).iter().all(|l| l.changes.sponsorblock.is_none()), "{:?}", history(&w));
+
+    let now = vec![seg(SbCategory::Sponsor, 1.0, 2.0, 40), seg(SbCategory::Outro, 50.0, 60.0, 1)];
+    let (_, events) = w.refresh(&Fake { segments: Some(now), ..Fake::default() }, &[A]);
+    let lines: Vec<_> = history(&w).into_iter().filter_map(|l| l.changes.sponsorblock).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].added.iter().map(|s| (s.category, s.start_s)).collect::<Vec<_>>(), [(SbCategory::Outro, 50.0)]);
+    assert!(lines[0].removed.is_empty());
+    assert!(events.iter().any(|e| matches!(e, Event::Note { text, .. } if text.contains("1 new, 0 gone"))), "{events:?}");
+
+    // The file is the truth: a rebuild reads the same line back.
+    let (entries, _) = Library::new(&w.root).scan().expect("scan");
+    assert!(entries[0].history.iter().any(|l| l.changes.sponsorblock.is_some()));
+
+    // Gone again.
+    w.refresh(&Fake { segments: Some(vec![]), ..Fake::default() }, &[A]);
+    let last = history(&w).into_iter().rev().find_map(|l| l.changes.sponsorblock).expect("line");
+    assert_eq!((last.added.len(), last.removed.len()), (0, 2));
 }
 
 #[test]

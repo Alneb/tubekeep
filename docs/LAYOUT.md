@@ -98,7 +98,7 @@ does not match is reported and left alone — never guessed.
 ## History
 
 A refresh (docs/REFRESH.md) never overwrites the past. When it finds a new title, description, tags,
-thumbnail or availability, it appends one JSON line to `<stem>.history.jsonl`:
+thumbnail, availability, subtitles or SponsorBlock segments, it appends one JSON line to `<stem>.history.jsonl`:
 
 ```json
 {"at":"2027-01-03T12:00:00Z","changes":{"title":{"was":"Old","now":"New"},"thumbnail":"<stem>.was-20270103T120000Z.thumb.webp"},"snapshot":"<stem>.was-20270103T120000Z.info.json.zst"}
@@ -112,4 +112,14 @@ thumbnail or availability, it appends one JSON line to `<stem>.history.jsonl`:
 - **Availability**: the newest availability change in the log wins over `info.json`. A video that is gone
   cannot be probed, so its `info.json` keeps saying `public` while the log says `private` or `deleted`.
 - The file is append-only; a torn last line (a crash mid-write) is reported by `rebuild` and skipped.
+- **SponsorBlock**: when a refresh gets a different list of segments than the last one, the line records which
+  segments appeared and which went away. It records what each segment covers (category, start and end), not its
+  votes, which move all the time. Times are compared to a tenth of a second. The first answer for a video is not a change.
+
+  ```json
+  {"at":"2027-01-03T12:00:00Z","changes":{"sponsorblock":{"added":[{"category":"outro","start_s":598.0,"end_s":612.0}],"removed":[{"category":"sponsor","start_s":50.0,"end_s":60.0}]}}}
+  ```
+
+  The current segments themselves are in the index and in `<stem>.community.json`; the file updates job then
+  rewrites the chapters and the `.edl` to match.
 

@@ -23,7 +23,7 @@ pub mod names;
 pub mod nfo;
 pub mod player;
 pub mod subs;
-pub use history::{Change, Changes, Fresh, HistoryLine};
+pub use history::{Change, Changes, Fresh, HistoryLine, SegmentsChange, Span};
 
 /// Media containers yt-dlp may leave (merged or single-file formats).
 /// `<id>.probe.json` in a work directory: the metadata a download was started from (left out of the library).

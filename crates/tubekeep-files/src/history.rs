@@ -15,6 +15,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tubekeep_core::Availability;
+use tubekeep_core::watch::SbCategory;
 use tubekeep_ytdlp::VideoInfo;
 
 /// Old and new value of one field.
@@ -48,6 +49,46 @@ pub struct Changes {
     /// (`<stem>.was-<stamp>.<label>.<ext>.zst`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitles: Option<Vec<String>>,
+    /// SponsorBlock segments that appeared or went away (votes moving are not a change).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sponsorblock: Option<SegmentsChange>,
+}
+
+/// One SponsorBlock segment as the history keeps it: what it covers, not its votes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Span {
+    pub category: SbCategory,
+    pub start_s: f64,
+    pub end_s: f64,
+}
+
+impl Span {
+    /// Tenths of a second: the same segment reported as 61.5 and 61.50001 is one segment.
+    fn key(&self) -> (SbCategory, i64, i64) {
+        #[allow(clippy::cast_possible_truncation)]
+        let t = |s: f64| (s * 10.0).round() as i64;
+        (self.category, t(self.start_s), t(self.end_s))
+    }
+}
+
+/// Segments in the new list and not the old one (`added`), and the other way round (`removed`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SegmentsChange {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<Span>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<Span>,
+}
+
+impl SegmentsChange {
+    /// `None` when both lists cover the same spans (order and votes do not count).
+    pub fn of(was: &[Span], now: &[Span]) -> Option<SegmentsChange> {
+        let missing = |from: &[Span], other: &[Span]| -> Vec<Span> {
+            from.iter().filter(|s| !other.iter().any(|o| o.key() == s.key())).copied().collect()
+        };
+        let change = SegmentsChange { added: missing(now, was), removed: missing(was, now) };
+        (!change.added.is_empty() || !change.removed.is_empty()).then_some(change)
+    }
 }
 
 impl Changes {
@@ -57,7 +98,7 @@ impl Changes {
 
     /// The changed fields' names, for log lines and events.
     pub fn names(&self) -> Vec<&'static str> {
-        let Changes { title, description, tags, availability, thumbnail, subtitles } = self;
+        let Changes { title, description, tags, availability, thumbnail, subtitles, sponsorblock } = self;
         [
             (title.is_some(), "title"),
             (description.is_some(), "description"),
@@ -65,6 +106,7 @@ impl Changes {
             (availability.is_some(), "availability"),
             (thumbnail.is_some(), "thumbnail"),
             (subtitles.is_some(), "subtitles"),
+            (sponsorblock.is_some(), "sponsorblock"),
         ]
         .into_iter()
         .filter_map(|(changed, name)| changed.then_some(name))
@@ -236,6 +278,17 @@ impl Library {
         append_line(&path(".history.jsonl"), &line)?;
         next.history.push(line.clone());
         Ok((next, Some(line), notes))
+    }
+
+    /// Records new SponsorBlock segments in the history (the segments themselves are the index's and the
+    /// community sidecar's). Returns the entry with the line added; nothing is written when nothing changed.
+    pub fn record_sponsorblock(&self, entry: &Entry, at: &str, was: &[Span], now: &[Span]) -> Result<Option<Entry>, FilesError> {
+        let Some(change) = SegmentsChange::of(was, now) else { return Ok(None) };
+        let line = HistoryLine { at: at.to_owned(), changes: Changes { sponsorblock: Some(change), ..Changes::default() }, snapshot: None };
+        append_line(&self.video_dir(entry).join(format!("{}.history.jsonl", entry.stem)), &line)?;
+        let mut next = entry.clone();
+        next.history.push(line);
+        Ok(Some(next))
     }
 
     /// Replaces the thumbnail when `bytes` differ from the stored original; the old one is renamed to

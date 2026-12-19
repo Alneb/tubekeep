@@ -63,3 +63,15 @@ export const askAt = (segments, t, actionOf, undone = new Set()) =>
 
 /** The highlight point, if the video has one. */
 export const highlight = (segments) => segments.find((s) => s.category === "poi_highlight") ?? null;
+
+const span = (s) => {
+  const t = (x) => { x = Math.round(x); return `${Math.floor(x / 60)}:${String(x % 60).padStart(2, "0")}`; };
+  const name = (BY_ID[s.category]?.name ?? s.category).toLowerCase();
+  return isPoint(s) ? `${name} at ${t(s.start_s)}` : `${name} ${t(s.start_s)}–${t(s.end_s)}`;
+};
+
+/** A history line's SponsorBlock change → "SponsorBlock: new sponsor 0:50–1:00; gone outro 9:58–10:12". */
+export function changeText(c) {
+  const parts = [...(c.added ?? []).map((s) => `new ${span(s)}`), ...(c.removed ?? []).map((s) => `gone ${span(s)}`)];
+  return `SponsorBlock: ${parts.join("; ")}`;
+}

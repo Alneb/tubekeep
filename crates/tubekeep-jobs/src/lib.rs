@@ -612,6 +612,11 @@ fn one(
     Ok(Ok(path))
 }
 
+/// The segments as the history compares them.
+fn spans(segments: &[Segment]) -> Vec<tubekeep_files::Span> {
+    segments.iter().map(|s| tubekeep_files::Span { category: s.category, start_s: s.start_s, end_s: s.end_s }).collect()
+}
+
 /// What `<stem>.community.json` holds: the third-party data about a video, as fetched, with the time.
 /// Either half may be missing (the service was down, or knows nothing of the video).
 #[derive(Debug, Serialize)]
@@ -629,7 +634,21 @@ pub fn community(store: &Store, library: &Library, sources: &dyn Sources, entry:
     let mut notes = Vec::new();
     let segments = match sources.sponsorblock(id) {
         Ok(s) => {
+            // The list before this one, if SponsorBlock was asked before: what changed goes in the history.
+            let before = store.sponsorblock_get(id)?.and_then(|(_, json)| serde_json::from_str::<Vec<Segment>>(&json).ok());
             store.sponsorblock_put(id, &now, &serde_json::to_string(&s).unwrap_or_else(|_| "[]".into()))?;
+            if let Some(before) = before {
+                match library.record_sponsorblock(entry, &now, &spans(&before), &spans(&s)) {
+                    Ok(Some(next)) => {
+                        store.upsert(&next)?;
+                        if let Some(c) = next.history.last().and_then(|l| l.changes.sponsorblock.as_ref()) {
+                            notes.push(format!("SponsorBlock segments changed: {} new, {} gone", c.added.len(), c.removed.len()));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => notes.push(format!("could not record the SponsorBlock change in the history: {e}")),
+                }
+            }
             Some(s)
         }
         Err(e) => {

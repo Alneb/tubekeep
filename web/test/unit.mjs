@@ -1,7 +1,7 @@
 // The player's pure logic: SponsorBlock decisions, keys, captions, description links. `npm test`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { askAt, highlight, muteAt, skipFrom } from "../src/lib/player/sponsorblock.js";
+import { askAt, changeText, highlight, muteAt, skipFrom } from "../src/lib/player/sponsorblock.js";
 import { keyAction, stepSpeed } from "../src/lib/player/keys.js";
 import { captionLangs, cueIndex, cuesAt, orderTracks, parseVtt, pickTrack, pieces, preferredTrack, trackName } from "../src/lib/text.js";
 
@@ -232,4 +232,12 @@ test("the current download in words, and progress events applied at once", async
     apply(st, { event: "note", id: "a", text: "n" });
     assert.deepEqual(st.current.notes, ["n"]);
   }
+});
+
+test("a SponsorBlock change in the history reads as words", () => {
+  assert.equal(
+    changeText({ added: [{ category: "sponsor", start_s: 50, end_s: 60.4 }], removed: [{ category: "poi_highlight", start_s: 125, end_s: 125 }] }),
+    "SponsorBlock: new sponsor 0:50–1:00; gone highlight at 2:05",
+  );
+  assert.equal(changeText({ removed: [{ category: "outro", start_s: 598, end_s: 612 }] }), "SponsorBlock: gone outro / end cards 9:58–10:12");
 });

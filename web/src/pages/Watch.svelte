@@ -17,6 +17,7 @@
   import Transcript from "../lib/watch/Transcript.svelte";
   import { ago, availabilityText, count, duration, isGone } from "../lib/format.js";
   import { lines as fileLines, summary as fileSummary } from "../lib/mediainfo.js";
+  import { changeText as sbChangeText } from "../lib/player/sponsorblock.js";
 
   let { id } = $props();
   // Videos played in this tab, so "next" never goes back to one (two videos would take turns forever).
@@ -234,6 +235,7 @@
                   {#if h.changes.availability} {h.changes.availability.was} → {h.changes.availability.now}{/if}
                   {#if h.changes.thumbnail} new thumbnail{/if}
                   {#if h.changes.description} new description{/if}
+                  {#if h.changes.sponsorblock} {sbChangeText(h.changes.sponsorblock)}{/if}
                   {#if h.changes.subtitles} subtitles changed ({h.changes.subtitles.map((n) => n.split(".was-")[1]?.split(".").slice(1, -2).join(".")).join(", ")}; the old versions are kept){/if}
                 </li>
               {/each}
