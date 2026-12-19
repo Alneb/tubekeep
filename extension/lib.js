@@ -41,7 +41,7 @@ export function serverOrigin(text) {
 export function judge({ type, status, json, isJson }) {
   if (type === "opaqueredirect" || status === 0 || (status >= 300 && status < 400) || status === 401) return { kind: "signin" };
   if (status === 403) return { kind: "error", text: json?.error || "this account may not add videos (administrators only)" };
-  if (status >= 200 && status < 300 && !isJson && status !== 204) return { kind: "error", text: "that address answered, but not as tubekeep (check the address in the options)" };
+  if (status >= 200 && status < 300 && !isJson && status !== 204 && status !== 202) return { kind: "error", text: "that address answered, but not as tubekeep (check the address in the options)" };
   if (status < 200 || status >= 300) return { kind: "error", text: json?.error || `the server answered ${status}` };
   return { kind: "ok", json };
 }
@@ -81,3 +81,6 @@ export async function loadSettings(storage) {
   if (raw.auth === undefined && s.token) s.auth = "token";
   return s;
 }
+
+/** A channel handle as a map key: "@Foo", "foo" and "/@foo" are the same channel. */
+export const handleKey = (h) => String(h).replace(/^\/?@/, "").toLowerCase();

@@ -8,10 +8,19 @@ Both offer the same two buttons, **Watch later** (download it and put it on your
 
 ## What the extension does
 
-- **A small bar on YouTube's video and shorts pages** (bottom left, faint until hovered): *Watch later* ·
-  *Add* · ✕ (hides it on that tab). It sits in its own shadow root at a fixed place, so YouTube's markup,
-  which changes often, cannot break it. YouTube navigates without reloading; the bar follows (its
-  `yt-navigate-finish` event, and a check of the address every second). It can be switched off in the options.
+- **Buttons in YouTube's own places**, in YouTube's look (its colours, light or dark; its pill buttons):
+  - beside the channel's *Subscribe* on a video's page: tubekeep's *Subscribe* / *Subscribed* for the channel,
+    *Download* (✓ *In tubekeep* once kept: a link to the video in tubekeep) and *Watch later*;
+  - on a channel's page and a playlist's page: *Subscribe* and *Download all*. *Download all* takes everything
+    once without following it: a paused subscription with no size limits, scanned at once (it shows on the
+    Subscriptions page; *Subscribe* turns it into a followed one);
+  - over any thumbnail the pointer rests on: ⬇ (✓ kept, opens it; 🕒 queued) and *Watch later*. This is one
+    floating element that follows the pointer, found by event delegation and placed by the thumbnail's rectangle:
+    no markup is added per thumbnail, so long pages cost nothing and clipped containers cannot hide it.
+  States come from the background script, which keeps the subscriptions, the channels' handles and the queue
+  for a minute. YouTube navigates without reloading: the buttons follow (its `yt-navigate-finish` event and a
+  mutation observer). They can be switched off in the options. The design follows TubeArchivist's companion
+  extension ([CREDITS.md](CREDITS.md)).
 - **The context menu** on any YouTube link, on any site (*Add to tubekeep → Add to my Watch later / Just add*), and on a
   video page itself. The answer comes as a notification.
 - **The toolbar popup**: the current tab's video with the two choices, what the runner is doing, and the first
@@ -49,12 +58,12 @@ No CORS is involved: an extension with host permission is not bound by it, and t
 
 | permission | why |
 |---|---|
-| `storage` | the address, the optional token, the bar on/off; parked sends (session storage, gone with the browser) |
+| `storage` | the address, the sign-in method and its token, the buttons on/off; parked sends (session storage, gone with the browser) |
 | `contextMenus` | *Add to tubekeep* on YouTube links and pages |
 | `notifications` | the answer to a context-menu send, and to a send that waited for sign-in |
 | `activeTab` | the popup reads the current tab's address, only when it is opened |
 | host permission for **your server only** | asked at run time (optional), so the install asks for nothing broad |
-| content script on `www.youtube.com`, `m.youtube.com` | the bar; it only reads the page's address |
+| content script on `www.youtube.com`, `m.youtube.com` | the buttons; it reads the page's address and links, and adds its own elements |
 
 The extension never talks to YouTube or anyone else: only to the server you set.
 
@@ -94,7 +103,7 @@ One manifest serves both browsers: `background.service_worker` for Chrome, `back
   means, an add's answer in words). Also imported by the web UI's share sheet: one copy.
 - `extension/background.js`: the only code that talks to the server; the context menu; parking and sending
   after sign-in; the badge and notifications.
-- `extension/content.js`: the bar. `popup.*`, `options.*`, `style.css` (tubekeep's palette, light or dark with
+- `extension/content.js`: the buttons on YouTube. `popup.*`, `options.*`, `style.css` (tubekeep's palette, light or dark with
   the system). Icons are drawn by `web/scripts/icons.py`.
 
 ## Tests
@@ -104,8 +113,9 @@ One manifest serves both browsers: `background.service_worker` for Chrome, `back
 - `npm run extension -- <base url> <name> <password> <video id>` in `web/`: the extension loaded into a full
   Chromium (`CHROMIUM=…`, default the system one; Playwright's headless shell cannot load extensions) against the
   real binary: the options check, a send while signed out (parked, tubekeep opens), signing in on tubekeep's form
-  and the send going out by itself, the popup's status and an immediate send, the bar on a YouTube page (YouTube
-  is faked by the test: it never contacts Google), and no bar on a page that is not a video. A copy of the
+  and the send going out by itself, the popup's status and an immediate send, and the buttons on YouTube's video,
+  channel and playlist pages and on a thumbnail (YouTube is faked by the test with its markup: it never contacts
+  Google). A copy of the
   extension with the host permission already granted is used: a headless browser cannot click *Allow*.
 
 Not tested automatically: Firefox, and a real sign-in proxy.

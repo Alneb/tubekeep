@@ -1,6 +1,7 @@
 // The browser extension, loaded into a real Chromium against the real binary (as smoke.mjs). Checks the sign-in
 // flow (a send while signed out opens tubekeep, is parked, and goes out by itself after signing in), the popup's
-// status, and the bar on a YouTube video page (YouTube's page is faked: the test never contacts Google).
+// status, and the buttons on YouTube's video, channel and playlist pages and thumbnails (YouTube's pages are faked
+// with its markup: the test never contacts Google).
 // Needs a full Chromium (the headless shell cannot load extensions): CHROMIUM=/path, default the system one.
 // Usage: [KEEP=1] node test/extension.mjs <base url> <name> <password> <video id>
 import { chromium } from "playwright-core";
@@ -40,7 +41,19 @@ const ctx = await chromium.launchPersistentContext(join(work, "profile"), {
   args: ["--headless=new", "--no-sandbox", `--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
 });
 // YouTube, faked: any youtube.com page is a blank page, so the content script runs without the network.
-await ctx.route("https://www.youtube.com/**", (r) => r.fulfill({ contentType: "text/html", body: "<!doctype html><title>Me at the zoo - YouTube</title><h1>fake YouTube</h1>" }));
+// The pages carry the markup the content script looks for (YouTube's element names and ids, as of 2026-12).
+const FAKE_CSS = "<style>ytd-watch-metadata,#owner,ytd-compact-video-renderer,yt-flexible-actions-view-model,.yt-page-header-view-model__page-header-flexible-actions{display:flex;align-items:center;gap:8px;margin:12px}img{display:block;width:168px;height:94px;background:#555}</style>";
+function fakeYouTube(url) {
+  const u = new URL(url);
+  if (u.pathname === "/watch")
+    return `<title>Me at the zoo - YouTube</title>${FAKE_CSS}<ytd-watch-metadata><div id="owner"><a href="/@jawed">jawed</a><button>Subscribe</button></div></ytd-watch-metadata>
+      <ytd-compact-video-renderer><a id="thumbnail" href="/watch?v=${video}"><img alt=""></a><a href="/watch?v=${video}">Me at the zoo</a></ytd-compact-video-renderer>`;
+  if (u.pathname === "/playlist")
+    return `<title>A playlist - YouTube</title>${FAKE_CSS}<div class="yt-page-header-view-model__page-header-flexible-actions"><button>Save</button></div>`;
+  if (u.pathname.startsWith("/@")) return `<title>jawed - YouTube</title>${FAKE_CSS}<yt-flexible-actions-view-model><button>Subscribe</button></yt-flexible-actions-view-model>`;
+  return "<title>YouTube</title><h1>fake YouTube</h1>";
+}
+await ctx.route("https://www.youtube.com/**", (r) => r.fulfill({ contentType: "text/html", body: `<!doctype html>${fakeYouTube(r.request().url())}` }));
 const sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent("serviceworker"));
 const id = new URL(sw.url()).host;
 const popupUrl = `chrome-extension://${id}/popup.html?url=${encodeURIComponent(`https://youtu.be/${video}`)}`;
@@ -96,17 +109,29 @@ await step("signed in: the popup shows the runner and the queue; a send answers 
   await p.close();
 });
 
-await step("the bar on a YouTube video page sends the page's video", async () => {
+await step("on a YouTube video page: the pill beside Subscribe links the kept video; thumbnails get a button", async () => {
   const p = await ctx.newPage();
   await p.goto(`https://www.youtube.com/watch?v=${video}`);
-  const bar = p.locator("#tubekeep-bar button[data-keep=archive]");
-  await bar.waitFor({ timeout: 5000 });
-  await bar.click();
-  await p.waitForFunction(() => document.getElementById("tubekeep-bar")?.shadowRoot.querySelector(".note")?.textContent === "Already in the library.", null, { timeout: 5000 });
-  await p.goto("https://www.youtube.com/feed/subscriptions");
-  await p.waitForTimeout(1500);
-  if (await p.locator("#tubekeep-bar").count()) throw new Error("the bar shows on a page that is not a video");
+  await p.waitForFunction(() => document.querySelector("#owner .tk-x-pill .tk-x-dl")?.dataset.state === "kept", null, { timeout: 10000 });
+  const href = await p.getAttribute("#owner .tk-x-pill a.tk-x-dl", "href");
+  if (href !== `${server}/watch/${video}`) throw new Error(`the kept video links to ${href}`);
+  await p.waitForFunction(() => /^Subscribe/.test(document.querySelector("#owner .tk-x-pill button")?.textContent), null, { timeout: 10000 });
+  await p.screenshot({ path: join(work, "watch.png") });
+  await p.hover("ytd-compact-video-renderer img");
+  await p.waitForFunction(() => document.querySelector(".tk-x-float.on button")?.dataset.state === "kept", null, { timeout: 10000 });
+  await p.screenshot({ path: join(work, "hover.png") });
   await p.close();
+});
+
+await step("on a channel's and a playlist's page: Subscribe and Download all", async () => {
+  for (const path of ["/@jawed", "/playlist?list=PLtestplaylist0001"]) {
+    const p = await ctx.newPage();
+    await p.goto(`https://www.youtube.com${path}`);
+    await p.waitForFunction(() => /^Subscribe/.test(document.querySelector(".tk-x-pill button")?.textContent), null, { timeout: 10000 });
+    if (!(await p.locator(".tk-x-pill button.tk-x-all").count())) throw new Error(`no Download all on ${path}`);
+    await p.screenshot({ path: join(work, `page-${path.length}.png`) });
+    await p.close();
+  }
 });
 
 await ctx.close();

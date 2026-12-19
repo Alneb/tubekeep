@@ -14,7 +14,9 @@ pub struct JellyfinSettings {
     pub url: String,
     /// Only items in this Jellyfin library (its name, as in Jellyfin's dashboard); empty = every library.
     pub library: String,
-    /// Which tubekeep user is which Jellyfin user. Several Jellyfin users may share one tubekeep user.
+    /// Which tubekeep user is which Jellyfin user. Several Jellyfin users may share one tubekeep user, and one
+    /// Jellyfin user may serve several tubekeep users (one person signing in two ways): each pair keeps its own
+    /// agreed states, so what one of them watches reaches the others through Jellyfin, one sync later.
     pub users: Vec<UserPair>,
     /// Minutes between syncs; 0 = only when asked.
     pub every_minutes: u32,
@@ -52,8 +54,8 @@ impl JellyfinSettings {
             if p.tubekeep.trim().is_empty() || p.jellyfin.trim().is_empty() {
                 return Err("jellyfin.users: every pair names a tubekeep user and a Jellyfin user".into());
             }
-            if !seen.insert(p.jellyfin.to_lowercase()) {
-                return Err(format!("jellyfin.users: the Jellyfin user {:?} is listed twice", p.jellyfin));
+            if !seen.insert((p.tubekeep.to_lowercase(), p.jellyfin.to_lowercase())) {
+                return Err(format!("jellyfin.users: the pair {:?} ↔ {:?} is listed twice", p.tubekeep, p.jellyfin));
             }
         }
         Ok(())
@@ -73,9 +75,10 @@ mod tests {
         assert!(s.check().is_ok() && s.configured());
         assert!(JellyfinSettings { url: "jf:8096".into(), ..s.clone() }.check().is_err());
         assert!(
-            JellyfinSettings { users: vec![pair("a", "x"), pair("b", "X")], ..s.clone() }.check().is_err(),
-            "one Jellyfin user, two owners"
+            JellyfinSettings { users: vec![pair("a", "x"), pair("b", "X")], ..s.clone() }.check().is_ok(),
+            "one Jellyfin user for two tubekeep users (one person, two sign-ins)"
         );
+        assert!(JellyfinSettings { users: vec![pair("a", "x"), pair("A", "X")], ..s.clone() }.check().is_err(), "a pair twice");
         assert!(JellyfinSettings { users: vec![pair("", "x")], ..s }.check().is_err());
     }
 }

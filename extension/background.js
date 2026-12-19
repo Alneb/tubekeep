@@ -5,7 +5,7 @@
 //
 // When a send meets a sign-in (a redirect to the proxy's portal, or 401), the send is parked, a tab opens on the
 // server, and once that tab is back on tubekeep and signed in, the parked sends go out.
-import { addOutcome, judge, loadSettings, signIn, videoId, YOUTUBE_LINKS } from "./lib.js";
+import { addOutcome, handleKey, judge, loadSettings, signIn, videoId, YOUTUBE_LINKS } from "./lib.js";
 
 const ext = globalThis.browser ?? globalThis.chrome;
 
@@ -39,7 +39,77 @@ export async function call(method, path, body) {
   const isJson = (r.headers.get("content-type") || "").includes("json");
   let json = null;
   if (isJson) json = await r.json().catch(() => null);
-  return judge({ type: r.type, status: r.status, json, isJson });
+  return { ...judge({ type: r.type, status: r.status, json, isJson }), status: r.status };
+}
+
+// ── what the YouTube page's buttons show: is this video kept, is this channel subscribed ──
+
+// The subscriptions, the channels' handles and the queue, kept a minute: a page full of thumbnails asks often.
+let known = null;
+async function library(fresh) {
+  if (!fresh && known && Date.now() - known.at < 60_000) return known;
+  const subs = await call("GET", "/subscriptions");
+  if (subs.kind !== "ok") return subs;
+  const handles = new Map();
+  for (let n = 1, seen = 0; ; n++) {
+    const p = await call("GET", `/channels?page=${n}&size=200`);
+    if (p.kind !== "ok") return p;
+    for (const c of p.json.items) if (c.handle) handles.set(handleKey(c.handle), c.id);
+    seen += p.json.items.length;
+    if (!p.json.items.length || seen >= p.json.total) break;
+  }
+  const queue = await call("GET", "/queue");
+  known = {
+    kind: "ok",
+    at: Date.now(),
+    subs: new Map(subs.json.subscriptions.map((x) => [x.id, x.active])), // id -> active (false = paused)
+    handles,
+    queued: new Set(queue.kind === "ok" ? queue.json.map((q) => q.id) : []),
+  };
+  return known;
+}
+
+/** `{kind: "ok", state: "kept" | "queued" | "absent", url?}` for one video id. */
+async function videoState(id) {
+  if (!/^[\w-]{11}$/.test(id)) return { kind: "error", text: "not a video id" };
+  const r = await call("GET", `/videos/${id}`);
+  const { server } = await settings();
+  if (r.kind === "ok") return { kind: "ok", state: "kept", url: `${server}/watch/${id}` };
+  if (r.status !== 404) return r;
+  const lib = await library();
+  if (lib.kind !== "ok") return lib;
+  return { kind: "ok", state: lib.queued.has(id) ? "queued" : "absent" };
+}
+
+/** `{kind: "ok", state: "active" | "paused" | "none", id?}` for a channel (its UC id or @handle) or a playlist
+ *  (its list id). A paused subscription is what "Download all" leaves: everything once, nothing new. */
+async function followState({ id, handle }, fresh) {
+  const lib = await library(fresh);
+  if (lib.kind !== "ok") return lib;
+  const sid = id || (handle && lib.handles.get(handleKey(handle))) || null;
+  const active = sid ? lib.subs.get(sid) : undefined;
+  return { kind: "ok", state: active === undefined ? "none" : active ? "active" : "paused", id: sid };
+}
+
+/** Subscribes (`all`: false), or downloads everything it has once (`all`: true, a paused subscription without
+ *  size limits, scanned now). An existing subscription is changed, never doubled. */
+async function follow({ target, playlist, all }) {
+  known = null;
+  const limits = all ? (playlist ? { playlist: "all" } : { videos: "all", streams: "all" }) : undefined;
+  const r = await call("POST", "/subscriptions", { target, scan: false, ...(limits ? { limits } : {}) });
+  if (r.kind !== "ok") return r;
+  const sub = r.json.subscription;
+  const patch = all ? (r.json.existed ? { limits } : { active: false }) : sub.active ? null : { active: true };
+  if (patch) {
+    const p = await call("PATCH", `/subscriptions/${encodeURIComponent(sub.id)}`, patch);
+    if (p.kind !== "ok") return p;
+  }
+  const scan = await call("POST", "/subscriptions/scan", { ids: [sub.id] });
+  const started = scan.kind === "ok" ? "" : ` (the scan did not start: ${scan.text})`;
+  const text = all
+    ? `Downloading all of ${sub.name}: tubekeep is listing it now${r.json.existed && sub.active ? "; it stays subscribed" : ""}.${started}`
+    : `Subscribed to ${sub.name}: tubekeep is looking for its videos now.${started}`;
+  return { kind: "ok", id: sub.id, state: all && !(r.json.existed && sub.active) ? "paused" : "active", text };
 }
 
 /** A picture from the server (a queue cover) as a data: URL, signed in like any call: an <img> in the popup could
@@ -192,6 +262,14 @@ ext.runtime.onMessage.addListener((m, sender, reply) => {
       return { kind: "ok" };
     }
     if (m.op === "settings") return settings();
+    if (m.op === "video") return videoState(m.id);
+    if (m.op === "follow-state") return followState(m);
+    if (m.op === "follow") return follow(m);
+    if (m.op === "unsubscribe") {
+      const r = await call("DELETE", `/subscriptions/${encodeURIComponent(m.id)}`);
+      known = null;
+      return r;
+    }
     return { kind: "error", text: `unknown request ${m.op}` };
   })().then(reply, (e) => reply({ kind: "error", text: String(e?.message || e) }));
   return true; // the answer comes later

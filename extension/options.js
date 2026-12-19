@@ -35,18 +35,28 @@ async function check() {
   }
 }
 
-const s = await loadSettings(ext.storage.local);
-for (const k of ["server", "token", "proxyHeader", "proxyToken"]) $(k).value = s[k];
-$("pageButton").checked = s.pageButton;
-radios().forEach((r) => {
-  r.checked = r.value === s.auth;
-  r.addEventListener("change", method);
-});
-method();
-if (s.server) {
-  $("open").hidden = false;
-  check();
+// The stored settings into the form. Run more than once: Firefox could restore the fields' old (empty) values
+// over what the script had set, so a page sometimes showed nothing until it was touched. The form says
+// autocomplete="off" (no restoring), and the fields are filled again once the page has loaded, when it is shown
+// again (back/forward), and when the settings change elsewhere (the popup, another tab) — unless being edited.
+let editing = false;
+async function fill() {
+  if (editing) return;
+  const s = await loadSettings(ext.storage.local);
+  for (const k of ["server", "token", "proxyHeader", "proxyToken"]) $(k).value = s[k];
+  $("pageButton").checked = s.pageButton;
+  radios().forEach((r) => (r.checked = r.value === s.auth));
+  method();
+  $("open").hidden = !s.server;
+  return s;
 }
+radios().forEach((r) => r.addEventListener("change", method));
+$("form").addEventListener("input", () => (editing = true));
+const first = await fill();
+if (first.server) check();
+addEventListener("load", fill);
+addEventListener("pageshow", (e) => e.persisted && ((editing = false), fill()));
+ext.storage.onChanged.addListener((_, area) => area === "local" && fill());
 $("open").addEventListener("click", async () => ext.tabs.create({ url: (await ext.storage.local.get(DEFAULTS)).server }));
 
 $("form").addEventListener("submit", async (e) => {
@@ -66,6 +76,7 @@ $("form").addEventListener("submit", async (e) => {
     proxyToken: $("proxyToken").value.trim(),
     pageButton: $("pageButton").checked,
   });
+  editing = false;
   $("open").hidden = false;
   if (!granted) {
     state("No permission", "bad");

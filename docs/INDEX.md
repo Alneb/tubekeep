@@ -14,3 +14,4 @@
 - [UI.md](UI.md) — the web UI: principles, technology, design tokens, the shell, every page, the add dialog and the player, with wireframes.
 - `../web/` — the Svelte 5 UI (`npm run build` → `web/dist`, embedded in the binary; `npm run shots` renders review screenshots).
 - `../extension/` — the browser extension (Manifest V3, Firefox and Chrome).
+- [CREDITS.md](CREDITS.md) — what tubekeep took from other projects, and how.

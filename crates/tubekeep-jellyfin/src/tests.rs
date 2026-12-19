@@ -175,6 +175,24 @@ fn a_moved_library_keeps_what_was_watched() {
 }
 
 #[test]
+fn one_jellyfin_user_for_two_tubekeep_users() {
+    // One person who signs in to tubekeep two ways: what one account watches reaches the other through Jellyfin.
+    let s = store();
+    let jf = Fake::new(&[("i1", "/media/tubekeep/jawed [UC4QobU6STFB0P71PMvOGN5A]/t [jNQXAC9IVRw].mkv", st(false, 0.0), None)]);
+    let mut set = settings();
+    set.users.push(UserPair { tubekeep: "bob".into(), jellyfin: "tv".into() });
+    assert!(set.check().is_ok(), "{:?}", set.check());
+    let va: VideoId = A.parse().expect("id");
+    s.put_user_state("alex", &va, st(true, 0.0), "2026-12-18T10:00:00Z").expect("put");
+    sync(&jf, &s, &set, false, "2026-12-18T11:00:00Z").expect("sync");
+    assert!(jf.state("i1").watched && s.user_states("bob").expect("st")[A].0.watched, "alex → Jellyfin → bob");
+    let again = sync(&jf, &s, &set, false, "2026-12-18T11:05:00Z").expect("again");
+    assert!(again.iter().all(|r| r.to_tubekeep.is_empty() && r.to_jellyfin.is_empty()), "then in step");
+    set.users.push(UserPair { tubekeep: "Bob".into(), jellyfin: "TV".into() });
+    assert!(set.check().is_err(), "the same pair twice");
+}
+
+#[test]
 fn unknown_users_and_libraries_are_reported() {
     let s = store();
     let jf = Fake::new(&[]);

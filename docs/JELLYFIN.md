@@ -20,8 +20,9 @@ What Jellyfin cannot know on its own is what you watched in tubekeep, and the ot
 3. In Settings → Jellyfin (or with `tubekeep config set`):
    - `jellyfin.url`: Jellyfin's address as tubekeep reaches it, e.g. `http://jellyfin:8096`;
    - `jellyfin.users`: who is who, `[{"tubekeep": "ana", "jellyfin": "ana"}, {"tubekeep": "ana", "jellyfin": "living-room"}]`.
-     One tubekeep user may have several Jellyfin users (a TV account and a phone account); a Jellyfin user
-     belongs to one tubekeep user;
+     One tubekeep user may have several Jellyfin users (a TV account and a phone account), and one Jellyfin
+     user may serve several tubekeep users (one person who signs in two ways): each pair keeps its own agreed
+     states, so what one account watches reaches the other through Jellyfin, one sync later;
    - `jellyfin.library` (optional): only items of this Jellyfin library, by name;
    - `jellyfin.every_minutes`: how often the server syncs (15 by default; 0 = only by hand);
    - `jellyfin.scan_after_downloads` (on by default): after a download run that brought videos, ask Jellyfin to
