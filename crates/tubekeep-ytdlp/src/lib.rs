@@ -344,7 +344,8 @@ impl DownloadPlan {
             "--no-colors".into(),
             // One JSON object per progress tick, tagged so it cannot be confused with other output.
             "--progress-template".into(),
-            format!("download:{PROGRESS_TAG}%(progress)j"),
+            // The progress and the stream it belongs to (yt-dlp fetches video and audio one after the other).
+            format!("download:{PROGRESS_TAG}[%(progress)j,%(info.{{format_id,vcodec,acodec,height}})j]"),
             "-o".into(),
             format!("{}/%(id)s.%(ext)s", work_dir.display()),
             "-f".into(),
@@ -452,12 +453,50 @@ pub struct Progress {
     pub eta_seconds: Option<u64>,
     /// The file being written (video stream, audio stream, subtitle, …).
     pub filename: Option<String>,
+    /// The format being fetched, when yt-dlp said (a merged download is one stream after the other).
+    pub stream: Option<Stream>,
+}
+
+/// Which piece of a download a progress report is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Part {
+    /// A video-only stream (merged with the audio afterwards).
+    Video,
+    /// An audio-only stream.
+    Audio,
+    /// One file with both.
+    VideoAudio,
+    Subtitles,
+    Thumbnail,
+    Other,
+}
+
+/// One format of a download, as yt-dlp names it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Stream {
+    pub format_id: Option<String>,
+    /// `none` for an audio-only stream (yt-dlp's word).
+    pub vcodec: Option<String>,
+    /// `none` for a video-only stream.
+    pub acodec: Option<String>,
+    pub height: Option<u32>,
 }
 
 impl Progress {
     /// Parses one `--progress-template` line; `None` for any other output line.
     pub fn parse_line(line: &str) -> Option<Progress> {
-        let v: Value = serde_json::from_str(line.strip_prefix(PROGRESS_TAG)?).ok()?;
+        let all: Value = serde_json::from_str(line.strip_prefix(PROGRESS_TAG)?).ok()?;
+        // `[progress, stream]`; a bare progress object is accepted too (older template).
+        let (v, stream) = match all {
+            Value::Array(mut a) if !a.is_empty() => {
+                let stream = a.get(1).cloned().and_then(|s| serde_json::from_value::<Stream>(s).ok());
+                (a.swap_remove(0), stream)
+            }
+            v @ Value::Object(_) => (v, None),
+            _ => return None,
+        };
+        let stream = stream.filter(|s| s.format_id.is_some() || s.vcodec.is_some() || s.acodec.is_some());
         let u = |k: &str| v.get(k).and_then(Value::as_f64).map(|f| f.max(0.0) as u64);
         Some(Progress {
             status: v.get("status").and_then(Value::as_str).unwrap_or("").to_owned(),
@@ -466,7 +505,30 @@ impl Progress {
             speed: v.get("speed").and_then(Value::as_f64),
             eta_seconds: u("eta"),
             filename: v.get("filename").and_then(Value::as_str).map(str::to_owned),
+            stream,
         })
+    }
+
+    /// What is being fetched: from the stream's codecs (`vcodec: none` is audio; YouTube's HLS audio has no
+    /// `acodec` at all), else from the file name (subtitle tracks and thumbnails carry no format).
+    pub fn part(&self) -> Part {
+        let has = |c: &Option<String>| c.as_deref().map(|c| c != "none");
+        if let Some(s) = &self.stream {
+            match (has(&s.vcodec), has(&s.acodec)) {
+                (Some(false), _) => return Part::Audio,
+                (Some(true), Some(false)) => return Part::Video,
+                (Some(true), Some(true)) => return Part::VideoAudio,
+                (Some(true), None) => return Part::Video,
+                (None, Some(true)) => return Part::Audio,
+                _ => {}
+            }
+        }
+        let ext = self.filename.as_deref().and_then(|f| f.rsplit('.').next()).unwrap_or("").to_ascii_lowercase();
+        match ext.as_str() {
+            "vtt" | "srt" | "json3" | "srv1" | "srv2" | "srv3" | "ttml" | "ass" | "lrc" => Part::Subtitles,
+            "jpg" | "jpeg" | "webp" | "png" => Part::Thumbnail,
+            _ => Part::Other,
+        }
     }
 
     /// 0.0–1.0 when the total is known.
@@ -678,6 +740,30 @@ mod tests {
         assert_eq!(p.total_bytes, Some(2048));
         assert_eq!(p.fraction(), Some(0.25));
         assert_eq!(p.eta_seconds, Some(15));
+        assert_eq!(p.stream, None, "the older bare object");
+        // What yt-dlp prints with tubekeep's template (taken from a real run, shortened).
+        let p = Progress::parse_line(
+            r#"tkprog [{"status": "downloading", "downloaded_bytes": 3072, "total_bytes": 185292, "eta": 0, "speed": 2820070.4}, {"format_id": "278", "vcodec": "vp9", "acodec": "none", "height": 144}]"#,
+        )
+        .expect("a progress line with its stream");
+        let s = p.stream.expect("the stream");
+        assert_eq!(
+            (s.format_id.as_deref(), s.vcodec.as_deref(), s.acodec.as_deref(), s.height),
+            (Some("278"), Some("vp9"), Some("none"), Some(144))
+        );
+        let p = Progress::parse_line(r#"tkprog [{"downloaded_bytes": 1}, {}]"#).expect("no stream fields");
+        assert_eq!(p.stream, None, "an empty stream is none");
+        assert_eq!(p.part(), Part::Other);
+        let part = |line: &str| Progress::parse_line(line).expect("line").part();
+        // From a real run: YouTube's HLS audio (233) names no acodec; a subtitle track has no format at all.
+        assert_eq!(part(r#"tkprog [{"filename": "/w/x.f233.mp4"}, {"format_id": "233", "vcodec": "none", "height": 144}]"#), Part::Audio);
+        assert_eq!(
+            part(r#"tkprog [{"filename": "/w/x.f602.mp4"}, {"format_id": "602", "vcodec": "vp09.00.10.08", "acodec": "none"}]"#),
+            Part::Video
+        );
+        assert_eq!(part(r#"tkprog [{"filename": "/w/x.mp4"}, {"vcodec": "avc1", "acodec": "mp4a.40.2"}]"#), Part::VideoAudio);
+        assert_eq!(part(r#"tkprog [{"filename": "/w/x.en.vtt"}, {}]"#), Part::Subtitles);
+        assert_eq!(part(r#"tkprog [{"filename": "/w/x.webp"}, {}]"#), Part::Thumbnail);
         assert!(Progress::parse_line("[download] 25% of 2KiB").is_none());
         assert!(Progress::parse_line("tkprog not json").is_none());
     }

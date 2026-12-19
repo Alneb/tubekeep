@@ -2,6 +2,7 @@
 // snapshot; events only tell us when to re-read it (at most once a second). `changes` counts finished items so
 // lists (the queue, the library) can reload when something lands.
 import { get } from "./api.js";
+import { apply } from "./progress.js";
 
 export const tasks = $state({ status: null, changes: 0, connected: false, error: null, seenProblem: Number(localStorage.getItem("tubekeep-seen-problem") || 0) });
 
@@ -31,8 +32,9 @@ function refresh() {
     } catch (e) {
       tasks.error = e.message;
     }
-  }, 1000);
+  }, 300);
 }
+
 
 export function connectTasks() {
   if (es) return;
@@ -44,6 +46,8 @@ export function connectTasks() {
   es.addEventListener("job", (m) => {
     const e = JSON.parse(m.data);
     if (["item_started", "item_done", "item_failed", "item_waiting", "skipped", "scanned", "run_finished", "refreshed"].includes(e.event)) tasks.changes++;
+    // The current video's progress shows at once; the snapshot is re-read for everything else.
+    if (tasks.status && apply(tasks.status, e)) return;
     refresh();
   });
 }

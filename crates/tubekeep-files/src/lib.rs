@@ -15,8 +15,10 @@ use std::path::{Path, PathBuf};
 use tubekeep_core::{ChannelId, Keep, VideoId};
 use tubekeep_ytdlp::VideoInfo;
 
+pub mod chapters;
 pub mod comments;
 pub mod history;
+pub mod mediainfo;
 pub mod names;
 pub mod nfo;
 pub mod player;
@@ -423,6 +425,12 @@ impl Library {
             if real_dir { fs::remove_dir_all(&path) } else { fs::remove_file(&path) }.map_err(io_err(&path))?;
         }
         Ok(mine)
+    }
+
+    /// Reads one video back from its files, given its channel folder's listing (as `fs::read_dir` names).
+    pub fn entry(&self, channel_dir: &str, stem: &str, files: &[String]) -> Result<Entry, FilesError> {
+        let mut notes = Vec::new();
+        read_entry(&self.root.join(channel_dir), channel_dir, stem, files, &mut notes)
     }
 
     /// Reads the whole library back into entries, trusting only the bracketed ids (docs/LAYOUT.md).

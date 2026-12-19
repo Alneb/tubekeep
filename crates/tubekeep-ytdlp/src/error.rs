@@ -7,7 +7,7 @@ use tubekeep_core::Availability;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum YtError {
     /// YouTube no longer serves the video (private, deleted, members-only, region-blocked).
-    #[error("the video is not available: {0:?}")]
+    #[error("YouTube does not serve this video: {}", .0.words())]
     Unavailable(Availability),
     /// Sign-in needed: age gate or the "confirm you're not a bot" wall. Fix: a cookies file.
     #[error("YouTube wants a signed-in session ({0}); add a cookies file")]
@@ -134,7 +134,15 @@ pub fn classify(stderr: &str) -> YtError {
     if has(&["content isn't available", "content is not available", "try again later"]) {
         return YtError::RateLimited;
     }
-    if has(&["has been removed", "video unavailable", "no longer available", "account associated with this video has been terminated"]) {
+    // "Video unavailable" (the page) and "This video is unavailable" (an id that never existed, or a removed one)
+    // are both deletions; a deletion is believed only after a second look (Suspect), so a wording slip is cheap.
+    if has(&[
+        "has been removed",
+        "video unavailable",
+        "video is unavailable",
+        "no longer available",
+        "account associated with this video has been terminated",
+    ]) {
         return YtError::Unavailable(Availability::Deleted);
     }
     // The sign-in walls count only when yt-dlp gave up on them (an ERROR line). One client of several meeting
@@ -200,6 +208,12 @@ mod tests {
                 YtError::JsChallenge,
             ),
             ("ERROR: [youtube] abc: Requested format is not available. Use --list-formats", YtError::FormatUnavailable),
+            // A real run without a JS runtime on an id that never existed: the warning is not the cause.
+            (
+                "WARNING: [youtube] No supported JavaScript runtime could be found. Only deno is enabled by default\n\
+                 ERROR: [youtube] jNQXAC9IVRx: This video is unavailable",
+                YtError::Unavailable(Availability::Deleted),
+            ),
         ];
         for (text, want) in cases {
             assert_eq!(&classify(text), want, "{text}");

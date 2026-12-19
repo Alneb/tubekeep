@@ -180,6 +180,12 @@ pub enum Event {
         id: VideoId,
         title: String,
     },
+    /// The metadata arrived: the title and channel (a video queued by id alone had neither).
+    Described {
+        id: VideoId,
+        title: String,
+        channel: String,
+    },
     Stage {
         id: VideoId,
         stage: Stage,
@@ -190,6 +196,11 @@ pub enum Event {
         id: VideoId,
         fraction: Option<f64>,
         downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+        /// What is being fetched (subtitles, thumbnail, then video and audio for a merged download).
+        part: tubekeep_ytdlp::Part,
+        /// That stream's format, when it is one.
+        stream: Option<tubekeep_ytdlp::Stream>,
         speed: Option<f64>,
         eta_seconds: Option<u64>,
     },
@@ -486,6 +497,7 @@ fn one(
     };
     let info = &probe.info;
     store.queue_describe(id, &info.title, &info.channel_name)?;
+    emit(Event::Described { id: id.clone(), title: info.title.clone(), channel: info.channel_name.clone() });
     if info.live_now {
         // Not an error and not an attempt: there is simply nothing final to download yet.
         let until = unix_now() + i64::try_from(config.live_wait.as_secs()).unwrap_or(0);
@@ -535,6 +547,9 @@ fn one(
                 id: id.clone(),
                 fraction: p.fraction(),
                 downloaded_bytes: p.downloaded_bytes,
+                total_bytes: p.total_bytes,
+                part: p.part(),
+                stream: p.stream.clone(),
                 speed: p.speed,
                 eta_seconds: p.eta_seconds,
             });

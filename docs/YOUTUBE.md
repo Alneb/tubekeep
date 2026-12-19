@@ -31,12 +31,21 @@ The refresh and comment details are in REFRESH.md and COMMENTS.md; the scan in S
 | | TubeArchivist | tubekeep |
 |---|---|---|
 | timeouts, retries | `socket_timeout` 10, `extractor_retries` 3, `retries` 10 | yt-dlp's defaults (the same retries; a longer socket timeout) |
-| format | user string, else yt-dlp's; **merged into MP4** | user string (default `bv*+ba/b`), **merged into MKV**, so AV1/VP9 + Opus stay as served |
+| format | user string, else yt-dlp's; **merged into MP4** | `-f` and `-S` (default `bv*+ba/b`, yt-dlp's order), **merged into MKV**, so AV1/VP9 + Opus stay as served. Settings → *Video quality* writes them from two choices: a largest size (`-S res:N`: the largest at or under it, a bigger one only when nothing smaller exists) and a codec order (`-S vcodec:av01,acodec:opus` or `vcodec:h264,acodec:aac`, put **before** the size, so the codec wins: a 720p AV1 stream beats a 1080p VP9 one, and another codec is taken only when there is no AV1 at all). Everything is said in `-S`, which never fails to match; *Custom* edits the raw strings |
 | check formats | `check_formats: "selected"` on download | yt-dlp's default |
 | subtitles | the languages of a list, manual or automatic as chosen; a reindex downloads them all again | the tracks by people in `downloads.subtitle_langs` and the video's own language (every one when the list is empty); automatic captions in the video's own language, plus `downloads.auto_caption_langs` (YouTube's translations) where no manual track exists; `--sleep-subtitles 2` when more than two tracks. A refresh fetches only the wanted tracks still missing |
 | audio languages | yt-dlp's choice (the original) | the original; with `downloads.dubs` also the dubs: `human` keeps tracks YouTube names "dubbed" and leaves out its AI's "dubbed-auto", `all` keeps both; `downloads.dub_langs` narrows to some languages. YouTube says who made a track in each stream URL (`xtags=acont=dubbed` or `acont=dubbed-auto`, also in the HLS track names), so tubekeep reads it there and fetches the matching audio (`+ba[language=…]`, `--audio-multistreams`), falling back to the plain format. The original stays the first and only default track |
 | inside the file | `add_metadata`: tags and art written in with mutagen (MP4), so its index can be restored from the files | chapters always; with `downloads.embed_metadata` the tags and thumbnail (`--embed-metadata --embed-thumbnail`) and, in MKV, the whole info.json as an attachment (`--embed-info-json`); with `downloads.embed_subtitles` the subtitles as tracks, put in by ffmpeg after the download (streams copied, attachments kept). The index never needs them: the sidecars are the source |
 | what is written | the media, one thumbnail; subtitles fetched as json3 and converted, the original discarded; comments into Elasticsearch | the media, info.json, description, every thumbnail size, subtitles in their original format plus SRT/VTT, comments and live chat as compressed sidecars |
+
+### TubeArchivist's format string
+
+TubeArchivist's suggested format, `bestvideo[height<2160][codec^=av01]+bestaudio/bestvideo[height<2160]+bestaudio/…`,
+never selects by codec: yt-dlp has no `codec` field (it is `vcodec`), and a filter on a missing field matches
+nothing, so the AV1 choices are always skipped and the result is "the best under 2160p" in yt-dlp's order. That
+order already puts AV1 first at the same size, which is why such libraries are mostly AV1 anyway. The import keeps
+the string as it was; the Settings page shows it under *Custom* with a warning, and *AV1 + Opus first* with *Up to
+1440p* says what it meant.
 
 ## When YouTube says no
 

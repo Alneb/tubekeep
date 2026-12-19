@@ -10,6 +10,7 @@ use tubekeep_files::Entry;
 
 mod browse;
 mod community;
+mod conform;
 mod export;
 mod forget;
 mod jellyfin;
@@ -22,6 +23,7 @@ mod user;
 mod users;
 pub use browse::{ChannelRow, Page, Sort, Stats, Suggestions, VideoDetail, VideoFilter};
 pub use community::StoredVotes;
+pub use conform::{ConformRow, ConformSource};
 pub use export::{Imported, StateFileError};
 pub use jellyfin::SyncState;
 pub use playlists::{PlaylistItem, PlaylistRow};
@@ -266,6 +268,17 @@ const MIGRATIONS: &[&str] = &[
     // rebuilt from the `.vtt` files at any time, and has no place in the nightly copies. The space is given back
     // once after this step ([`Store::init`]).
     "DROP TABLE IF EXISTS cue_fts; DROP TABLE IF EXISTS cue_files;",
+    // 17: the media files brought in line with the settings and SponsorBlock (the background job): what each was
+    // last brought in line with (`inputs`, a key of everything that decides it), and the last failure, retried
+    // after `retry_after`.
+    "CREATE TABLE file_conform (
+        video_id TEXT PRIMARY KEY,
+        inputs TEXT,
+        done_at TEXT,
+        error TEXT,
+        failures INTEGER NOT NULL DEFAULT 0,
+        retry_after TEXT
+    ) STRICT, WITHOUT ROWID;",
 ];
 
 /// The transcript index's schema steps, in its own file (attached as `tr`, [`transcripts_path`]). One row per

@@ -3,10 +3,11 @@
 // - beside the channel's Subscribe button (a video's page, a channel's page) and on a playlist's page: subscribe in
 //   tubekeep or download everything once ("Download all"); on a video's page download it (✓ "In tubekeep" when it
 //   is kept: a link to it there) or put it on your Watch later list;
-// - over any thumbnail the pointer rests on: the same two, as small round buttons.
-// The thumbnail buttons are ONE floating element that follows the pointer (found by event delegation, placed by
-// the thumbnail's rectangle): no per-thumbnail markup, so YouTube's changing layouts and clipped containers
-// cannot hide it, and a long page costs nothing. States come from the background script (cached there).
+// - on any video card the pointer rests on: the same two, as small round buttons beside its title and details.
+// The card buttons are ONE element that moves to the card under the pointer (found by event delegation): no
+// per-card markup, so a long page costs nothing. They sit in the card's text (title, channel, views), not over the
+// thumbnail: YouTube's hover preview plays over the thumbnail and would cover them. Only when a card has no text
+// block known here do they float over the thumbnail's corner. States come from the background script (cached there).
 (() => {
   const ext = globalThis.browser ?? globalThis.chrome;
   const ask = (m) => ext.runtime.sendMessage(m).catch((e) => ({ kind: "error", text: `The extension did not answer (${e.message}); reload the page.` }));
@@ -36,11 +37,18 @@
     .tk-x-pill > .tk-x-logo + *::before { display: none; }
     .tk-x-pill > button.tk-x-icon, .tk-x-pill > a.tk-x-icon { padding: 0 10px; }
     .tk-x-pill .tk-x-on { color: #8aa4ff; }
-    .tk-x-float { position: fixed; z-index: 2300; display: none; gap: 4px; }
+    .tk-x-float { display: none; gap: 4px; }
     .tk-x-float.on { display: flex; }
-    .tk-x-float > * { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; border: 0; padding: 0;
-      background: rgba(15,15,15,.82); color: #fff; cursor: pointer; text-decoration: none; box-shadow: 0 1px 6px rgba(0,0,0,.4); }
+    .tk-x-float > * { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; border: 0; padding: 0;
+      cursor: pointer; text-decoration: none; }
     .tk-x-float > *:hover { background: #8aa4ff; color: #0b0d12; }
+    /* In the card's text: YouTube's own icon-button look, on its own line under the details. */
+    .tk-x-float.inline { margin: 4px 0 0 -6px; }
+    .tk-x-float.inline > * { background: transparent; color: var(--yt-spec-text-secondary, #aaa); }
+    .tk-x-float.inline > *:hover { background: var(--yt-spec-badge-chip-background, rgba(128,128,128,.2)); color: var(--yt-spec-text-primary, inherit); }
+    /* Fallback, over the thumbnail's corner. */
+    .tk-x-float.floating { position: fixed; z-index: 2300; }
+    .tk-x-float.floating > * { background: rgba(15,15,15,.82); color: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.4); }
     .tk-x-tip { position: fixed; z-index: 2301; max-width: 22rem; padding: 6px 10px; border-radius: 8px; background: rgba(15,15,15,.92);
       color: #fff; font: 13px/1.3 "Roboto", "Arial", sans-serif; pointer-events: none; }
     [hidden].tk-x-tip { display: none; }`;
@@ -244,7 +252,9 @@
     "ytd-playlist-video-renderer", "ytd-playlist-panel-video-renderer", "ytd-reel-item-renderer", "yt-lockup-view-model",
     "ytm-shorts-lockup-view-model", "ytm-shorts-lockup-view-model-v2",
   ].join(", ");
-  const THUMB = "a#thumbnail, yt-thumbnail-view-model, a.yt-lockup-view-model__content-image, a.reel-item-endpoint, a.shortsLockupViewModelHostEndpoint, ytd-thumbnail, img";
+  // The picture part of a card (not the channel's avatar, which some layouts put beside the title).
+  const PICTURE = "a#thumbnail, ytd-thumbnail, yt-thumbnail-view-model, a.yt-lockup-view-model__content-image, a.ytLockupViewModelContentImage, a.reel-item-endpoint, a.shortsLockupViewModelHostEndpoint";
+  const THUMB = `${PICTURE}, img`;
 
   function videoIn(card) {
     for (const a of card.querySelectorAll("a[href]")) {
@@ -267,8 +277,40 @@
   let over = null; // {card, thumb, id}
   let hideTimer;
 
+  // Where the buttons go: the block holding the title and the details (channel, views, date). Found by shape: from
+  // the card's title heading up to the first block taller than the title (so it holds the details too) that does
+  // not hold the picture. YouTube renames its classes often (`yt-lockup-metadata-view-model__text-container` became
+  // `ytLockupMetadataViewModelTextContainer`); the list below is only the fallback.
+  const TITLE = "h3, #video-title";
+  const TEXT = [
+    ".yt-lockup-metadata-view-model__text-container", ".ytLockupMetadataViewModelTextContainer",
+    "ytd-video-meta-block", "#meta", "#details", "#metadata", ".details",
+    ".shortsLockupViewModelHostOutsideMetadata", ".shortsLockupViewModelHostMetadataTitle",
+  ];
+  // YouTube's hover preview: a separate element over the card, so moving onto it is not leaving the card.
+  const PREVIEW = "ytd-video-preview, #video-preview, #inline-preview-player, ytd-moving-thumbnail-renderer";
+
+  function textOf(card) {
+    const title = card.querySelector(TITLE);
+    const th = title?.getBoundingClientRect().height ?? 0;
+    for (let el = title?.parentElement; th && el && el !== card; el = el.parentElement) {
+      if (el.querySelector(PICTURE)) break;
+      if (el.getBoundingClientRect().height > th * 1.5) return el;
+    }
+    for (const sel of TEXT) {
+      const el = card.querySelector(sel);
+      if (el && el.getBoundingClientRect().width) return el;
+    }
+    return null;
+  }
+
   function place() {
-    if (!over?.thumb.isConnected) return hide();
+    if (!over) return;
+    if (over.text) {
+      if (!over.text.isConnected || !over.text.contains(float)) return hide();
+      return;
+    }
+    if (!over.thumb.isConnected) return hide();
     const r = over.thumb.getBoundingClientRect();
     if (!r.width || r.bottom < 0 || r.top > innerHeight) return hide();
     float.style.top = `${r.top + 6}px`;
@@ -281,10 +323,20 @@
   async function show(card) {
     const id = videoIn(card);
     if (!id) return;
+    const text = textOf(card);
     const thumb = card.querySelector(THUMB);
-    if (!thumb) return;
-    if (!float.isConnected) document.documentElement.append(float);
-    over = { card, thumb, id };
+    if (!text && !thumb) return;
+    if (text) {
+      text.append(float);
+      float.classList.add("inline");
+      float.classList.remove("floating");
+      float.style.top = float.style.left = "";
+    } else {
+      document.documentElement.append(float);
+      float.classList.add("floating");
+      float.classList.remove("inline");
+    }
+    over = { card, thumb, text, id };
     place();
     float.classList.add("on");
     fDown.dataset.id = id;
@@ -296,6 +348,7 @@
   document.addEventListener("mouseover", (e) => {
     if (!enabled) return;
     if (float.contains(e.target)) return clearTimeout(hideTimer);
+    if (over && e.target.closest?.(PREVIEW)) return clearTimeout(hideTimer); // the preview of the card already shown
     const card = e.target.closest?.(CARD);
     if (!card) return;
     clearTimeout(hideTimer);
@@ -304,7 +357,7 @@
   document.addEventListener("mouseout", (e) => {
     if (!over) return;
     const to = e.relatedTarget;
-    if (to && (over.card.contains(to) || float.contains(to))) return;
+    if (to && (over.card.contains(to) || float.contains(to) || to.closest?.(PREVIEW))) return;
     clearTimeout(hideTimer);
     hideTimer = setTimeout(hide, 150);
   }, { passive: true });

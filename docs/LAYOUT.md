@@ -46,6 +46,49 @@ the path does not. This keeps links, players' watch state and backups stable.
 Names are sanitized: no `/`, NUL or control characters, no trailing dots or spaces, Unicode NFC, and at most
 180 bytes. Only the title is shortened (on a character boundary); the date and the `[id]` are always intact.
 
+## Files brought in line
+
+Settings change and SponsorBlock's segments change after a video was downloaded, and a library imported from
+TubeArchivist arrives as MP4s with nothing inside. A background job, *File updates*, brings each media file in line
+with the settings, one file at a time and slowly. A file is rewritten at most once per change, and nothing is
+re-encoded (`ffmpeg -c copy`):
+
+- **the container** the download settings name: an MP4 becomes an MKV when *File type* says MKV. An MKV is never
+  made into an MP4, because MP4 cannot always hold what an MKV holds (Opus in old players, some subtitle kinds);
+- **what goes inside**, when *Bundle everything* is on: the subtitles as tracks, the title, channel, date,
+  description and thumbnail as tags and cover, and in an MKV the info.json as an attachment. An MP4 and an MKV get
+  the same, except the info.json attachment, which MP4 has no place for;
+- **SponsorBlock's segments as chapters**, always: YouTube's chapters with each segment cut out as a chapter of
+  its own (titled `[SponsorBlock]: Sponsor`, …), so Jellyfin, VLC, Kodi and mpv show them. Beside the file, a
+  `<stem>.edl` lists the segments to skip in Kodi's and mpv's format (action 3, a commercial break). The file is
+  rewritten again when the segments change.
+
+The rewrite is made beside the file, checked with ffprobe (the same video and audio streams, the same length,
+the chapters there), and only then swapped in. The original's modification time is kept, so Jellyfin does not
+take it for a new item. Anything wrong leaves the original as it was.
+
+**Gentle on the disk.** The rewrite runs at idle I/O priority (`ionice -c 3`) and the lowest CPU priority
+(`nice -n 19`). BFQ and mq-deadline (since Linux 5.14) honour the idle class; with the `none` scheduler (usual
+for NVMe) it is ignored and the pacing below alone keeps the job gentle. It never runs while the runner downloads or refreshes, and it rests after each
+file so the average traffic stays under *Existing files → Disk traffic, on average* (`files.max_mib_per_s`, 20 MiB/s by default,
+reading and writing counted). A file that would leave less than *Keep free* (`files.reserve_gib`, 20 GiB) on the disk waits.
+
+**Hard links.** A file whose data has another name (the TubeArchivist import makes hard links by default,
+docs/MIGRATION.md) is never rewritten: the swap replaces only tubekeep's name, so the old data would stay under
+the other name and the file would be stored twice. On a library imported from TubeArchivist that would be the
+whole library again (1.8 TB in the case it was measured on). Such files only get their `.edl`; the Background page
+counts them and says why. Once the other copy is deleted (TubeArchivist's folder, when you no longer need it), the
+next pass updates them like any other file.
+
+**Failing gracefully.** A file that fails is left as it was and tried again later: after an hour, then 4, 16 and
+so on up to a week. Three failures in a row pause the job for an hour; a full disk pauses it for six. What was
+done, and what each file was made from (a key over the settings and the segments), is kept in the index
+(`file_conform`), so a restart goes on where it stopped and an unchanged file is never rewritten. *Existing files
+→ Update existing files* turns it off.
+
+The web UI's **Background** page shows this job next to the transcript index and the small pictures: what each is
+doing, how far it is, when a pause ends and the last error (`GET /api/v1/background`).
+
 ## Rebuilding the index
 
 `tubekeep rebuild` walks the library and trusts only the bracketed ids: a folder whose name ends in

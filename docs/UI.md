@@ -167,12 +167,16 @@ keep default, auto-delete, SponsorBlock, playlist indexing). *Queue* shows what 
 └──────────────────────────────────────────────────────┘  │ [thumb] title                │
 Title of the video                                         │ …                            │
 (◉) Channel · 1.2 M     [Watch later ▾]  ✓ Watched  ＋ Playlist  ⇩  ⟳  🗑                │
-12 345 views · 2 years ago · uploaded 2024-05-03 · downloaded 3 days ago · 1080p AV1
+2024-05-03 (2 years ago) · 12:40 · downloaded 3 days ago · 1080p60 AV1 · Opus · 1.2 GiB
 Description (first lines, "more")  — timestamps are links that seek
 Chapters: 0:00 Intro · 1:12 Part one · …
 [ Comments 1 204 | Live chat | Transcript ]
 ```
 
+- The line under the title ends with what the file is (`1080p60 AV1 · Opus · 1.2 GiB`); *More* shows a **File**
+  section with every stream (codec, profile, size in pixels, frame rate, HDR, bit rate; audio channels, rate and
+  language), the subtitles inside, and whether the cover, the info.json and chapters are in the file. It is read
+  from the file itself by ffprobe (`GET /api/v1/videos/{id}/file`), so it is true after a file update too.
 - **Transcript** lists the subtitle cues; the current one is highlighted and a click seeks there.
 - **Live chat** replays a stream's chat in sync with the video.
 - **Comments** are threads, newest or top first; the uploader's comments and hearts are marked.
@@ -187,18 +191,50 @@ that second. The query syntax (`channel:`, `full:`, `lang:`, `active:no`, …) i
 ### Downloads
 
 ```
-Add: [ paste URLs or ids, one per line                       ]  ☐ my Watch later  ☐ fast  ☐ re-download  [Add]
-Queue: Pending 14 · Ignored 3 · Errors 1        Channel: All ▾   Type: All ▾   [search…]
-▶ downloading  “Title” — Channel        48%  3.1 MB/s  0:42 left            [stop]
-• pending      “Title” — Channel        published 2024-05-03 · 12:40         [now] [ignore]
-! error        “Title” — Channel        Sign-in required (add a cookies file) [retry] [forget]
+Add: [ paste URLs or ids, one per line             ]  ☐ my Watch later  ☐ Download first  ☐ Audio only  [Add]
+
+┌───────────┐ Downloading · Video 4 of 12 · 3 done · 1 failed
+│  [cover]  │ Title of the video
+│           │ Channel
+└───────────┘ ✓ Reading  [Downloading]  Filing  Indexing  SponsorBlock
+              Video stream · AV1 1080p
+              45 % · 120 MiB of 260 MiB · 4.2 MB/s · 0:35 left
+              ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬────────────────────
+▾ Just now (3)
+  [Done]   Title                                   just now
+  [Failed] dQw4w9WgXcY                             2 minutes ago
+           YouTube does not serve this video: it was removed, or never existed
+[Download the queue] [Refresh what is due] [Stop]
+
+Queue  [All | Waiting | Next | Failed | Ignored]   cards or list
 ```
+
+The section on top follows the runner as it works. Progress, stage changes and notes arrive over the event stream
+and are drawn at once (no re-read of the snapshot first). A merged download fetches the video stream and then the
+audio stream: the line above the bar says which, with its codec, so the bar running twice is explained. Between
+two videos it counts down the pause ("Pausing 7 s before the next video, so YouTube is not hurried"). *Just now*
+lists the last ten videos a run finished with, with the reason for each failure and for each video held back for
+later, and the notes (a subtitle that would not convert, SponsorBlock unreachable). When nothing runs, the line
+says how the last run went.
 
 ### Settings
 
-One page per area, reached from a column of icon tiles; each area is a card of rows with a control on the right:
-Appearance · Playback (SponsorBlock per category, default speed, autoplay) · Downloads · Subtitles & comments ·
-Subscriptions · Schedules · Notifications · Cookies & tokens · Backups · Statistics.
+One page; an index on the left marks the section in view. Each section is a card of rows, the explanation under
+each label and the control on the right. For everyone: Appearance · Playback · Captions · SponsorBlock · Account
+· API tokens. For administrators: Accounts · Comments · Subscriptions · Schedule · Notifications · Jellyfin ·
+Downloads · Existing files · Cookies and PO tokens · Library.
+
+**Video quality** (Downloads) is two choices: the largest size (Best available, 4K, 1440p, 1080p, 720p, 480p,
+360p) and the codec (Largest first, AV1 + Opus first, H.264 + AAC first; a codec chosen there wins over the size).
+They are written as yt-dlp's `-f bv*+ba/b` and `-S …` (docs/YOUTUBE.md "Options per call"). *Custom* shows the two
+raw strings instead, and a format string that cannot be read as the two choices (one typed by hand, or imported
+from TubeArchivist) opens as Custom; a `[codec…]` filter there gets a warning, because yt-dlp has no such field.
+
+### Background
+
+The jobs that run besides downloads: *File updates* (docs/LAYOUT.md "Files brought in line"), the *Transcript
+index* and the *Small pictures*. Each shows its state (running, waiting, resting, paused, idle, off), what it is
+doing, how far it is, when a rest or pause ends, and its last error.
 
 ## The add dialog
 

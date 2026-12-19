@@ -9,6 +9,7 @@
   import { ago, hours } from "../lib/format.js";
   import { CATEGORIES } from "../lib/player/sponsorblock.js";
   import { SPEEDS } from "../lib/player/keys.js";
+  import { HEIGHTS, presetOf, presetSettings } from "../lib/ytformat.js";
 
   const ACTION_NAMES = { skip: "Skip", mute: "Mute", ask: "Ask", show: "Show only" };
 
@@ -36,6 +37,16 @@
   let pot = $state(null); // the PO-token broker: is a browser lending its YouTube session (administrators)
   let jfNames = $state([]); // Jellyfin's user names, once it answered
   let jfReport = $state(null); // the last sync or dry run started here
+  // Video quality: the two choices while the strings are a preset, the raw yt-dlp strings once "Custom" is picked
+  // (or when they were typed or imported, e.g. from TubeArchivist).
+  let customFormat = $state(false);
+  const quality = $derived(lib && !customFormat ? presetOf(lib.downloads.format, lib.downloads.format_sort) : null);
+  const HEIGHT_NAMES = { "": "Best available", 2160: "Up to 4K (2160p)", 1440: "Up to 1440p", 1080: "Up to 1080p", 720: "Up to 720p", 480: "Up to 480p", 360: "Up to 360p" };
+  function pickQuality(height, codec) {
+    if (height === "custom") return (customFormat = true);
+    customFormat = false;
+    Object.assign(lib.downloads, presetSettings(height, codec));
+  }
   const hourOptions = Array.from({ length: 24 }, (_, h) => h);
   const hourText = (h) => `${String(h).padStart(2, "0")}:00`;
 
@@ -152,7 +163,7 @@
       ...(login ? [["accounts", "Accounts"]] : []),
       // In the page's order, so the marked entry moves down the list as the page scrolls.
       ["comments", "Comments"], ["subscriptions", "Subscriptions"], ["schedule", "Schedule"], ["notifications", "Notifications"],
-      ["jellyfin", "Jellyfin"], ["downloads", "Downloads"], ["cookies", "Cookies, PO tokens"], ["library", "Library"],
+      ["jellyfin", "Jellyfin"], ["downloads", "Downloads"], ["files", "Existing files"], ["cookies", "Cookies, PO tokens"], ["library", "Library"],
     ] : []],
   ]);
   let body = $state();
@@ -461,6 +472,28 @@
 
   <form class="tk-card-box tk-settings" id="downloads" onsubmit={saveLib("dl")}>
     <h3>Downloads</h3>
+    <div class="tk-setting"><span>Video quality<span class="tk-sub">The largest at or under it; a bigger one only when a video has nothing smaller. Changes new downloads, not files already here</span></span>
+      <select class="tk-input" value={quality ? quality.height : "custom"} onchange={(e) => pickQuality(e.currentTarget.value, quality?.codec ?? "")} data-testid="quality">
+        {#each HEIGHTS as h}<option value={h}>{HEIGHT_NAMES[h]}</option>{/each}
+        <option value="custom">Custom (yt-dlp options)</option>
+      </select></div>
+    {#if quality}
+      <div class="tk-setting"><span>Codec<span class="tk-sub">A codec chosen here wins over the size: another is taken only when a video has none in it. Largest first takes AV1, then VP9 at the same size. AV1 + Opus is the smallest for the same picture; H.264 + AAC plays everywhere, Safari and old TVs too</span></span>
+        <select class="tk-input" value={quality.codec} onchange={(e) => pickQuality(quality.height, e.currentTarget.value)} data-testid="codec">
+          <option value="">Largest first (yt-dlp's order)</option>
+          <option value="av1">AV1 + Opus first</option>
+          <option value="h264">H.264 + AAC first</option>
+        </select></div>
+    {:else}
+      <div class="tk-setting"><span>Format<span class="tk-sub">yt-dlp <code>-f</code>: which streams; <code>/</code> separates fallbacks. Default <code>bv*+ba/b</code></span></span>
+        <input class="tk-input tk-wide" bind:value={lib.downloads.format} spellcheck="false" autocapitalize="none" required data-testid="format" /></div>
+      {#if /\[codec[!^$*~=<>]/.test(lib.downloads.format)}
+        <p class="tk-error" data-testid="codec-warning">yt-dlp has no <code>codec</code> field, so a <code>[codec…]</code> filter never matches and that choice is skipped (TubeArchivist's default string has this). Use <code>vcodec</code>, or pick “AV1 + Opus first” in the simple choices.</p>
+      {/if}
+      <div class="tk-setting"><span>Sort<span class="tk-sub">yt-dlp <code>-S</code>: which is best, e.g. <code>res:1080,vcodec:av01</code>; empty: yt-dlp's order. <a href="https://github.com/yt-dlp/yt-dlp#sorting-formats" target="_blank" rel="noreferrer">yt-dlp's guide</a></span></span>
+        <input class="tk-input tk-wide" bind:value={lib.downloads.format_sort} spellcheck="false" autocapitalize="none" placeholder="yt-dlp's order" data-testid="format-sort" /></div>
+      <div class="tk-setting"><span></span><button type="button" class="tk-btn" onclick={() => pickQuality("", "")}>Back to the simple choices</button></div>
+    {/if}
     <div class="tk-setting"><span>Pause between requests<span class="tk-sub">Seconds, ±50 %: between two videos and two channel listings</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="3600" value={lib.downloads.pause_seconds} oninput={(e) => (lib.downloads.pause_seconds = +e.currentTarget.value)} /></div>
     <div class="tk-setting"><span>Speed limit<span class="tk-sub">KiB/s; empty: none</span></span>
@@ -495,6 +528,25 @@
       <input class="tk-input" value={lib.downloads.pot_provider_url ?? ""} placeholder="http://bgutil:4416" oninput={(e) => (lib.downloads.pot_provider_url = e.currentTarget.value.trim() || null)} /></div>
     <div class="tk-setting"><span></span><button class="tk-btn primary">Save</button></div>
     {#if msg.dl}<p class={msg.dl.bad ? "tk-error" : "tk-ok"}>{msg.dl.text}</p>{/if}
+  </form>
+{/if}
+{#if session.me?.admin && lib}
+  {@const f = lib.files}
+  <form class="tk-card-box tk-settings" id="files" onsubmit={saveLib("files")}>
+    <h3>Existing files</h3>
+    <p class="tk-sub">Brings the videos already kept in line with the Downloads settings above, one file at a time, in the
+      background: the file type (an MP4 becomes an MKV when MKV is chosen; an MKV is never made an MP4), everything
+      inside when “Bundle everything” is on, and SponsorBlock's segments as chapters, with a <code>.edl</code> skip
+      list beside the video for Kodi and mpv. Nothing is re-encoded; each copy is checked before it replaces the
+      original. It waits while downloads run and rests between files. <a class="tk-link" href="/background">See how far it is</a>.</p>
+    <div class="tk-setting"><span>Update existing files<span class="tk-sub">Off: files stay as they were downloaded.</span></span>
+      <input type="checkbox" bind:checked={f.update_existing} aria-label="Update existing files" data-testid="files-on" /></div>
+    <div class="tk-setting"><span>Disk traffic, on average<span class="tk-sub">MiB/s, reading and writing counted; the job rests between files to stay under it.</span></span>
+      <input class="tk-input tk-num" type="number" min="1" max="2000" bind:value={f.max_mib_per_s} /></div>
+    <div class="tk-setting"><span>Keep free<span class="tk-sub">GiB left on the disk after a copy; a file that would go under waits.</span></span>
+      <input class="tk-input tk-num" type="number" min="0" max="100000" bind:value={f.reserve_gib} /></div>
+    <div class="tk-setting"><span></span><button class="tk-btn primary">Save</button></div>
+    {#if msg.files}<p class={msg.files.bad ? "tk-error" : "tk-ok"}>{msg.files.text}</p>{/if}
   </form>
 {/if}
 {#if session.me?.admin && cookies}

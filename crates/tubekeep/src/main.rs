@@ -995,6 +995,23 @@ fn history(opts: &Options, id: &VideoId) -> Result<bool, String> {
     Ok(true)
 }
 
+/// "video vp9 144p", "audio opus", "subtitles" for a progress line.
+fn part_label(part: tubekeep_ytdlp::Part, s: Option<&tubekeep_ytdlp::Stream>) -> String {
+    use tubekeep_ytdlp::Part;
+    let codec = |c: Option<&String>| {
+        c.map(|c| c.split('.').next().unwrap_or(c)).filter(|c| *c != "none").map(|c| format!(" {c}")).unwrap_or_default()
+    };
+    let height = s.and_then(|s| s.height).map(|h| format!(" {h}p")).unwrap_or_default();
+    match part {
+        Part::Video => format!("video{}{height}", codec(s.and_then(|s| s.vcodec.as_ref()))),
+        Part::Audio => format!("audio{}", codec(s.and_then(|s| s.acodec.as_ref()))),
+        Part::VideoAudio => format!("video+audio{height}"),
+        Part::Subtitles => "subtitles".into(),
+        Part::Thumbnail => "thumbnail".into(),
+        Part::Other => String::new(),
+    }
+}
+
 /// Prints runner events on stderr, one line each (download progress rewrites its own line).
 fn printer() -> impl FnMut(Event) {
     let mut on_line = false; // a progress line is open (written with \r)
@@ -1006,15 +1023,19 @@ fn printer() -> impl FnMut(Event) {
         match e {
             Event::RunStarted { pending } => eprintln!("[run] {pending} to do"),
             Event::ItemStarted { id, title } => eprintln!("[video] {id} {title}"),
+            // The probe stage's line names the title and channel already.
+            Event::Described { .. } => {}
             Event::Stage { stage, detail, .. } => {
                 let (n, name) = stage.label();
                 eprintln!("  [{n}/{} {name}] {detail}", Stage::COUNT);
             }
-            Event::Progress { fraction, downloaded_bytes, speed, eta_seconds, .. } => {
+            Event::Progress { fraction, downloaded_bytes, total_bytes, speed, eta_seconds, part, stream, .. } => {
                 let pct = fraction.map(|f| format!("{:5.1}%", f * 100.0)).unwrap_or_else(|| "  ?  ".into());
                 let speed = speed.map(|s| format!("{}/s", human(s as u64))).unwrap_or_default();
                 let eta = eta_seconds.map(|s| format!("{} left", clock(s))).unwrap_or_default();
-                eprint!("\r      {pct} {:>10} {speed:>12} {eta:<14}", human(downloaded_bytes));
+                let of = total_bytes.map(|t| format!(" of {}", human(t))).unwrap_or_default();
+                let part = part_label(part, stream.as_ref());
+                eprint!("\r      {part:<14} {pct} {:>10}{of} {speed:>12} {eta:<14}", human(downloaded_bytes));
                 let _ = std::io::stderr().flush();
                 on_line = true;
             }

@@ -16,6 +16,7 @@
   import LiveChat from "../lib/watch/LiveChat.svelte";
   import Transcript from "../lib/watch/Transcript.svelte";
   import { ago, availabilityText, count, duration, isGone } from "../lib/format.js";
+  import { lines as fileLines, summary as fileSummary } from "../lib/mediainfo.js";
 
   let { id } = $props();
   // Videos played in this tab, so "next" never goes back to one (two videos would take turns forever).
@@ -28,6 +29,7 @@
   let player = $state();
   let time = $state(0);
   let open = $state(false);
+  let file = $state(null); // what the media file holds (ffprobe), or { error }
   let tab = $state("comments");
   let confirming = $state(false);
   let ignore = $state(false);
@@ -62,6 +64,8 @@
         v = x;
         tab = x.has_comments ? "comments" : x.subtitles.length ? "transcript" : "comments";
         get(`/videos/${want}/timeline`).then((t) => want === id && (timeline = t), () => {});
+        file = null;
+        if (x.media_url) get(`/videos/${want}/file`).then((f) => want === id && (file = f), (e) => want === id && (file = { error: e.message }));
         get(`/videos?channel=${x.channel_id}&size=13`).then(async (p) => {
           if (want !== id) return;
           more = p.items.filter((i) => i.id !== want).slice(0, 12);
@@ -202,6 +206,7 @@
         <div class="tk-sub">
           {v.upload_date ?? ""} ({ago(v.upload_date)}) · {duration(v.duration_s)} · downloaded {ago(v.added_at)}
           {#if v.votes} · {v.votes.likes.toLocaleString()} likes · {v.votes.dislikes.toLocaleString()} dislikes{/if}
+          {#if file && !file.error} · <span data-testid="file-summary">{fileSummary(file)}</span>{/if}
         </div>
         <p><Rich text={v.description || "No description."} max={v.duration_s ?? Infinity} onseek={seek} /></p>
         {#if open}
@@ -215,6 +220,11 @@
           {/if}
           {#if v.tags.length}<p class="tk-tags">{#each v.tags as t}<span>#{t}</span>{/each}</p>{/if}
           {#if v.sponsorblock}<p class="tk-sub">SponsorBlock: {count(Array.isArray(v.sponsorblock.segments) ? v.sponsorblock.segments.length : 0, "segment")} (fetched {ago(v.sponsorblock.fetched_at)}) · <a href="/settings#playback">what each kind does</a></p>{/if}
+          {#if file}
+            <h3>File</h3>
+            {#if file.error}<p class="tk-sub">Could not read the file: {file.error}</p>
+            {:else}<ul class="tk-file" data-testid="file-lines">{#each fileLines(file) as l}<li>{l}</li>{/each}</ul>{/if}
+          {/if}
           {#if v.history.length}
             <h3>What changed on YouTube</h3>
             <ul class="tk-history">

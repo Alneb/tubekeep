@@ -125,6 +125,7 @@ impl Sources for Fake {
             speed: None,
             eta_seconds: None,
             filename: None,
+            stream: None,
         });
         std::fs::remove_file(work.join(format!("{id}.f137.mp4.part"))).map_err(|e| YtError::Io(e.to_string()))?;
         w("mkv", b"video")?;
@@ -137,6 +138,7 @@ impl Sources for Fake {
             speed: None,
             eta_seconds: None,
             filename: None,
+            stream: None,
         });
         Ok(())
     }
@@ -310,7 +312,7 @@ fn each_failure_kind_gets_its_verdict_and_the_run_goes_on() {
 
     let store = w.store();
     let a = store.queue_get(&vid(A)).expect("get").expect("a");
-    assert!(matches!(a.state, QueueState::Failed { ref message } if message.contains("Deleted")), "{a:?}");
+    assert!(matches!(a.state, QueueState::Failed { ref message } if message.contains("was removed")), "{a:?}");
     let b = store.queue_get(&vid(B)).expect("get").expect("b");
     assert_eq!(b.state, QueueState::Pending { priority: false });
     assert_eq!(b.attempts, 1);
@@ -839,7 +841,7 @@ fn a_bot_wall_ends_the_scan_and_a_gone_channel_is_noted() {
     assert!(matches!(end, RunEnd::NeedsFix { .. }), "{end:?}");
     assert_eq!(added, 0);
     let gone_sub = store.sub_get(gone).expect("get").expect("sub");
-    assert!(gone_sub.last_error.is_some_and(|e| e.contains("not available")));
+    assert!(gone_sub.last_error.is_some_and(|e| e.contains("does not serve this video")));
     assert_eq!(fake.listed.borrow().len(), 3, "gone channel, jawed (same kind, sorted by name), then the playlist");
 }
 

@@ -170,6 +170,20 @@ impl Availability {
         }
     }
 
+    /// In words, for messages: "YouTube does not serve this video: {words}".
+    pub fn words(self) -> &'static str {
+        match self {
+            Availability::Public => "it is public",
+            Availability::Unlisted => "it is unlisted",
+            Availability::Private => "it is private",
+            Availability::Deleted => "it was removed, or never existed",
+            Availability::MembersOnly => "it is for channel members only",
+            Availability::AgeRestricted => "it is age-restricted",
+            Availability::RegionBlocked => "it is blocked in this country",
+            Availability::Unknown => "for a reason it did not name",
+        }
+    }
+
     /// From yt-dlp's `availability` field (`public`, `unlisted`, `private`, `premium_only`,
     /// `subscriber_only`, `needs_auth`). Missing or new values map to `Unknown`, never to a guess.
     pub fn from_ytdlp(s: Option<&str>) -> Availability {
@@ -232,6 +246,38 @@ pub struct Settings {
     pub notifications: NotifySettings,
     pub backups: BackupSettings,
     pub jellyfin: JellyfinSettings,
+    pub files: FileSettings,
+}
+
+/// Bringing the media files already kept in line with the download settings, slowly, in the background: the
+/// container ([`DownloadSettings::container`]: MP4 files become MKV when it says MKV; MKV files are never made
+/// MP4), what goes inside ([`DownloadSettings::embed_subtitles`], [`DownloadSettings::embed_metadata`]) and
+/// SponsorBlock's segments as chapters (always). One rewrite per file, nothing re-encoded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileSettings {
+    /// Off: files are written as they are downloaded and never touched again.
+    pub update_existing: bool,
+    /// The average disk traffic of the rewrites, in MiB/s (reading and writing counted): the job rests between
+    /// files to stay under it.
+    pub max_mib_per_s: u32,
+    /// Free space (GiB) that must be left on the disk after a copy; a file that would go under waits.
+    pub reserve_gib: u32,
+}
+
+impl Default for FileSettings {
+    fn default() -> Self {
+        FileSettings { update_existing: true, max_mib_per_s: 20, reserve_gib: 20 }
+    }
+}
+
+impl FileSettings {
+    pub fn check(&self) -> Result<(), String> {
+        if !(1..=2000).contains(&self.max_mib_per_s) {
+            return Err(format!("files.max_mib_per_s is 1–2000, not {}", self.max_mib_per_s));
+        }
+        Ok(())
+    }
 }
 
 impl Settings {
@@ -241,6 +287,7 @@ impl Settings {
         self.downloads.check()?;
         self.schedule.check()?;
         self.jellyfin.check()?;
+        self.files.check()?;
         self.notifications.check()
     }
 }
@@ -300,6 +347,15 @@ impl DownloadSettings {
         }
         if self.pause_seconds > 3600 {
             return Err(format!("downloads.pause_seconds is at most 3600, not {}", self.pause_seconds));
+        }
+        // An empty `-f` or a pasted line break would fail every download, not one.
+        if self.format.trim().is_empty() {
+            return Err("downloads.format is empty (yt-dlp's own choice is `bv*+ba/b`)".into());
+        }
+        for (key, v) in [("format", &self.format), ("format_sort", &self.format_sort)] {
+            if v.chars().any(char::is_control) {
+                return Err(format!("downloads.{key} has a line break or another control character"));
+            }
         }
         Ok(())
     }
@@ -477,6 +533,19 @@ mod tests {
         assert!(s.check().is_ok(), "0 turns it off");
         s.downloads.comments.pause_ms = 600_000;
         assert!(s.check().is_err());
+    }
+
+    #[test]
+    fn format_checks() {
+        let mut d = DownloadSettings::default();
+        assert!(d.check().is_ok());
+        d.format = "  ".into();
+        assert!(d.check().is_err(), "empty -f fails every download");
+        d.format = "bv*+ba/b".into();
+        d.format_sort = "res:1080\n".into();
+        assert!(d.check().is_err(), "pasted line break");
+        d.format_sort = "res:1080,vcodec:h264,acodec:m4a".into();
+        assert!(d.check().is_ok());
     }
 
     #[test]

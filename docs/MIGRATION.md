@@ -32,10 +32,12 @@ The password is read from the environment only, never from the command line, and
 | channel description and art (`_thumb`, `_banner`, `_tvart`) | `tvshow.nfo`, `poster.jpg`, `banner.jpg`, `fanart.jpg` in the channel folder (Jellyfin's names) |
 | subscribed channels (with their own sizes) and playlists | subscriptions |
 | download queue: pending / ignored | queue: pending / ignored |
-| settings: sizes, format, format sort, `sleep_interval`, `throttledratelimit`, `limit_speed`, PO-token URL | the library's settings (each change is printed; `--no-settings` skips them) |
+| settings: sizes, format, format sort, `sleep_interval`, `throttledratelimit`, `limit_speed`, PO-token URL | the library's settings (each change is printed; `--no-settings` skips them). The format string comes over as it was; TA's own suggestion never selected AV1 (docs/YOUTUBE.md "TubeArchivist's format string") |
 | YouTube playlists | playlists, with their videos in order |
 | custom playlists | the own playlists of the first `--watched-by` user (left out without one) |
 | everything else (per-user settings) | the dump itself, kept in `.tubekeep/import/tubearchivist/` |
+
+Imported files are MP4s with nothing inside; *File updates* later turns them into MKVs (when the settings say MKV), bundles the subtitles and tags in and writes SponsorBlock's chapters, slowly and in the background (docs/LAYOUT.md "Files brought in line").
 
 `date_downloaded` becomes the video's "added" time; like every download, an imported video is kept until someone deletes it.
 
@@ -55,6 +57,11 @@ Hard links need the library and TA's media folder on **one filesystem** (and, in
 mount: docs/DOCKER.md). If they are on different ones, the
 import stops at the first video and says so; `--copy` copies instead (as much free space again). Thumbnails and
 channel art come from TA's cache, which may be on another disk: those small files are copied.
+
+While TubeArchivist's folder is kept, the hard-linked files are also left out of *File updates* (no MKV,
+nothing bundled in; SponsorBlock's `.edl` is written): rewriting a file with two names would store it twice
+(docs/LAYOUT.md "Files brought in line"). Deleting TubeArchivist's folder ends that, and the next pass of the
+job takes them up.
 
 ## Running it again
 

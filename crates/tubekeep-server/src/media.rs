@@ -66,6 +66,29 @@ pub async fn media(State(app): State<Arc<App>>, _: User, Path(id): Path<String>,
     send(inside(&app, &rel)?, req).await
 }
 
+/// `GET /api/v1/videos/<id>/file`: what the media file holds (container, size, codecs, what is bundled), read by
+/// ffprobe from the file itself when asked (the watch page's "File" panel), so it is true after a rewrite too.
+pub async fn file_info(
+    State(app): State<Arc<App>>,
+    _: User,
+    Path(id): Path<String>,
+) -> Result<axum::Json<tubekeep_files::mediainfo::MediaInfo>, ApiError> {
+    let id = video_id(&id)?;
+    let rel = app
+        .db(move |s| Ok(s.video(&id)?.and_then(|d| d.row.media)))
+        .await?
+        .ok_or_else(|| ApiError::not_found("no media for this video"))?;
+    let path = inside(&app, &rel)?;
+    if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+        return Err(ApiError::not_found("the file is missing from the library"));
+    }
+    tokio::task::spawn_blocking(move || tubekeep_files::mediainfo::read(&path))
+        .await
+        .map_err(|e| ApiError::internal(format!("file task: {e}")))?
+        .map(axum::Json)
+        .map_err(ApiError::internal)
+}
+
 #[derive(serde::Deserialize)]
 pub struct ThumbQuery {
     /// A smaller copy for grids: 320 or 640 pixels wide. Without it, the file yt-dlp wrote.

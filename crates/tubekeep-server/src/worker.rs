@@ -41,11 +41,80 @@ pub enum TaskKind {
 pub struct Current {
     pub id: VideoId,
     pub title: String,
+    /// The channel's name, once the metadata said.
+    pub channel: String,
     pub stage: Option<Stage>,
+    /// The stage's own words ("into /work/…", "moving into the library…").
+    pub detail: String,
+    /// Of the stream being fetched (a merged download fetches video, then audio).
     pub fraction: Option<f64>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
     pub speed: Option<f64>,
     pub eta_seconds: Option<u64>,
+    pub part: Option<tubekeep_ytdlp::Part>,
+    pub stream: Option<tubekeep_ytdlp::Stream>,
+    /// Non-fatal notes so far (a subtitle that would not convert, SponsorBlock unreachable…).
+    pub notes: Vec<String>,
 }
+
+impl Current {
+    fn new(id: VideoId, title: String) -> Self {
+        Current {
+            id,
+            title,
+            channel: String::new(),
+            stage: None,
+            detail: String::new(),
+            fraction: None,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            speed: None,
+            eta_seconds: None,
+            part: None,
+            stream: None,
+            notes: Vec::new(),
+        }
+    }
+}
+
+/// The counts of the run in progress, or of the last one once it ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct RunCount {
+    /// What the run set out to do (the queue's length when it started).
+    pub total: usize,
+    pub done: usize,
+    pub failed: usize,
+    /// Held back after a transient error; tried again later.
+    pub waiting: usize,
+}
+
+/// How one video of a run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Done,
+    Failed,
+    Waiting,
+}
+
+/// A video a run finished with, newest first in [`Status::recent`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Finished {
+    pub id: VideoId,
+    pub title: String,
+    pub outcome: Outcome,
+    /// The error (failed, waiting) or where the file went (done).
+    pub text: String,
+    pub notes: Vec<String>,
+    /// Unix seconds.
+    pub at: i64,
+    /// For waiting: when it is tried again (unix seconds).
+    pub until: Option<i64>,
+}
+
+/// How many finished videos the snapshot keeps.
+const RECENT: usize = 10;
 
 /// A snapshot for `GET /api/v1/tasks` and the first SSE message.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -65,7 +134,34 @@ pub struct Status {
     pub problem: Option<String>,
     /// The newest reported problem's number (`GET /api/v1/problems`): the UI's badge counts those it has not seen.
     pub problems_seq: u64,
+    pub run: Option<RunCount>,
+    /// Unix seconds (fractional): the pause between two videos ends then.
+    pub pause_until: Option<f64>,
+    /// The last videos a run finished with, newest first (since the server started).
+    pub recent: std::collections::VecDeque<Finished>,
 }
+
+impl Status {
+    /// A video ended: counted, put first in [`Status::recent`] with its notes, no longer current.
+    fn finish(&mut self, id: &VideoId, outcome: Outcome, text: String, until: Option<i64>) {
+        let (title, notes) = match self.current.take() {
+            Some(c) if c.id == *id => (c.title, c.notes),
+            _ => (String::new(), Vec::new()),
+        };
+        if let Some(r) = &mut self.run {
+            match outcome {
+                Outcome::Done => r.done += 1,
+                Outcome::Failed => r.failed += 1,
+                Outcome::Waiting => r.waiting += 1,
+            }
+        }
+        self.recent.push_front(Finished { id: id.clone(), title, outcome, text, notes, at: unix_now(), until });
+        self.recent.truncate(RECENT);
+    }
+}
+
+/// Whether a task runs now (downloads use the disk: the file updates wait for them).
+pub static RUNNER_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub struct Worker {
     tx: Mutex<Sender<Task>>,
@@ -179,6 +275,7 @@ impl Shared {
             st.running = Some(kind);
             st.problem = None;
         }
+        RUNNER_BUSY.store(true, std::sync::atomic::Ordering::SeqCst);
         eprintln!("[runner] {kind:?} started");
         // Settings are read per task, so a change in the UI applies to the next run without a restart.
         let settings = library.load_settings().unwrap_or_else(|e| {
@@ -233,6 +330,7 @@ impl Shared {
         // New or refreshed videos may have new subtitles: the transcript index catches up on its own thread.
         if kind != TaskKind::Scan && finished.is_some_and(|(done, _)| done > 0) {
             self.transcripts.poke();
+            crate::files_job::poke(); // new videos, new SponsorBlock segments
         }
         crate::notify::after_task(
             &settings.notifications,
@@ -241,9 +339,11 @@ impl Shared {
             finished,
             result.as_ref().err().map(ToString::to_string),
         );
+        RUNNER_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
         let mut st = lock(&self.status);
         st.running = None;
         st.current = None;
+        st.pause_until = None;
         match result {
             Ok(end) => {
                 eprintln!("[runner] {kind:?} ended: {end:?}");
@@ -280,21 +380,42 @@ impl Shared {
         {
             let mut st = lock(&self.status);
             match &e {
+                Event::RunStarted { pending } => {
+                    st.run = Some(RunCount { total: *pending, ..RunCount::default() });
+                }
                 Event::ItemStarted { id, title } => {
-                    st.current =
-                        Some(Current { id: id.clone(), title: title.clone(), stage: None, fraction: None, speed: None, eta_seconds: None });
+                    st.current = Some(Current::new(id.clone(), title.clone()));
+                    st.pause_until = None;
                 }
-                Event::Stage { stage, .. } => {
-                    if let Some(c) = &mut st.current {
-                        c.stage = Some(*stage);
+                Event::Described { id, title, channel } => {
+                    if let Some(c) = st.current.as_mut().filter(|c| c.id == *id) {
+                        (c.title, c.channel) = (title.clone(), channel.clone());
                     }
                 }
-                Event::Progress { fraction, speed, eta_seconds, .. } => {
+                Event::Stage { stage, detail, .. } => {
                     if let Some(c) = &mut st.current {
-                        (c.fraction, c.speed, c.eta_seconds) = (*fraction, *speed, *eta_seconds);
+                        (c.stage, c.detail) = (Some(*stage), detail.clone());
+                        (c.fraction, c.speed, c.eta_seconds) = (None, None, None);
                     }
                 }
-                Event::ItemDone { .. } | Event::ItemFailed { .. } | Event::ItemWaiting { .. } => st.current = None,
+                Event::Progress { fraction, downloaded_bytes, total_bytes, speed, eta_seconds, part, stream, .. } => {
+                    if let Some(c) = &mut st.current {
+                        (c.fraction, c.downloaded_bytes, c.total_bytes) = (*fraction, *downloaded_bytes, *total_bytes);
+                        (c.speed, c.eta_seconds, c.part, c.stream) = (*speed, *eta_seconds, Some(*part), stream.clone());
+                    }
+                }
+                Event::Note { text, .. } => {
+                    if let Some(c) = &mut st.current {
+                        c.notes.push(text.clone());
+                    }
+                }
+                Event::Pause { seconds } => {
+                    st.pause_until =
+                        Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) + seconds);
+                }
+                Event::ItemDone { id, path } => st.finish(id, Outcome::Done, path.clone(), None),
+                Event::ItemFailed { id, error } => st.finish(id, Outcome::Failed, error.clone(), None),
+                Event::ItemWaiting { id, until, error } => st.finish(id, Outcome::Waiting, error.clone(), Some(*until)),
                 _ => {}
             }
         }

@@ -331,3 +331,138 @@ fn subtitles_go_inside_the_file_and_again_changes_nothing() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("attachment,info.json"), "the attachment is kept");
     assert!(!media.with_extension("embedding.mkv").exists());
 }
+
+#[test]
+fn an_mp4_becomes_an_mkv_with_everything_inside_and_the_chapters() {
+    use crate::chapters::{Gentle, Plan, Span, merge, probe};
+    let ok = |c: &mut std::process::Command| c.output().is_ok_and(|o| o.status.success());
+    if !ok(std::process::Command::new("ffmpeg").arg("-version")) || !ok(std::process::Command::new("ffprobe").arg("-version")) {
+        eprintln!("skipped: ffmpeg/ffprobe not on PATH");
+        return;
+    }
+    let (_tmp, lib, mut entry) = library_with_video();
+    let old = lib.root.join(entry.media_rel_path().expect("media"));
+    fs::remove_file(&old).expect("rm");
+    let mp4 = old.with_extension("mp4");
+    // What TubeArchivist kept: an MP4 with video, audio and a cover picture, nothing else inside.
+    let cover = lib.root.join(&entry.channel_dir).join(format!("{}{}", entry.stem, crate::names::THUMB_SUFFIX));
+    assert!(ok(std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=6:s=64x48:r=5"])
+        .args(["-frames:v", "1", "-update", "1"])
+        .arg(&cover)));
+    let plain = old.with_extension("plain.mp4");
+    assert!(ok(std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=6:s=64x48:r=5", "-f", "lavfi", "-i", "sine=d=6"])
+        .args(["-c:v", "mpeg4", "-c:a", "aac"])
+        .arg(&plain)));
+    assert!(ok(std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "error", "-y", "-i"])
+        .arg(&plain)
+        .arg("-i")
+        .arg(&cover)
+        .args(["-map", "0", "-map", "1", "-c", "copy", "-disposition:v:1", "attached_pic"])
+        .arg(&mp4)));
+    fs::remove_file(&plain).expect("rm");
+    entry.media_ext = Some("mp4".into());
+    let plan = Plan {
+        ext: "mkv".into(),
+        chapters: merge(&[], &[Span { title: "[SponsorBlock]: Sponsor".into(), start_s: 2.0, end_s: 4.0, edl_action: Some(3) }], 6.0),
+        subtitles: true,
+        metadata: true,
+    };
+    assert!(!lib.conforms(&entry, &plan).expect("conforms"), "an MP4 is not an MKV");
+    // A hard link elsewhere (TubeArchivist's folder after an import): never rewritten, the original untouched.
+    let other = mp4.with_file_name("ta-copy.mp4");
+    fs::hard_link(&mp4, &other).expect("link");
+    let before = fs::read(&mp4).expect("read");
+    let e = lib.conform(&entry, &plan, Gentle::default(), 0).expect_err("shared data is refused");
+    assert!(e.starts_with(crate::chapters::SHARED), "{e}");
+    assert_eq!(fs::read(&mp4).expect("read"), before, "the original as it was");
+    assert!(!mp4.with_extension("mkv").exists(), "no copy left behind");
+    fs::remove_file(&other).expect("the other copy goes");
+    assert_eq!(lib.conform(&entry, &plan, Gentle::default(), 0).expect("conform"), "mkv");
+    assert!(!mp4.exists(), "the MP4 is replaced");
+    let mkv = mp4.with_extension("mkv");
+    let p = probe(&mkv).expect("probe");
+    assert_eq!((p.av, p.pictures, p.attachments, p.chapters), (2, 1, 1, 3), "the cover kept, the info.json attached: {p:?}");
+    assert!(p.subtitles >= 2 && p.titled, "{p:?}");
+    let tags = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "format_tags:stream_tags=language,title,filename", "-of", "json"])
+        .arg(&mkv)
+        .output()
+        .expect("ffprobe");
+    let tags = String::from_utf8_lossy(&tags.stdout).to_lowercase();
+    assert!(tags.contains(&entry.info.title.to_lowercase()) && tags.contains("youtube.com/watch?v="), "{tags}");
+    assert!(tags.contains("\"language\": \"eng\"") || tags.contains("\"language\": \"en\""), "subtitle languages: {tags}");
+    assert!(tags.contains("info.json"), "{tags}");
+    assert!(
+        !fs::read_dir(lib.root.join(&entry.channel_dir)).expect("dir").any(|e| e
+            .expect("e")
+            .file_name()
+            .to_string_lossy()
+            .contains("conform-tmp"))
+    );
+    entry.media_ext = Some("mkv".into());
+    assert!(lib.conforms(&entry, &plan).expect("conforms"), "done: nothing left to do");
+    // Again on the MKV: the attachments are kept, not doubled.
+    lib.conform(&entry, &plan, Gentle::default(), 0).expect("again");
+    let again = probe(&mkv).expect("probe");
+    assert_eq!((again.pictures, again.attachments), (1, 1), "{again:?}");
+}
+
+#[test]
+fn an_mp4_kept_as_mp4_holds_the_same_as_an_mkv_but_the_info_json() {
+    use crate::chapters::{Gentle, Plan, Span, merge, probe};
+    let ok = |c: &mut std::process::Command| c.output().is_ok_and(|o| o.status.success());
+    if !ok(std::process::Command::new("ffmpeg").arg("-version")) || !ok(std::process::Command::new("ffprobe").arg("-version")) {
+        eprintln!("skipped: ffmpeg/ffprobe not on PATH");
+        return;
+    }
+    let (_tmp, lib, mut entry) = library_with_video();
+    let old = lib.root.join(entry.media_rel_path().expect("media"));
+    fs::remove_file(&old).expect("rm");
+    let mp4 = old.with_extension("mp4");
+    let cover = lib.root.join(&entry.channel_dir).join(format!("{}{}", entry.stem, crate::names::THUMB_SUFFIX));
+    assert!(ok(std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=6:s=64x48:r=5"])
+        .args(["-frames:v", "1", "-update", "1"])
+        .arg(&cover)));
+    let plain = old.with_extension("plain.mp4");
+    assert!(ok(std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=6:s=64x48:r=5", "-f", "lavfi", "-i", "sine=d=6"])
+        .args(["-c:v", "mpeg4", "-c:a", "aac"])
+        .arg(&plain)));
+    assert!(ok(std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "error", "-y", "-i"])
+        .arg(&plain)
+        .arg("-i")
+        .arg(&cover)
+        .args(["-map", "0", "-map", "1", "-c", "copy", "-disposition:v:1", "attached_pic"])
+        .arg(&mp4)));
+    fs::remove_file(&plain).expect("rm");
+    entry.media_ext = Some("mp4".into());
+    let plan = Plan {
+        ext: "mp4".into(),
+        chapters: merge(&[], &[Span { title: "[SponsorBlock]: Sponsor".into(), start_s: 2.0, end_s: 4.0, edl_action: Some(3) }], 6.0),
+        subtitles: true,
+        metadata: true,
+    };
+    assert!(!lib.conforms(&entry, &plan).expect("conforms"));
+    assert_eq!(lib.conform(&entry, &plan, Gentle::default(), 0).expect("conform"), "mp4");
+    let p = probe(&mp4).expect("probe");
+    // The same as the MKV: video and audio, the cover, the subtitles, the chapters and the tags; no attachments.
+    assert_eq!((p.av, p.pictures, p.attachments, p.chapters), (2, 1, 0, 3), "{p:?}");
+    assert!(p.subtitles >= 2 && p.titled, "{p:?}");
+    let tags = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "format_tags=title,artist,date,comment:stream_tags=language,title", "-of", "json"])
+        .arg(&mp4)
+        .output()
+        .expect("ffprobe");
+    let tags = String::from_utf8_lossy(&tags.stdout).to_string();
+    assert!(tags.contains(&entry.info.title) && tags.contains("youtube.com/watch?v="), "{tags}");
+    assert!(tags.contains("\"language\": \"eng\"") || tags.contains("\"language\": \"en\""), "subtitle languages: {tags}");
+    assert!(lib.conforms(&entry, &plan).expect("conforms"), "done");
+    lib.conform(&entry, &plan, Gentle::default(), 0).expect("again");
+    let again = probe(&mp4).expect("probe");
+    assert_eq!((again.pictures, again.subtitles, again.chapters), (1, p.subtitles, 3), "nothing doubled: {again:?}");
+}

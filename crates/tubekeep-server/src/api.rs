@@ -29,6 +29,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/videos/{id}/progress", post(progress))
         .route("/videos/{id}/watched", put(watched))
         .route("/videos/{id}/later", put(later))
+        .route("/videos/{id}/file", get(crate::media::file_info))
         .route("/videos/{id}/timeline", get(crate::watch::timeline))
         .route("/videos/{id}/comments", get(crate::watch::comments))
         .route("/videos/{id}/live_chat", get(crate::watch::live_chat))
@@ -46,6 +47,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/queue/{id}/ignore", post(queue_ignore))
         .route("/tasks", get(tasks))
         .route("/problems", get(problems))
+        .route("/background", get(background))
         .route("/tasks/download", post(task_download))
         .route("/tasks/refresh", post(task_refresh))
         .route("/tasks/stop", post(task_stop))
@@ -773,6 +775,11 @@ async fn tasks(State(app): State<Arc<App>>, _: User) -> Json<Status> {
 
 /// What went wrong outside a page request since the server started, newest first (admins: it names files and
 /// accounts).
+/// What runs in the background besides the runner: the transcript index, the small pictures, the file updates.
+async fn background(_: User) -> Json<Vec<crate::background::Job>> {
+    Json(crate::background::list())
+}
+
 async fn problems(_: Admin) -> Json<Vec<tubekeep_core::problems::Problem>> {
     Json(tubekeep_core::problems::list())
 }

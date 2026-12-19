@@ -176,6 +176,21 @@ fn a_moved_library_keeps_what_was_watched() {
 }
 
 #[test]
+fn a_rewritten_file_keeps_its_resume_position() {
+    // File updates turn an MP4 into an MKV: Jellyfin drops the old item and finds a new one at position 0. The
+    // half-watched place must come back from tubekeep, not be taken for "the user started again".
+    let s = store();
+    let old = Fake::new(&[("old", "/media/tubekeep/jawed [UC4QobU6STFB0P71PMvOGN5A]/t [jNQXAC9IVRw].mp4", st(false, 0.0), None)]);
+    old.play("old", st(false, 600.0), 1_000);
+    sync(&old, &s, &settings(), false, "2026-12-19T10:00:00Z").expect("sync");
+    assert_eq!(s.user_states("alex").expect("st")[A].0.position_s, 600.0, "Jellyfin's place reached tubekeep");
+    let new = Fake::new(&[("new", "/media/tubekeep/jawed [UC4QobU6STFB0P71PMvOGN5A]/t [jNQXAC9IVRw].mkv", st(false, 0.0), None)]);
+    let r = sync(&new, &s, &settings(), false, "2026-12-20T10:00:00Z").expect("sync after the rewrite");
+    assert_eq!(r[0].to_tubekeep.len(), 0, "tubekeep keeps its place");
+    assert_eq!(new.state("new").position_s, 600.0, "and the new item gets it");
+}
+
+#[test]
 fn one_jellyfin_user_for_two_tubekeep_users() {
     // One person who signs in to tubekeep two ways: what one account watches reaches the other through Jellyfin.
     let s = store();

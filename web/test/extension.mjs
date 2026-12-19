@@ -42,12 +42,15 @@ const ctx = await chromium.launchPersistentContext(join(work, "profile"), {
 });
 // YouTube, faked: any youtube.com page is a blank page, so the content script runs without the network.
 // The pages carry the markup the content script looks for (YouTube's element names and ids, as of 2026-12).
-const FAKE_CSS = "<style>ytd-watch-metadata,#owner,ytd-compact-video-renderer,yt-flexible-actions-view-model,.yt-page-header-view-model__page-header-flexible-actions{display:flex;align-items:center;gap:8px;margin:12px}img{display:block;width:168px;height:94px;background:#555}</style>";
+const FAKE_CSS = "<style>.lockup{display:flex;gap:12px;margin:12px}h3{margin:0;font-size:16px}ytd-watch-metadata,#owner,ytd-compact-video-renderer,yt-flexible-actions-view-model,.yt-page-header-view-model__page-header-flexible-actions{display:flex;align-items:center;gap:8px;margin:12px}img{display:block;width:168px;height:94px;background:#555}</style>";
 function fakeYouTube(url) {
   const u = new URL(url);
   if (u.pathname === "/watch")
     return `<title>Me at the zoo - YouTube</title>${FAKE_CSS}<ytd-watch-metadata><div id="owner"><a href="/@jawed">jawed</a><button>Subscribe</button></div></ytd-watch-metadata>
-      <ytd-compact-video-renderer><a id="thumbnail" href="/watch?v=${video}"><img alt=""></a><a href="/watch?v=${video}">Me at the zoo</a></ytd-compact-video-renderer>`;
+      <ytd-compact-video-renderer><a id="thumbnail" href="/watch?v=${video}"><img alt=""></a><a href="/watch?v=${video}">Me at the zoo</a></ytd-compact-video-renderer>
+      <yt-lockup-view-model class="lockup"><a class="ytLockupViewModelContentImage" href="/watch?v=${video}"><yt-thumbnail-view-model><img alt=""></yt-thumbnail-view-model></a>
+        <div class="ytLockupViewModelMetadata"><div class="ytLockupMetadataViewModelTextContainer"><h3><a href="/watch?v=${video}">Me at the zoo</a></h3>
+        <div class="meta">jawed<br>12M views · 21 years ago</div></div></div></yt-lockup-view-model>`;
   if (u.pathname === "/playlist")
     return `<title>A playlist - YouTube</title>${FAKE_CSS}<div class="yt-page-header-view-model__page-header-flexible-actions"><button>Save</button></div>`;
   if (u.pathname.startsWith("/@")) return `<title>jawed - YouTube</title>${FAKE_CSS}<yt-flexible-actions-view-model><button>Subscribe</button></yt-flexible-actions-view-model>`;
@@ -109,7 +112,7 @@ await step("signed in: the popup shows the runner and the queue; a send answers 
   await p.close();
 });
 
-await step("on a YouTube video page: the pill beside Subscribe links the kept video; thumbnails get a button", async () => {
+await step("on a YouTube video page: the pill beside Subscribe links the kept video; cards get the buttons (in a lockup's text)", async () => {
   const p = await ctx.newPage();
   await p.goto(`https://www.youtube.com/watch?v=${video}`);
   await p.waitForFunction(() => document.querySelector("#owner .tk-x-pill .tk-x-dl")?.dataset.state === "kept", null, { timeout: 10000 });
@@ -120,6 +123,12 @@ await step("on a YouTube video page: the pill beside Subscribe links the kept vi
   await p.hover("ytd-compact-video-renderer img");
   await p.waitForFunction(() => document.querySelector(".tk-x-float.on button")?.dataset.state === "kept", null, { timeout: 10000 });
   await p.screenshot({ path: join(work, "hover.png") });
+  // YouTube's current card: the buttons go into its text (title, channel, views), where the hover preview, which
+  // plays over the thumbnail, cannot cover them.
+  await p.mouse.move(0, 0);
+  await p.hover("yt-lockup-view-model img");
+  await p.waitForFunction(() => document.querySelector(".ytLockupMetadataViewModelTextContainer > .tk-x-float.inline.on button")?.dataset.state === "kept", null, { timeout: 10000 });
+  await p.screenshot({ path: join(work, "hover-lockup.png") });
   await p.close();
 });
 

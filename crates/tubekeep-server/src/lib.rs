@@ -22,8 +22,10 @@ use tubekeep_store::Store;
 mod account;
 mod api;
 mod auth;
+mod background;
 mod delete;
 mod error;
+mod files_job;
 pub mod jellyfin;
 pub mod login;
 mod media;
@@ -119,6 +121,7 @@ pub fn build(cfg: &ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Res
         .map(|_| Store::open(&db).map(Mutex::new).map_err(|e| format!("{}: {e}", db.display())))
         .collect::<Result<Vec<_>, _>>()?;
     let transcripts = Arc::new(transcripts::Indexer::start(cfg.library.clone(), db.clone()));
+    files_job::start(cfg.library.clone(), db.clone());
     let worker = Worker::start(
         Library::new(&cfg.library),
         db.clone(),

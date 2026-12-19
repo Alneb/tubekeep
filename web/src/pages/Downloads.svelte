@@ -6,6 +6,7 @@
   import { route } from "../lib/router.svelte.js";
   import Icon from "../lib/Icon.svelte";
   import { ago, duration } from "../lib/format.js";
+  import { STAGES, progressText, runText, streamText } from "../lib/progress.js";
 
   let text = $state("");
   let later = $state(false); // also on the user's own Watch later list
@@ -81,6 +82,16 @@
     localStorage.setItem("tubekeep-queue-view", g ? "grid" : "list");
   }
   let broken = $state(new Set());
+  // A clock for the pause countdown, ticking only while there is a pause to count.
+  let now = $state(Date.now() / 1000);
+  $effect(() => {
+    if (!st?.pause_until) return;
+    const t = setInterval(() => (now = Date.now() / 1000), 1000);
+    return () => clearInterval(t);
+  });
+  const pauseLeft = $derived(st?.pause_until ? Math.max(0, Math.ceil(st.pause_until - now)) : 0);
+  const stageAt = $derived(STAGES.findIndex(([k]) => k === st?.current?.stage));
+  const outcomeText = { done: "Done", failed: "Failed", waiting: "Later" };
   const coverOf = (id) => `/cover/${encodeURIComponent(id)}`;
 </script>
 
@@ -109,21 +120,53 @@
 
 <section class="tk-card-box tk-runner">
   {#if st?.current}
-    <div class="tk-now">
+    {@const c = st.current}
+    <div class="tk-now" data-testid="now">
       {#if current}
         <div class="tk-now-cover">{#if !broken.has(current.id)}<img src={coverOf(current.id)} alt="" onerror={() => (broken = new Set(broken).add(current.id))} />{/if}</div>
       {/if}
       <div class="tk-now-text">
-        <div class="tk-sub">{runningText[st.running] ?? "Working"}</div>
-        <div class="tk-title">{st.current.title || st.current.id}</div>
-        <div class="tk-sub">{st.current.stage ?? ""}{st.current.speed ? ` · ${(st.current.speed / 1e6).toFixed(1)} MB/s` : ""}{st.current.eta_seconds ? ` · ${duration(st.current.eta_seconds)} left` : ""}{st.current.fraction != null ? ` · ${(st.current.fraction * 100).toFixed(0)} %` : ""}</div>
-        {#if st.current.fraction != null}<div class="tk-bar"><i style={`width:${(st.current.fraction * 100).toFixed(1)}%`}></i></div>{/if}
+        <div class="tk-sub">{runningText[st.running] ?? "Working"}{st.run && st.running === "download" ? ` · ${runText(st.run, true)}` : ""}</div>
+        <div class="tk-title">{c.title || c.id}</div>
+        {#if c.channel}<div class="tk-sub">{c.channel}</div>{/if}
+        {#if st.running === "download"}
+          <ol class="tk-steps" aria-label="Stages">
+            {#each STAGES as [k, name], i}<li class:done={i < stageAt} class:on={i === stageAt}>{name}</li>{/each}
+          </ol>
+        {/if}
+        {#if c.stage === "download"}
+          {#if streamText(c.part, c.stream)}<div class="tk-sub" data-testid="part">{streamText(c.part, c.stream)}</div>{/if}
+          <div class="tk-sub tk-num-text" data-testid="progress">{progressText(c) || "Starting…"}</div>
+          <div class="tk-bar" class:busy={c.fraction == null}><i style={`width:${((c.fraction ?? 0) * 100).toFixed(1)}%`}></i></div>
+        {:else if c.detail}
+          <div class="tk-sub">{c.detail}</div>
+        {/if}
+        {#each c.notes ?? [] as n}<div class="tk-sub tk-note">Note: {n}</div>{/each}
       </div>
     </div>
   {:else if st?.running}
-    <div class="tk-now"><div class="tk-now-text"><strong>{runningText[st.running] ?? "Working"}</strong> <span class="tk-sub">{st.running === "scan" ? "listing the subscriptions…" : "starting…"}</span></div></div>
+    <div class="tk-now"><div class="tk-now-text">
+      <strong>{runningText[st.running] ?? "Working"}</strong>
+      <span class="tk-sub">{#if pauseLeft}Pausing {pauseLeft} s before the next video, so YouTube is not hurried{#if st.run}{" · "}{runText(st.run, true)}{/if}{:else if st.running === "scan"}listing the subscriptions…{:else}starting…{/if}</span>
+    </div></div>
   {:else}
-    <div class="tk-sub">Nothing is running.{st?.blocked_until ? ` YouTube asked us to slow down: paused until ${new Date(st.blocked_until * 1000).toLocaleTimeString()}.` : ""}</div>
+    <div class="tk-sub">Nothing is running.{st?.blocked_until ? ` YouTube asked us to slow down: paused until ${new Date(st.blocked_until * 1000).toLocaleTimeString()}.` : ""}{st?.run && st?.last_end_task === "download" ? ` ${runText(st.run, false)}.` : ""}</div>
+  {/if}
+  {#if st?.recent?.length}
+    <details class="tk-recent" open={!st?.current}>
+      <summary>Just now <span class="tk-sub">({st.recent.length})</span></summary>
+      <ul>
+        {#each st.recent as r (r.id + r.at)}
+          <li class={r.outcome}>
+            <span class="tk-pill">{outcomeText[r.outcome]}</span>
+            <a href={r.outcome === "done" ? `/watch/${r.id}` : `https://www.youtube.com/watch?v=${r.id}`}>{r.title || r.id}</a>
+            <span class="tk-sub">{ago(new Date(r.at * 1000).toISOString())}</span>
+            {#if r.outcome !== "done"}<div class="tk-sub">{r.text}{r.until ? ` — tried again ${ago(new Date(r.until * 1000).toISOString())}` : ""}</div>{/if}
+            {#each r.notes as n}<div class="tk-sub tk-note">Note: {n}</div>{/each}
+          </li>
+        {/each}
+      </ul>
+    </details>
   {/if}
   {#if stuck}
     <div class="tk-alert" role="alert">

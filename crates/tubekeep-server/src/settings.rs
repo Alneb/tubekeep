@@ -40,5 +40,6 @@ async fn write(State(app): State<Arc<App>>, me: User, Json(s): Json<Settings>) -
     let app = Arc::clone(&app);
     let saved = s.clone();
     blocking(move || app.library.save_settings(&saved).map_err(|e| ApiError::internal(e.to_string()))).await?;
+    crate::files_job::poke(); // the file updates follow the container, the bundling and their own switch
     Ok(Json(s))
 }

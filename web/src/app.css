@@ -370,6 +370,8 @@ textarea.tk-input { height: auto; padding: .5rem .7rem; resize: vertical; width:
 .tk-desc h3 { font-size: .95rem; margin: 1rem 0 .3rem; color: var(--heading); }
 .tk-tags span { margin-right: .5rem; color: var(--accent); }
 .tk-history { margin: 0; padding-left: 1.1rem; }
+.tk-file { margin: 0; padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
+.tk-file li { padding: .1rem 0; }
 
 /* dialog */
 .tk-dialog-back { position: fixed; inset: 0; background: rgba(0, 0, 0, .55); display: grid; place-items: center; z-index: 10; padding: 1rem; }
@@ -386,7 +388,24 @@ textarea.tk-input { height: auto; padding: .5rem .7rem; resize: vertical; width:
 .tk-now-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .3rem; }
 .tk-now-text .tk-title { font-size: 1rem; }
 .tk-bar { height: 4px; border-radius: 2px; background: var(--bg-active); overflow: hidden; }
-.tk-bar i { display: block; height: 100%; background: var(--accent); transition: width .5s var(--ease); }
+.tk-bar i { display: block; height: 100%; background: var(--accent); transition: width .25s var(--ease); }
+.tk-bar.busy i { width: 30% !important; animation: tk-busy 1.2s var(--ease) infinite alternate; }
+@keyframes tk-busy { from { transform: translateX(-100%); } to { transform: translateX(330%); } }
+.tk-num-text { font-variant-numeric: tabular-nums; }
+.tk-steps { display: flex; flex-wrap: wrap; gap: .25rem; margin: .1rem 0; padding: 0; list-style: none; font-size: .75rem; }
+.tk-steps li { padding: .1rem .5rem; border-radius: 999px; background: var(--bg-alt); color: var(--txt-faint); }
+.tk-steps li.done { color: var(--txt-dim); }
+.tk-steps li.done::before { content: "✓ "; }
+.tk-steps li.on { background: var(--accent); color: #fff; }
+.tk-note { color: var(--txt-dim); }
+.tk-recent { margin-top: .8rem; }
+.tk-recent summary { cursor: pointer; font-weight: 550; }
+.tk-recent ul { list-style: none; margin: .4rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .35rem; }
+.tk-recent li { line-height: 1.4; }
+.tk-recent .tk-pill { display: inline-block; min-width: 3.4rem; text-align: center; font-size: .72rem; padding: 0 .4rem; border-radius: 999px; background: var(--bg-alt); margin-right: .3rem; }
+.tk-recent li.done .tk-pill { color: var(--ok, #2e7d32); }
+.tk-recent li.failed .tk-pill { color: var(--danger, #c62828); }
+.tk-recent li.waiting .tk-pill { color: var(--warn, #b26a00); }
 .tk-grow { flex: 1; }
 .tk-seg button { display: inline-flex; align-items: center; }
 /* the queue: a list (cover left) or a grid of cards (cover on top), as TubeArchivist shows it */
@@ -449,6 +468,7 @@ textarea.tk-input { height: auto; padding: .5rem .7rem; resize: vertical; width:
 .tk-setting > span:first-child > .tk-sub { display: block; font-size: .78rem; line-height: 1.45; margin-top: .2rem; max-width: 34rem; }
 .tk-setting > .tk-input:not(.tk-num) { width: 15rem; }
 .tk-setting > select.tk-input:not(.tk-num) { width: auto; min-width: 9rem; }
+.tk-setting > .tk-input.tk-wide { width: 100%; font-family: var(--mono, ui-monospace, monospace); font-size: .82rem; }
 /* The Save row: no label, no line above, the button at the right. */
 .tk-setting:has(> span:first-child:empty) { border-top: 0; padding-top: .9rem; }
 .tk-settings textarea.tk-input { width: 100%; box-sizing: border-box; margin: .3rem 0 .4rem; }

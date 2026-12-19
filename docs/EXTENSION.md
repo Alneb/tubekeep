@@ -15,9 +15,14 @@ Both offer the same two buttons, **Watch later** (download it and put it on your
     out next; *Download all* takes everything the channel has, once (the server's `all`: a backfill scan; made
     on a channel not yet followed it is a paused subscription, shown on the Subscriptions page, and *Subscribe*
     turns it into a followed one);
-  - over any thumbnail the pointer rests on: ⬇ (✓ kept, opens it; 🕒 queued) and *Watch later*. This is one
-    floating element that follows the pointer, found by event delegation and placed by the thumbnail's rectangle:
-    no markup is added per thumbnail, so long pages cost nothing and clipped containers cannot hide it.
+  - on any video card the pointer rests on: ⬇ (✓ kept, opens it; 🕒 queued) and *Watch later*, as two small
+    buttons under the card's title and details. They used to float over the thumbnail, where YouTube's hover
+    preview covered them as soon as it started playing; the text block is never covered. It is one element that
+    moves to the card under the pointer (event delegation), so no markup is added per card and long pages cost
+    nothing. The text block is found by shape, not by class name: from the card's title heading up to the first
+    block taller than the title that does not hold the picture (YouTube renamed these classes to camelCase in
+    late 2026; a list of known names is only the fallback). Moving onto the preview does not count as leaving the
+    card. A card with no text block gets the buttons over the thumbnail's corner, as before.
   States come from the background script, which keeps the subscriptions, the channels' handles and the queue
   for a minute. A page of thumbnails asks once: the background loads that list one time for all of them, and
   the page shares one question per video. Every request gives up after 20 seconds with "slow to answer" (a

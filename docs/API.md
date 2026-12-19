@@ -130,10 +130,12 @@ Progress and watched state are **per user** (TubeArchivist keeps watched globall
 | GET | `/api/v1/channels?page=&size=` | user | channels by name, with video counts |
 | GET | `/api/v1/channels/{id}` | user | one channel |
 | GET | `/api/v1/queue` | user | the download queue |
+| GET | `/api/v1/videos/{id}/file` | user | what the media file holds, read by ffprobe when asked: `{container, size_bytes, duration_s, bit_rate, video[{codec, profile, width, height, fps, bit_rate, hdr}], audio[{codec, channels, sample_rate, bit_rate, language, default}], subtitles[{codec, language}], cover, attachments[], chapters}` |
 | POST | `/api/v1/queue` `{targets, later?, priority?, audio_only?, run?}` | user | queues URLs or ids; starts the runner unless `run: false`. `later`: also on the asking user's Watch later list (it shows there once downloaded; the answer says `later`); the old `keep: "watch-later"` means the same, and every download is kept. `audio_only`: download only the best audio stream (an `.m4a` or `.opus` file; no video fetched, nothing merged). Queue items say `audio_only`; a subscription's `limits.audio_only` queues what it finds that way |
 | DELETE | `/api/v1/queue/{id}` | admin | removes an item (204) |
 | POST | `/api/v1/queue/{id}/retry` | admin | a failed or ignored item back to pending, attempts reset |
-| GET | `/api/v1/tasks` | user | the runner's status snapshot: `{running, queued, current, last_end {reason, message?, until?}, last_end_at, last_end_task, blocked_until, problem, problems_seq}`; `problems_seq` is the newest background problem's number (the UI's badge counts the ones newer than the last it showed) |
+| GET | `/api/v1/tasks` | user | the runner's status snapshot: `{running, queued, current, run, pause_until, recent, last_end {reason, message?, until?}, last_end_at, last_end_task, blocked_until, problem, problems_seq}`. `current`: the video being worked on, `{id, title, channel, stage, detail, part, stream, fraction, downloaded_bytes, total_bytes, speed, eta_seconds, notes[]}`; `part` is what yt-dlp fetches (`video`, `audio`, `video_audio`, `subtitles`, `thumbnail`, `other`; a merged download fetches the video stream, then the audio) and `stream` its format `{format_id, vcodec, acodec, height}`. `run`: `{total, done, failed, waiting}` of the run going on, or of the last one. `pause_until`: when the pause between two videos ends (unix seconds). `recent`: the last ten videos a run finished with, newest first, `{id, title, outcome: done/failed/waiting, text, notes[], at, until?}`. `problems_seq` is the newest background problem's number (the UI's badge counts the ones newer than the last it showed) |
+| GET | `/api/v1/background` | user | the jobs besides the runner (file updates, transcript index, small pictures): `[{id, name, state: running/waiting/resting/paused/idle/off, detail, done?, total?, until?, last_error?, failed, updated_at}]` |
 | GET | `/api/v1/problems` | admin | what failed in the background since the server started, newest first, at most 200: `[{seq, at, source, text, detail[]}]` (refresh, notifications, backups, Jellyfin, yt-dlp, subtitles, a run stopped by YouTube). The server's log has the same lines |
 | POST | `/api/v1/tasks/download` | admin | drain the queue (202; 409 while YouTube's back-off holds) |
 | POST | `/api/v1/tasks/refresh` `{ids?}` | admin | refresh these videos, or whatever is due (see REFRESH.md) |
@@ -209,8 +211,12 @@ fails on two), and `active:no` means *gone from YouTube* (private, deleted, memb
 
 `GET /api/v1/events` is an SSE stream. It starts with `event: status` (the same snapshot as `/tasks`), then sends
 every runner event as `event: job`. The data is the runner's `Event` as JSON, tagged by `event`:
-`run_started, item_started, stage, progress, note, item_done, item_waiting, item_failed, pause, refreshed,
-suspect, skipped, scan_started, scanned, run_finished`. A client that falls behind receives `event: lagged` and should re-read `/tasks`.
+`run_started, item_started, described, stage, progress, note, item_done, item_waiting, item_failed, pause, refreshed,
+suspect, skipped, scan_started, scanned, run_finished`. `described` brings the title and channel once the metadata is
+read (a video queued by id has neither before); `progress` comes at most four times a second with `part`, `stream`,
+`downloaded_bytes` and `total_bytes`. The web UI applies `described`, `stage`, `progress` and `note` to its copy
+of the snapshot at once and re-reads `/tasks` for the rest. A client that falls behind receives `event: lagged`
+and should re-read `/tasks`.
 
 ## The runner inside the server
 

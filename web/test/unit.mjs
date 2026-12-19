@@ -170,3 +170,66 @@ test("YouTube's cookies as a Netscape file yt-dlp reads", () => {
   assert.equal(signedIn([c(".youtube.com", "VISITOR_INFO1_LIVE")]), false);
   assert.equal(signedIn([c(".youtube.com", "__Secure-3PAPISID")]), true);
 });
+
+test("video quality presets round-trip as yt-dlp -f / -S, anything else is custom", async () => {
+  const { presetOf, presetSettings, HEIGHTS, CODECS } = await import("../src/lib/ytformat.js");
+  for (const h of HEIGHTS) for (const c of Object.keys(CODECS)) {
+    const s = presetSettings(h, c);
+    assert.deepEqual(presetOf(s.format, s.format_sort), { height: h, codec: c }, `${h}/${c}`);
+  }
+  assert.deepEqual(presetSettings("1440", "av1"), { format: "bv*+ba/b", format_sort: "vcodec:av01,acodec:opus,res:1440" }, "codec before size: AV1 + Opus wins over a larger VP9");
+  assert.deepEqual(presetSettings("", "h264"), { format: "bv*+ba/b", format_sort: "vcodec:h264,acodec:aac" });
+  assert.deepEqual(presetOf("bv*+ba/b", "res:720"), { height: "720", codec: "" });
+  assert.deepEqual(presetOf("bv*+ba/b", ""), { height: "", codec: "" }, "the default is the 'best' preset");
+  const ta = "bestvideo[height<2160][codec^=av01]+bestaudio/bestvideo[height<2160]+bestaudio/best[height<2160][codec^=av01]/best[codec^=av01]/best[height<2160]";
+  assert.equal(presetOf(ta, ""), null, "TubeArchivist's imported string is custom");
+  assert.equal(presetOf("bv*+ba/b", "res:1000"), null, "a height not in the list");
+  assert.equal(presetOf("bv*+ba/b", "vcodec:av01"), null, "a sort not in the list");
+  assert.equal(presetOf("bv*+ba/b", "res:1080,vcodec:av01,acodec:opus"), null, "size before codec is not the preset");
+});
+
+test("the File panel says what is in the file", async () => {
+  const { summary, lines, bytes } = await import("../src/lib/mediainfo.js");
+  const f = {
+    container: "mkv", size_bytes: 1234567890, duration_s: 600, bit_rate: 1700000, cover: true, attachments: ["info.json"], chapters: 3,
+    video: [{ codec: "av1", profile: "Main", width: 1920, height: 1080, fps: 59.94, bit_rate: null, hdr: null }],
+    audio: [{ codec: "opus", channels: 2, sample_rate: 48000, bit_rate: null, language: "eng", default: true }],
+    subtitles: [{ codec: "subrip", language: "eng" }, { codec: "subrip", language: null }],
+  };
+  assert.equal(summary(f), "1080p60 AV1 · Opus · 1.15 GiB");
+  assert.deepEqual(lines(f), [
+    "MKV · 1.15 GiB · 1.7 Mb/s overall",
+    "Video: AV1 Main · 1920×1080 · 59.94 fps",
+    "Audio: Opus · stereo · 48 kHz · eng",
+    "Subtitles inside: eng, SRT",
+    "Also inside: cover, info.json, 3 chapters",
+  ]);
+  assert.equal(bytes(512), "512 B");
+  assert.equal(summary({ ...f, video: [], audio: [{ ...f.audio[0], codec: "aac" }], size_bytes: 5e6 }), "AAC · 4.77 MiB", "audio only");
+});
+
+test("the current download in words, and progress events applied at once", async () => {
+  const { apply, streamText, progressText, runText } = await import("../src/lib/progress.js");
+  assert.equal(streamText("video", { format_id: "399", vcodec: "av01.0.09M.08", acodec: "none", height: 1080 }), "Video stream · AV1 1080p");
+  assert.equal(streamText("audio", { format_id: "233", vcodec: "none", height: 144 }), "Audio stream", "YouTube's HLS audio names no codec");
+  assert.equal(streamText("audio", { vcodec: "none", acodec: "opus" }), "Audio stream · Opus");
+  assert.equal(streamText("video_audio", { vcodec: "avc1.64002A", acodec: "mp4a.40.2", height: 360 }), "Video and audio · H.264 360p + AAC");
+  assert.equal(streamText("subtitles", null), "Subtitles");
+  assert.equal(streamText("other", null), null);
+  assert.equal(streamText(null, null), null);
+  assert.equal(progressText({ fraction: 0.456, downloaded_bytes: 120 * 2 ** 20, total_bytes: 260 * 2 ** 20, speed: 4.2e6, eta_seconds: 35 }), "45 % · 120 MiB of 260 MiB · 4.2 MB/s · 0:35 left");
+  assert.equal(progressText({ fraction: null, downloaded_bytes: 0 }), "", "nothing reported yet");
+  assert.equal(runText({ total: 12, done: 3, failed: 0, waiting: 0 }, true), "Video 4 of 12 · 3 done");
+  assert.equal(runText({ total: 5, done: 3, failed: 1, waiting: 1 }, false), "Last run: 5 to do · 3 done · 1 failed · 1 for later");
+  {
+    const st = { current: null };
+    assert.equal(apply(st, { event: "item_started", id: "a", title: "A" }), false, "the queue changes too: re-read");
+    assert.equal(apply(st, { event: "progress", id: "a", fraction: 0.5, downloaded_bytes: 5, total_bytes: 10, speed: 1, eta_seconds: 5, stream: null }), true);
+    assert.equal(st.current.fraction, 0.5);
+    assert.equal(apply(st, { event: "progress", id: "b", fraction: 0.1 }), false, "another video: re-read");
+    assert.equal(apply(st, { event: "described", id: "a", title: "Real title", channel: "Ch" }), true);
+    assert.equal(st.current.title, "Real title");
+    apply(st, { event: "note", id: "a", text: "n" });
+    assert.deepEqual(st.current.notes, ["n"]);
+  }
+});
