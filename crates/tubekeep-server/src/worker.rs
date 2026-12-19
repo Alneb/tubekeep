@@ -255,7 +255,7 @@ impl Shared {
 
     /// Runs one task; returns how many videos a scan queued (0 for the others).
     fn one(&self, task: &Task, store: &Store, library: &Library, sources: &dyn Sources, config: &Config) -> u32 {
-        let _held = match RunLock::acquire(&library.run_lock()) {
+        let _held = match RunLock::acquire_patiently(&library.run_lock(), std::time::Duration::from_secs(5)) {
             Ok(l) => l,
             Err(e) => {
                 tubekeep_core::problems::report("runner", e.to_string(), vec![]);

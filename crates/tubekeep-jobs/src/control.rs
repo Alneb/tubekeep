@@ -71,6 +71,19 @@ impl RunLock {
         write!(file, "{}", std::process::id()).map_err(io)?;
         Ok(RunLock { _file: file })
     }
+
+    /// [`acquire`](Self::acquire), but a busy lock is tried again until `patience` runs out. For a runner in the
+    /// same process as the lock's last holder: a child spawned meanwhile by any thread holds a copy of the lock's
+    /// descriptor between its fork and exec, so a just-released lock can read as busy for a moment.
+    pub fn acquire_patiently(path: &Path, patience: Duration) -> Result<RunLock, LockError> {
+        let until = std::time::Instant::now() + patience;
+        loop {
+            match Self::acquire(path) {
+                Err(LockError::Busy { .. }) if std::time::Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
+                other => return other,
+            }
+        }
+    }
 }
 
 /// The pause between two videos: `base` × a random factor in [0.5, 1.5), so requests do not arrive on a
@@ -131,6 +144,12 @@ mod tests {
         }
         drop(first);
         assert!(RunLock::acquire(&path).is_ok(), "released on drop");
+        let held = RunLock::acquire(&path).expect("held");
+        let t = std::time::Instant::now();
+        assert!(matches!(RunLock::acquire_patiently(&path, Duration::from_millis(300)), Err(LockError::Busy { .. })));
+        assert!(t.elapsed() >= Duration::from_millis(300), "it waited before giving up");
+        drop(held);
+        assert!(RunLock::acquire_patiently(&path, Duration::from_millis(300)).is_ok());
     }
 
     #[test]
