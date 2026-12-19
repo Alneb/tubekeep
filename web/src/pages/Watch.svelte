@@ -224,6 +224,7 @@
                   {#if h.changes.availability} {h.changes.availability.was} → {h.changes.availability.now}{/if}
                   {#if h.changes.thumbnail} new thumbnail{/if}
                   {#if h.changes.description} new description{/if}
+                  {#if h.changes.subtitles} subtitles changed ({h.changes.subtitles.map((n) => n.split(".was-")[1]?.split(".").slice(1, -2).join(".")).join(", ")}; the old versions are kept){/if}
                 </li>
               {/each}
             </ul>

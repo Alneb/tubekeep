@@ -31,7 +31,11 @@ replies, fetched 10 per request.
    taken: everything fits, and there is nothing to choose. A popular video costs about 100 requests here.
 2. **The deeper pass**: once per video, at the first refresh at least `deep_after_days` (default 7) after
    publication, when most comments have arrived. Up to `deep_max` (default 5000), the same per-thread rule. It rides on
-   the refresh's own yt-dlp call (no second page load) and is **merged** into what was kept.
+   the refresh's own yt-dlp call (no second page load) and is **merged** into what was kept. Rationed: at most
+   `deep_per_night` (default 2) per refresh run, the youngest videos first (the ladder runs before the slice);
+   the rest wait for the next nights. Videos imported from TubeArchivist skip it unless `deep_imported` is on:
+   they came with TA's comments, and making up for them all at once after an import (~250 requests per video)
+   is what got a server behind YouTube's bot wall in December 2026.
 
 Both pause `pause_ms` (default 500) between requests (`--sleep-requests`), and both run inside the runner, which does
 one video at a time with its 10 s ± 50 % pause between videos. A rate limit stops the run (as for downloads, see
@@ -76,6 +80,8 @@ tubekeep config reset downloads.comments.max
 | `replies_per_thread` | 10 | when the video has more comments than the pass takes |
 | `deep_max` | 5000 | the deeper pass; 0 = never; not below `max` |
 | `deep_after_days` | 7 | days after publication |
+| `deep_per_night` | 2 | deeper passes per refresh run, youngest first |
+| `deep_imported` | false | the deeper pass for videos imported from TubeArchivist too |
 | `pause_ms` | 500 | between requests to YouTube |
 | `sort` | `top` | `top` (YouTube's ranking) or `new` |
 
@@ -86,5 +92,5 @@ first).
 
 - Repeating the deeper pass (say yearly) to catch late comments and record edits again: the merge supports it; only
   the schedule is missing.
-- Comments of videos downloaded before this existed get their deeper pass at their next refresh (the oldest-slice
-  schedule reaches every video within 90 days).
+- Comments of videos downloaded before this existed get their deeper pass at their next refresh, `deep_per_night`
+  at a time.

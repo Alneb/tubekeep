@@ -21,10 +21,14 @@ tubekeep history <id|url>        what refreshes have recorded for a video
      (`info.json`, `.description`, `.nfo`, thumbnail), then append the history line. That order means a
      crash leaves at worst an extra snapshot, never a lost old version.
    - Nothing changed: `info.json` gets the fresh counters (views, likes), and nothing else is written.
-   - Subtitles the settings want and the video lacks (a track added since, or a language added to the settings)
-     are fetched from that same JSON (`--skip-download --load-info-json`: no second page load), stored like at the
-     download, and noted ("subtitles added: es, fr.auto"). Tracks already kept are never fetched again, and a
-     track YouTube no longer offers stays.
+   - Every subtitle track the settings want that YouTube serves is fetched again from that same JSON
+     (`--skip-download --load-info-json`: no second page load, 2 s between tracks). A track the video lacked is
+     added ("subtitles added: es, fr.auto"). A track it has is compared by its cues: when YouTube now serves it
+     differently (auto captions are regenerated, people fix their tracks, mostly while a video is young), the new
+     version takes its place and the old original is **kept** as `<stem>.was-<stamp>.<label>.<ext>.zst`, named in
+     the history line ("subtitles changed"). Nothing is deleted: a track YouTube no longer offers stays.
+     Rationed: at most `subtitles_per_night` videos per run (60), the ladder first, which covers the daily slice of
+     a library of ~4,500 videos, so every video's tracks are looked at again once per interval.
    - Then SponsorBlock and Return YouTube Dislike are fetched again (third-party services, not YouTube).
 3. **Gone** (private, deleted, members-only, region-blocked, age-gated without cookies): see below.
 4. **No answer** (network, an unknown error): nothing is written, and the video stays due.

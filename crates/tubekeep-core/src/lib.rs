@@ -382,13 +382,29 @@ pub struct CommentLimits {
     /// The deeper pass runs at the first refresh this many days after publication (comments pile up in the
     /// first days; by then most have arrived).
     pub deep_after_days: u32,
+    /// At most this many deeper passes per refresh run (one a night), the youngest videos first: the rest wait
+    /// for the next nights. A deeper pass is the costliest thing tubekeep asks of YouTube (~250 requests for
+    /// 5,000 comments), and a batch of them is what a bot wall answers.
+    pub deep_per_night: u32,
+    /// Videos imported from TubeArchivist get the deeper pass too (TA's comments are merged into, never dropped).
+    /// Off: TA's comments stay as they came.
+    pub deep_imported: bool,
     /// Pause between two requests to YouTube while comments are fetched, in milliseconds.
     pub pause_ms: u32,
 }
 
 impl Default for CommentLimits {
     fn default() -> Self {
-        CommentLimits { max: 1000, replies_per_thread: 10, sort: CommentSort::Top, deep_max: 5000, deep_after_days: 7, pause_ms: 500 }
+        CommentLimits {
+            max: 1000,
+            replies_per_thread: 10,
+            sort: CommentSort::Top,
+            deep_max: 5000,
+            deep_after_days: 7,
+            deep_per_night: 2,
+            deep_imported: false,
+            pause_ms: 500,
+        }
     }
 }
 
@@ -400,6 +416,7 @@ impl CommentLimits {
         within("deep_max", self.deep_max, 500_000)?;
         within("replies_per_thread", self.replies_per_thread, 10_000)?;
         within("deep_after_days", self.deep_after_days, 3650)?;
+        within("deep_per_night", self.deep_per_night, 1000)?;
         within("pause_ms", self.pause_ms, 60_000)?;
         if self.deep_max > 0 && self.deep_max < self.max {
             return Err(format!(

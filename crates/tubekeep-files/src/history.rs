@@ -44,6 +44,10 @@ pub struct Changes {
     /// The previous thumbnail's file name (`<stem>.was-<stamp>.thumb.<ext>`), when it was replaced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<String>,
+    /// Subtitle tracks YouTube now serves differently: the files the old versions were kept as
+    /// (`<stem>.was-<stamp>.<label>.<ext>.zst`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitles: Option<Vec<String>>,
 }
 
 impl Changes {
@@ -53,13 +57,14 @@ impl Changes {
 
     /// The changed fields' names, for log lines and events.
     pub fn names(&self) -> Vec<&'static str> {
-        let Changes { title, description, tags, availability, thumbnail } = self;
+        let Changes { title, description, tags, availability, thumbnail, subtitles } = self;
         [
             (title.is_some(), "title"),
             (description.is_some(), "description"),
             (tags.is_some(), "tags"),
             (availability.is_some(), "availability"),
             (thumbnail.is_some(), "thumbnail"),
+            (subtitles.is_some(), "subtitles"),
         ]
         .into_iter()
         .filter_map(|(changed, name)| changed.then_some(name))
@@ -96,6 +101,7 @@ pub enum Fresh<'a> {
 /// Keys of `info.json` that describe the file tubekeep downloaded, not the video: a refresh keeps the old
 /// values, so the current `info.json` still matches the media on disk.
 const DOWNLOAD_KEYS: &[&str] = &[
+    "_tubekeep_source",
     "requested_downloads",
     "requested_formats",
     "requested_subtitles",
@@ -121,7 +127,7 @@ const DOWNLOAD_KEYS: &[&str] = &[
 ];
 
 /// `2027-01-03T12:00:00.123Z` → `20270103T120000Z` (sortable, no `:` in file names).
-fn stamp(at: &str) -> String {
+pub(crate) fn stamp(at: &str) -> String {
     at.parse::<jiff::Timestamp>()
         .map(|t| t.strftime("%Y%m%dT%H%M%SZ").to_string())
         .unwrap_or_else(|_| at.chars().filter(char::is_ascii_alphanumeric).collect())
@@ -287,7 +293,7 @@ pub(crate) fn read_history(path: &Path, notes: &mut Notes) -> Vec<HistoryLine> {
         .collect()
 }
 
-fn append_line(path: &Path, line: &HistoryLine) -> Result<(), FilesError> {
+pub(crate) fn append_line(path: &Path, line: &HistoryLine) -> Result<(), FilesError> {
     use std::io::Write;
     let mut text = serde_json::to_string(line).unwrap_or_default();
     text.push('\n');

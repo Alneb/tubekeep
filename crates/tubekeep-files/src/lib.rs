@@ -93,6 +93,9 @@ pub struct Entry {
     pub subtitles: Vec<SubtitleFile>,
     pub has_comments: bool,
     pub has_live_chat: bool,
+    /// Where the video came from when tubekeep did not download it (`tubearchivist`): `info.json`'s
+    /// `_tubekeep_source`, which a refresh carries over.
+    pub imported_from: Option<String>,
     pub state: UserState,
     /// `<stem>.history.jsonl`, oldest first: every refresh that changed something.
     pub history: Vec<HistoryLine>,
@@ -352,6 +355,7 @@ impl Library {
             subtitles,
             has_comments,
             has_live_chat,
+            imported_from: source_of(&json),
             state,
             history: Vec::new(),
         };
@@ -484,9 +488,15 @@ fn read_entry(dir: &Path, channel_dir: &str, stem: &str, files: &[String], notes
         subtitles,
         has_comments: with(".comments.json.zst"),
         has_live_chat: with(".live_chat.json.zst"),
+        imported_from: source_of(&json),
         state,
         history: history::read_history(&dir.join(format!("{stem}.history.jsonl")), notes),
     })
+}
+
+/// `_tubekeep_source` of an `info.json` (set by an import).
+fn source_of(json: &Value) -> Option<String> {
+    json.get("_tubekeep_source").and_then(Value::as_str).map(str::to_owned)
 }
 
 /// Write-then-rename, so a crash never leaves a half-written sidecar under its real name.
@@ -543,29 +553,93 @@ fn store_track(
 }
 
 impl Library {
-    /// Adds subtitle tracks fetched after the download (a refresh found tracks the video lacks): every
-    /// `<id>.<lang>.<ext>` yt-dlp left in `work` is stored like at the download, and removed from `work`.
-    /// Returns the labels added (`es`, `fr.auto`), or notes for what could not be read.
-    pub fn add_subtitles(&self, entry: &Entry, work: &Path, auto_langs: &[String]) -> Result<(Vec<String>, Notes), FilesError> {
+    /// Stores subtitle tracks fetched after the download (a refresh): every `<id>.<lang>.<ext>` yt-dlp left in
+    /// `work`. A track the video lacked is added. A track it has is compared by its cues (or its bytes when they
+    /// cannot be read): when YouTube now serves it differently, the old original is kept as
+    /// `<stem>.was-<stamp>.<label>.<ext>.zst`, the new one takes its place and a history line at `at` names the
+    /// kept files. Nothing is ever deleted. Files are removed from `work` as they are handled.
+    pub fn update_subtitles(&self, entry: &Entry, work: &Path, auto_langs: &[String], at: &str) -> Result<SubtitlesUpdate, FilesError> {
         let dir = self.root.join(&entry.channel_dir);
         let id = entry.info.id.as_str();
-        let mut added = Vec::new();
-        let mut notes = Notes::new();
+        let stem = &entry.stem;
+        let was = format!("was-{}", history::stamp(at));
+        let mut up = SubtitlesUpdate::default();
+        let mut names: Vec<String> = Vec::new();
         for e in fs::read_dir(work).map_err(io_err(work))? {
-            let p = e.map_err(io_err(work))?.path();
-            let Some(name) = p.file_name().and_then(|n| n.to_str()).map(str::to_owned) else { continue };
+            let name = e.map_err(io_err(work))?.file_name().to_string_lossy().into_owned();
+            names.push(name);
+        }
+        names.sort();
+        for name in names {
+            let p = work.join(&name);
             let Some(rest) = name.strip_prefix(&format!("{id}.")) else { continue };
             let Some((lang, ext)) = rest.rsplit_once('.') else { continue };
             if lang.contains('.') || lang == "live_chat" || rest == PROBE_JSON || !SUB_EXTS.contains(&ext) {
                 continue;
             }
             let bytes = fs::read(&p).map_err(io_err(&p))?;
-            let sub = store_track(&dir, &entry.stem, &bytes, lang.to_owned(), ext, auto_langs, &mut notes)?;
-            added.push(sub.label());
+            let auto = auto_langs.iter().any(|a| a == lang);
+            let label = if auto { format!("{}.auto", lang.trim_end_matches("-orig")) } else { lang.to_owned() };
+            let old = entry.subtitles.iter().find(|t| t.label() == label);
+            if let Some(old) = old {
+                let old_path = dir.join(format!("{stem}.{label}.{}.zst", old.original_ext));
+                let old_bytes = fs::File::open(&old_path).and_then(zstd::decode_all).map_err(io_err(&old_path))?;
+                if same_track(&old_bytes, &old.original_ext, &bytes, ext) {
+                    fs::remove_file(&p).map_err(io_err(&p))?;
+                    continue;
+                }
+                let kept = format!("{stem}.{was}.{label}.{}.zst", old.original_ext);
+                fs::rename(&old_path, dir.join(&kept)).map_err(io_err(&old_path))?;
+                // The readable copies follow the new original (store_track rewrites them when it can read it).
+                for derived in ["srt", "vtt"] {
+                    let d = dir.join(format!("{stem}.{label}.{derived}"));
+                    if d.exists() {
+                        fs::remove_file(&d).map_err(io_err(&d))?;
+                    }
+                }
+                up.replaced.push(label.clone());
+                up.kept.push(kept);
+            } else {
+                up.added.push(label.clone());
+            }
+            store_track(&dir, stem, &bytes, lang.to_owned(), ext, auto_langs, &mut up.notes)?;
             fs::remove_file(&p).map_err(io_err(&p))?;
         }
-        added.sort();
-        Ok((added, notes))
+        if !up.kept.is_empty() {
+            let line = HistoryLine {
+                at: at.to_owned(),
+                changes: Changes { subtitles: Some(up.kept.clone()), ..Changes::default() },
+                snapshot: None,
+            };
+            history::append_line(&dir.join(format!("{stem}.history.jsonl")), &line)?;
+        }
+        up.added.sort();
+        up.replaced.sort();
+        Ok(up)
+    }
+}
+
+/// What [`Library::update_subtitles`] did.
+#[derive(Debug, Default)]
+pub struct SubtitlesUpdate {
+    /// Labels of tracks the video did not have (`es`, `fr.auto`).
+    pub added: Vec<String>,
+    /// Labels of tracks YouTube now serves differently.
+    pub replaced: Vec<String>,
+    /// The files the replaced versions were kept as.
+    pub kept: Vec<String>,
+    pub notes: Notes,
+}
+
+/// Do two versions of a track say the same? Compared by their cues when both can be read (YouTube's files
+/// differ in headers and formats from one fetch to the next), else by their bytes.
+fn same_track(a: &[u8], a_ext: &str, b: &[u8], b_ext: &str) -> bool {
+    let cues = |bytes: &[u8], ext: &str| {
+        subs::SourceFormat::from_ext(ext).and_then(|f| subs::parse(f, &String::from_utf8_lossy(bytes)).ok()).map(|c| subs::to_vtt(&c))
+    };
+    match (cues(a, a_ext), cues(b, b_ext)) {
+        (Some(x), Some(y)) => x == y,
+        _ => a == b,
     }
 }
 

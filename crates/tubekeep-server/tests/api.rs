@@ -112,6 +112,7 @@ fn world_auth(auth: Auth) -> World {
             subtitles: vec![SubtitleFile { lang: "en".into(), auto: false, original_ext: "json3".into(), converted: true }],
             has_comments: false,
             has_live_chat: false,
+            imported_from: None,
             state: UserState { keep: Keep::Archive, added_at: "2026-12-07T00:00:00Z".into(), comments_deep_at: None },
             history: Vec::new(),
         })

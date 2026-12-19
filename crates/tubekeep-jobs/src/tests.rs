@@ -45,6 +45,8 @@ struct Fake {
     comment_caps: RefCell<Vec<Option<u32>>>,
     /// The subtitle-only fetches: (people's, automatic) languages asked for.
     sub_calls: RefCell<Vec<(Vec<String>, Vec<String>)>>,
+    /// What every subtitle track says (`None`: "hello").
+    sub_text: Option<&'static str>,
     /// Scripted listings per URL, consumed in order; with none left, an empty listing.
     listings: RefCell<HashMap<String, Vec<Result<tubekeep_ytdlp::Listing, YtError>>>>,
     /// Every listing asked for: (url, cap).
@@ -156,9 +158,10 @@ impl Sources for Fake {
     fn subtitles(&self, plan: &DownloadPlan, work: &Path) -> Result<(), YtError> {
         assert!(plan.info_json.as_deref().is_some_and(Path::is_file), "subtitles come from the refresh's own JSON");
         self.sub_calls.borrow_mut().push((plan.manual_langs.clone(), plan.auto_langs.clone()));
-        let cue = br#"{"events":[{"tStartMs":0,"dDurationMs":1000,"segs":[{"utf8":"hello"}]}]}"#;
+        let text = self.sub_text.unwrap_or("hello");
+        let cue = format!(r#"{{"events":[{{"tStartMs":0,"dDurationMs":1000,"segs":[{{"utf8":"{text}"}}]}}]}}"#);
         for l in plan.manual_langs.iter().chain(&plan.auto_langs) {
-            std::fs::write(work.join(format!("{}.{l}.json3", plan.video)), cue).map_err(|e| YtError::Io(e.to_string()))?;
+            std::fs::write(work.join(format!("{}.{l}.json3", plan.video)), &cue).map_err(|e| YtError::Io(e.to_string()))?;
         }
         Ok(())
     }
@@ -494,7 +497,7 @@ fn refresh_records_a_new_title_and_thumbnail_and_nothing_when_unchanged() {
 }
 
 #[test]
-fn a_refresh_fetches_only_the_subtitles_missing() {
+fn a_refresh_fetches_the_subtitles_again_and_keeps_the_old_versions() {
     let mut w = World::new(&[(A, false)]);
     assert_eq!(w.run(&Fake::default(), &Stop::new()).0, RunEnd::Drained);
     w.config.settings.auto_caption_langs = vec!["de".into()];
@@ -514,10 +517,58 @@ fn a_refresh_fetches_only_the_subtitles_missing() {
     assert!(w.root.join(&dir).join(format!("{stem}.en.srt")).is_file() && w.root.join(&dir).join(format!("{stem}.de.auto.vtt")).is_file());
     assert!(!w.config.work_root.join(A).exists(), "the scratch goes");
 
-    // All there now: the next refresh asks for nothing.
+    // All there now: the next refresh asks again, and the same tracks change nothing.
     let fake = Fake::default().answer(A, answer());
     w.refresh(&fake, &[A]);
-    assert!(fake.sub_calls.borrow().is_empty());
+    assert_eq!(fake.sub_calls.borrow().len(), 1, "asked again");
+    assert!(w.store().history(&vid(A)).expect("history").iter().all(|h| h.changes.subtitles.is_none()));
+
+    // YouTube edited them: the new versions replace the stored ones, the old ones are kept and named.
+    let fake = Fake { sub_text: Some("hello, edited"), ..Fake::default() }.answer(A, answer());
+    let (_, events) = w.refresh(&fake, &[A]);
+    assert!(
+        events.iter().any(
+            |e| matches!(e, Event::Note { text, .. } if text == "subtitles changed on YouTube: de.auto, en (the old versions are kept)")
+        ),
+        "{events:?}"
+    );
+    let dir = w.root.join(&dir);
+    let kept: Vec<String> = std::fs::read_dir(&dir)
+        .expect("dir")
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.contains(".was-") && n.ends_with(".json3.zst"))
+        .collect();
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert!(std::fs::read_to_string(dir.join(format!("{stem}.en.srt"))).expect("srt").contains("hello, edited"));
+    let (entry, _) = Library::new(&w.root).read_one(&dir.file_name().expect("name").to_string_lossy(), &stem).expect("entry");
+    assert_eq!(entry.subtitles.len(), 2, "the kept versions are not tracks: {:?}", entry.subtitles);
+    let line = entry.history.last().expect("a history line");
+    let mut named = line.changes.subtitles.clone().expect("subtitles named");
+    named.sort();
+    let mut kept = kept;
+    kept.sort();
+    assert_eq!(named, kept);
+}
+
+#[test]
+fn a_refresh_rations_subtitles_and_deep_comment_passes() {
+    let mut w = World::new(&[(A, false), (B, false)]);
+    assert_eq!(w.run(&Fake::default(), &Stop::new()).0, RunEnd::Drained);
+    w.config.settings.subtitle_langs = vec!["en".into()];
+    w.config.refresh.subtitles_per_night = 1;
+    w.config.settings.comments.deep_max = 5000;
+    w.config.settings.comments.deep_per_night = 1;
+    w.config.settings.comments.deep_after_days = 0;
+    let answer = |id: &str| {
+        let mut j = info_json(id, "not_live");
+        j["subtitles"] = serde_json::json!({"en": [{"ext": "json3"}]});
+        Ok(j)
+    };
+    let fake = Fake::default().answer(A, answer(A)).answer(B, answer(B));
+    w.refresh(&fake, &[A, B]);
+    assert_eq!(fake.sub_calls.borrow().len(), 1, "one subtitle fetch per night");
+    let deep = fake.comment_caps.borrow().iter().filter(|c| c.is_some()).count();
+    assert_eq!(deep, 1, "one deep pass per night: {:?}", fake.comment_caps.borrow());
 }
 
 #[test]
@@ -631,6 +682,7 @@ fn the_deep_comment_pass_waits_until_the_video_has_settled() {
         subtitles: Vec::new(),
         has_comments: true,
         has_live_chat: false,
+        imported_from: None,
         state: UserState { keep: tubekeep_core::Keep::Archive, added_at: "2024-05-03T00:00:00Z".into(), comments_deep_at: None },
         history: Vec::new(),
     };
@@ -643,6 +695,10 @@ fn the_deep_comment_pass_waits_until_the_video_has_settled() {
     assert!(!crate::refresh::deep_comments_due(&done, &limits, day("2025-01-01")), "once");
     let off = tubekeep_core::CommentLimits { max: 0, ..limits.clone() };
     assert!(!crate::refresh::deep_comments_due(&e, &off, day("2025-01-01")), "comments off");
+    let imported = Entry { imported_from: Some("tubearchivist".into()), ..e.clone() };
+    assert!(!crate::refresh::deep_comments_due(&imported, &limits, day("2025-01-01")), "TA's comments stay as they came");
+    let wanted = tubekeep_core::CommentLimits { deep_imported: true, ..limits.clone() };
+    assert!(crate::refresh::deep_comments_due(&imported, &wanted, day("2025-01-01")), "unless asked for");
 }
 
 // ---- subscriptions ---------------------------------------------------------------------------------------
@@ -852,6 +908,7 @@ fn transcripts_follow_the_files() {
         subtitles: vec![tubekeep_files::SubtitleFile { lang: "en".into(), auto: true, original_ext: "json3".into(), converted: true }],
         has_comments: false,
         has_live_chat: false,
+        imported_from: None,
         state: UserState { keep: Keep::Archive, added_at: "2026-12-07T00:00:00Z".into(), comments_deep_at: None },
         history: Vec::new(),
     };

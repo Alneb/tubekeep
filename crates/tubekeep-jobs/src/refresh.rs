@@ -5,6 +5,12 @@
 //!   checked, sized like TA's `(n / interval_days + 1) · 1.2`.
 //! - [`refresh`] walks them one at a time with the download runner's pause (TA's `rand_sleep`: 10 s ± 50 %),
 //!   so a refresh is never a burst. A bot wall or a rate limit ends the run at once, like a download.
+//! - The costly extras are rationed per run, youngest videos first (the ladder comes before the slice): at most
+//!   [`CommentLimits::deep_per_night`] deeper comment passes and [`Schedule::subtitles_per_night`] subtitle
+//!   fetches. Whatever is left over waits for the next nights; a run is never a burst of comment pages.
+//! - **Subtitles are fetched again**, not only the missing ones: YouTube edits them (auto captions are
+//!   regenerated, people fix their tracks, most of it while a video is young). A track that changed replaces the
+//!   stored one, whose old version is kept (`<stem>.was-<stamp>.<label>.<ext>.zst`, named in the history).
 //!
 //! **"Gone" is never decided on one answer.** TA marks a video inactive on any failed extract, so a
 //! throttled night empties the "active" list. Here a gone answer is only a [`Suspect`]; it becomes history
@@ -34,18 +40,33 @@ pub struct Schedule {
     /// A video the index holds as gone is looked at again once its last check is this old: two answers a day
     /// apart can both be wrong (an outage, a region block, TA's import), and a video that comes back is believed.
     pub gone_days: u32,
+    /// At most this many videos per run get their subtitles fetched again (each wanted track is one request,
+    /// 2 s apart). The ladder comes first, so young videos, whose tracks change most, are never left out; the
+    /// default covers the daily slice of a library of ~4,500 videos, so every video's tracks are looked at again
+    /// once per `interval_days`.
+    pub subtitles_per_night: usize,
 }
 
 impl Default for Schedule {
     fn default() -> Schedule {
-        Schedule { ladder_days: vec![1, 7, 30], interval_days: 90, recheck: Duration::from_secs(20 * 3600), gone_days: 7 }
+        Schedule {
+            ladder_days: vec![1, 7, 30],
+            interval_days: 90,
+            recheck: Duration::from_secs(20 * 3600),
+            gone_days: 7,
+            subtitles_per_night: 60,
+        }
     }
 }
 
 /// Is the deeper comment pass due for `entry` at `now`? Once per video, at the first refresh at least
-/// `deep_after_days` after publication (or after the download, when the upload date is unknown).
+/// `deep_after_days` after publication (or after the download, when the upload date is unknown). A video
+/// imported from TA only when [`CommentLimits::deep_imported`] says so.
 pub fn deep_comments_due(entry: &Entry, limits: &CommentLimits, now: i64) -> bool {
     if limits.max == 0 || limits.deep_max == 0 || entry.state.comments_deep_at.is_some() || entry.info.live_now {
+        return false;
+    }
+    if entry.imported_from.is_some() && !limits.deep_imported {
         return false;
     }
     let since = entry
@@ -129,6 +150,12 @@ pub(crate) fn day_start(date: &str) -> Option<i64> {
 }
 
 /// What one refresh decided.
+/// What is left of a run's ration of costly extras.
+struct Budget {
+    deep: u32,
+    subtitles: usize,
+}
+
 enum Outcome {
     Done,
     Skipped,
@@ -151,6 +178,7 @@ pub fn refresh(
     let (mut done, mut failed, mut waiting) = (0, 0, 0);
     emit(Event::RunStarted { pending: ids.len() });
     let mut end = RunEnd::Drained;
+    let mut budget = Budget { deep: config.settings.comments.deep_per_night, subtitles: config.refresh.subtitles_per_night };
     for (i, id) in ids.iter().enumerate() {
         if i > 0 {
             let pause = jitter.pause(config.pause);
@@ -164,7 +192,7 @@ pub fn refresh(
             end = RunEnd::Stopped;
             break;
         }
-        match one(store, library, sources, config, id, emit)? {
+        match one(store, library, sources, config, id, &mut budget, emit)? {
             Outcome::Done => done += 1,
             Outcome::Skipped => failed += 1,
             Outcome::Waiting => waiting += 1,
@@ -184,6 +212,7 @@ fn one(
     sources: &dyn Sources,
     config: &Config,
     id: &VideoId,
+    budget: &mut Budget,
     emit: &mut dyn FnMut(Event),
 ) -> Result<Outcome, JobError> {
     let skip = |emit: &mut dyn FnMut(Event), error: String| {
@@ -206,7 +235,10 @@ fn one(
     let now = unix_now();
 
     let limits = &config.settings.comments;
-    let deep = deep_comments_due(&entry, limits, now);
+    let deep = deep_comments_due(&entry, limits, now) && budget.deep > 0;
+    if deep {
+        budget.deep -= 1;
+    }
     let pass = deep.then_some(CommentPass { limits, cap: limits.deep_max, known: entry.info.comment_count });
     let mut fetched = sources.metadata(id, pass);
     let mut deep_done = deep;
@@ -257,12 +289,26 @@ fn one(
                     Err(e) => emit(Event::Note { id: id.clone(), text: format!("comments not merged: {e}") }),
                 }
             }
-            match missing_subtitles(store, library, sources, config, &refreshed, &probe) {
-                Ok(Some(next)) => refreshed = next,
+            let subtitles = if budget.subtitles > 0 {
+                budget.subtitles -= 1;
+                fetch_subtitles(store, library, sources, config, &refreshed, &probe)
+            } else {
+                Ok(None)
+            };
+            match subtitles {
+                Ok(Some((next, replaced))) => {
+                    if !replaced.is_empty() {
+                        emit(Event::Note {
+                            id: id.clone(),
+                            text: format!("subtitles changed on YouTube: {} (the old versions are kept)", replaced.join(", ")),
+                        });
+                    }
+                    refreshed = next;
+                }
                 Ok(None) => {}
                 Err(e) => {
                     let stop = e.retry();
-                    emit(Event::Note { id: id.clone(), text: format!("missing subtitles not fetched: {e}") });
+                    emit(Event::Note { id: id.clone(), text: format!("subtitles not fetched: {e}") });
                     // A rate limit or a broken setup ends the run like any other call would.
                     match stop {
                         Retry::FixSetup => return Ok(Outcome::End(RunEnd::NeedsFix { message: e.to_string() })),
@@ -322,21 +368,19 @@ fn one(
     Ok(Outcome::Done)
 }
 
-/// The subtitles the settings want that the video lacks (new ones by people, newly wanted languages), fetched from
-/// the refresh's own JSON: no second page load. `Some(entry)` when tracks were added.
-fn missing_subtitles(
+/// Every subtitle track the settings want that YouTube serves for the video, fetched from the refresh's own
+/// JSON (no second page load): tracks the video lacks are added, tracks YouTube changed replace the stored
+/// ones, whose old versions are kept. `Some((entry, replaced labels))` when anything was written.
+fn fetch_subtitles(
     store: &Store,
     library: &Library,
     sources: &dyn Sources,
     config: &Config,
     entry: &Entry,
     probe: &tubekeep_ytdlp::Probe,
-) -> Result<Option<Entry>, YtError> {
+) -> Result<Option<(Entry, Vec<String>)>, YtError> {
     let mut plan = DownloadPlan::new(&probe.info, config.settings.clone());
-    let have = |lang: &str, auto: bool| entry.subtitles.iter().any(|t| t.lang == lang && (auto || !t.auto));
-    plan.manual_langs.retain(|l| l != "live_chat" && !have(l, false));
-    // An automatic track is stored without `-orig`; any track in its language (by people too) is enough.
-    plan.auto_langs.retain(|l| !have(l.trim_end_matches("-orig"), true));
+    plan.manual_langs.retain(|l| l != "live_chat");
     if plan.manual_langs.is_empty() && plan.auto_langs.is_empty() {
         return Ok(None);
     }
@@ -347,15 +391,16 @@ fn missing_subtitles(
         .map_err(|e| YtError::Io(format!("{}: {e}", saved.display())))?;
     plan.info_json = Some(saved);
     let fetched = sources.subtitles(&plan, &work);
-    let added = fetched.and_then(|()| library.add_subtitles(entry, &work, &plan.auto_langs).map_err(|e| YtError::Io(e.to_string())));
+    let updated = fetched
+        .and_then(|()| library.update_subtitles(entry, &work, &plan.auto_langs, &now_rfc3339()).map_err(|e| YtError::Io(e.to_string())));
     let _ = std::fs::remove_dir_all(&work);
-    let (labels, _) = added?;
-    if labels.is_empty() {
+    let up = updated?;
+    if up.added.is_empty() && up.replaced.is_empty() {
         return Ok(None);
     }
     let (next, _) = library.read_one(&entry.channel_dir, &entry.stem).map_err(|e| YtError::Io(e.to_string()))?;
     store.upsert(&next).map_err(|e| YtError::Io(e.to_string()))?;
-    Ok(Some(next))
+    Ok(Some((next, up.replaced)))
 }
 
 /// "subtitles added: es, fr.auto" when the refresh brought tracks.

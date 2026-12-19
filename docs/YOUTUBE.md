@@ -75,7 +75,9 @@ was not the same:
   Fixed: `--cache-dir` in the library.
 - **Refresh of the imported library.** A video imported from TA has no record of a deep comment pass, so the first
   refresh of each one fetches up to `comments.deep_max` comments (5,000 by default): ~47 videos a night with the
-  default slice. TA's reindex re-fetched comments too, but this came on top, all at once after the import.
+  default slice. TA's reindex re-fetched comments too, but this came on top, all at once after the import. The
+  server's log agrees: the first night's refresh ran 45 minutes, and the next download met the bot wall. Fixed:
+  imported videos skip the deeper pass (`comments.deep_imported`), and a run does at most `deep_per_night` (2).
 - **The error was read too eagerly**: a bot-wall *warning* from one of yt-dlp's clients was taken as the cause.
 
 YouTube's verdict is about the address and the session, and it fades on its own over hours to days. To get past it

@@ -338,6 +338,10 @@
       <input class="tk-input tk-num" type="number" min="0" max="500000" step="1000" bind:value={c.deep_max} /></div>
     <div class="tk-setting"><span>Deeper pass after <span class="tk-sub">(days after publication)</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="3650" bind:value={c.deep_after_days} /></div>
+    <div class="tk-setting"><span>Deeper passes per night <span class="tk-sub">(youngest videos first; the rest wait for the next nights)</span></span>
+      <input class="tk-input tk-num" type="number" min="0" max="1000" bind:value={c.deep_per_night} /></div>
+    <div class="tk-setting"><span>Deeper pass for videos imported from TubeArchivist <span class="tk-sub">(off: TA's comments stay as they came)</span></span>
+      <input type="checkbox" bind:checked={c.deep_imported} aria-label="Deeper pass for imported videos" /></div>
     <div class="tk-setting"><span>Pause between requests <span class="tk-sub">(ms; slower is kinder to rate limits)</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="60000" step="100" bind:value={c.pause_ms} /></div>
     <div class="tk-setting"><span>Order</span>
