@@ -161,7 +161,9 @@ pub struct User {
 fn scope_allows(scope: TokenScope, method: &Method, path: &str) -> bool {
     match scope {
         TokenScope::Full => true,
-        TokenScope::Queue => matches!((method.as_str(), path), ("GET" | "POST", "/api/v1/queue") | ("GET", "/api/v1/tasks" | "/api/v1/me" | "/api/v1/stats")),
+        TokenScope::Queue => {
+            matches!((method.as_str(), path), ("GET" | "POST", "/api/v1/queue") | ("GET", "/api/v1/tasks" | "/api/v1/me" | "/api/v1/stats"))
+        }
     }
 }
 

@@ -27,7 +27,8 @@ impl Indexer {
                 while rx.try_recv().is_ok() {}
                 busy.store(true, Ordering::SeqCst);
                 let store = Store::open(&db).map_err(|e| format!("{}: {e}", db.display()));
-                let result = store.as_ref().map_err(Clone::clone).and_then(|store| tubekeep_jobs::index_transcripts(&library, store, &|| false));
+                let result =
+                    store.as_ref().map_err(Clone::clone).and_then(|store| tubekeep_jobs::index_transcripts(&library, store, &|| false));
                 busy.store(false, Ordering::SeqCst);
                 if let Ok(store) = &store {
                     match crate::media::warm(&library, store, &|| false) {
