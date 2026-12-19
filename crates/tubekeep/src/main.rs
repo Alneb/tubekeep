@@ -196,6 +196,7 @@ const USAGE: &str = "usage:
   tubekeep ta-import <dump folder> --media <dir> [--cache <dir>] [--copy] [--dry-run] [--watched-by <user>]… [--no-settings]
   tubekeep jellyfin users | sync [--dry-run]   watched state both ways (env TUBEKEEP_JELLYFIN_TOKEN; config jellyfin.*)
 options: --library DIR (env TUBEKEEP_LIBRARY) --db FILE --cookies FILE
+         env TUBEKEEP_STATE=DIR: the index and the caches on a fast disk (moved there on first start)
          --js-runtime quickjs[:path]|deno[:path]|node[:path] --no-fetch-solver";
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Command, Options), String> {
@@ -418,6 +419,54 @@ fn parse_runtime(s: &str) -> Result<JsRuntime, String> {
     }
 }
 
+/// With `TUBEKEEP_STATE` set for the first time, the index moves there from the library: a consistent copy
+/// (`VACUUM INTO`, with what the WAL held), then the old file is renamed `index.db.moved` and a note says where
+/// it went, so tubekeep started later without the variable refuses to begin again on an empty index. The caches
+/// start empty in the new place (they fill themselves). Nothing is deleted.
+fn adopt_state(opts: &Options) -> Result<(), String> {
+    if opts.db.is_some() {
+        return Ok(()); // --db names the index itself
+    }
+    adopt_state_in(&opts.lib())
+}
+
+fn adopt_state_in(lib: &Library) -> Result<(), String> {
+    let note = lib.moved_note();
+    if !lib.state_elsewhere() {
+        if let Ok(to) = std::fs::read_to_string(&note) {
+            return Err(format!(
+                "the index moved to {} ({} says so): set {}={} (or move it back and delete that note)",
+                to.trim(),
+                note.display(),
+                tubekeep_files::STATE_ENV,
+                std::path::Path::new(to.trim()).parent().map(|p| p.display().to_string()).unwrap_or_default()
+            ));
+        }
+        return Ok(());
+    }
+    let (new, old) = (lib.index_db(), lib.library_index_db());
+    if new.exists() || !old.exists() {
+        return Ok(());
+    }
+    let dir = lib.state_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    eprintln!("[state] moving the index from {} to {}", old.display(), new.display());
+    {
+        let store = Store::open(&old).map_err(|e| format!("{}: {e}", old.display()))?;
+        store.backup_to(&new).map_err(|e| format!("copying the index to {}: {e}", new.display()))?;
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let from = PathBuf::from(format!("{}{suffix}", old.display()));
+        if from.exists() {
+            let to = PathBuf::from(format!("{}.moved{suffix}", old.display()));
+            std::fs::rename(&from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
+        }
+    }
+    std::fs::write(&note, format!("{}\n", new.display())).map_err(|e| format!("{}: {e}", note.display()))?;
+    eprintln!("[state] done; the old index is kept as {}.moved", old.display());
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let (cmd, opts) = match parse_args(std::env::args().skip(1)) {
         Ok(x) => x,
@@ -426,6 +475,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if !matches!(cmd, Command::Help)
+        && let Err(e) = adopt_state(&opts)
+    {
+        eprintln!("tubekeep: {e}");
+        return ExitCode::from(1);
+    }
     let result = match cmd {
         Command::Help => {
             println!("{USAGE}");
@@ -1291,5 +1346,32 @@ mod tests {
         assert_eq!(human(1536), "1.5 KiB");
         assert_eq!(clock(19), "0:19");
         assert_eq!(clock(3725), "1:02:05");
+    }
+
+    #[test]
+    fn the_index_moves_to_the_state_folder_once_and_safely() {
+        let base = std::env::temp_dir().join(format!("tubekeep-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, state) = (base.join("library"), base.join("ssd"));
+        std::fs::create_dir_all(root.join(".tubekeep")).expect("dirs");
+        let at_home = Library::with_state(&root, root.join(".tubekeep"));
+        let old = Store::open(&at_home.index_db()).expect("old index");
+        old.user_add("someone", "hash", true, "2026-12-19T00:00:00Z").expect("a user");
+        drop(old);
+
+        let moved = Library::with_state(&root, &state);
+        adopt_state_in(&moved).expect("moved");
+        let new = Store::open(&moved.index_db()).expect("new index");
+        assert_eq!(new.users().expect("users").len(), 1, "what the old index held is there");
+        assert!(!moved.library_index_db().exists() && root.join(".tubekeep/index.db.moved").exists(), "the old one is kept, renamed");
+        adopt_state_in(&moved).expect("a second start changes nothing");
+
+        // Started without the variable: refused, never a fresh empty index.
+        let plain = Library::new(&root);
+        if !plain.state_elsewhere() {
+            let e = adopt_state_in(&plain).expect_err("refused");
+            assert!(e.contains("TUBEKEEP_STATE") && e.contains("ssd"), "{e}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

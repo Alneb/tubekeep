@@ -113,24 +113,56 @@ pub type Notes = Vec<String>;
 
 pub struct Library {
     pub root: PathBuf,
+    /// Where the index and the caches live: `TUBEKEEP_STATE` (a fast disk), else `<root>/.tubekeep`.
+    state: Option<PathBuf>,
 }
+
+/// The environment variable naming the state folder: the index database (and its daily copies) and every cache,
+/// read on every page and every yt-dlp call, so it belongs on a fast disk. The library keeps the media, the
+/// sidecars and its portable records (settings, cookies, playlists, the state export).
+pub const STATE_ENV: &str = "TUBEKEEP_STATE";
 
 impl Library {
     pub fn new(root: impl Into<PathBuf>) -> Library {
-        Library { root: root.into() }
+        let state = std::env::var_os(STATE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from);
+        Library { root: root.into(), state }
+    }
+
+    /// A library whose state folder is `state` (tests, and callers that do not read the environment).
+    pub fn with_state(root: impl Into<PathBuf>, state: impl Into<PathBuf>) -> Library {
+        Library { root: root.into(), state: Some(state.into()) }
+    }
+
+    /// The state folder: the index database, its daily copies and the caches.
+    pub fn state_dir(&self) -> PathBuf {
+        self.state.clone().unwrap_or_else(|| self.root.join(".tubekeep"))
+    }
+
+    /// Is the state folder somewhere else than the library's own `.tubekeep`?
+    pub fn state_elsewhere(&self) -> bool {
+        self.state.is_some()
+    }
+
+    /// The library's old index after it moved to the state folder (`index.db.moved`), and the note that says where.
+    pub fn moved_note(&self) -> PathBuf {
+        self.own("index-moved.txt")
     }
 
     /// tubekeep's own folder inside the library (`.tubekeep/`): the index, the run lock, scratch space.
     fn own(&self, rel: &str) -> PathBuf {
         self.root.join(".tubekeep").join(rel)
     }
-    /// Small copies of the thumbnails for the grids (`.tubekeep/cache/thumbs/`): made on first request, safe
+    /// Small copies of the thumbnails for the grids (`<state>/cache/thumbs/`): made on first request, safe
     /// to delete, never backed up.
     pub fn thumb_cache(&self) -> PathBuf {
-        self.own("cache/thumbs")
+        self.state_dir().join("cache/thumbs")
     }
-    /// The default index database.
+    /// The default index database (`<state>/index.db`; its daily copies go beside it, in `backups/`).
     pub fn index_db(&self) -> PathBuf {
+        self.state_dir().join("index.db")
+    }
+    /// Where the index was before a state folder was set (`<library>/.tubekeep/index.db`).
+    pub fn library_index_db(&self) -> PathBuf {
         self.own("index.db")
     }
     /// The cookies file yt-dlp uses when it exists (uploaded in Settings → Cookies, or put there by hand).
@@ -139,11 +171,11 @@ impl Library {
     }
     /// yt-dlp's cache (player script, solved challenges): kept between calls, as a browser keeps it.
     pub fn ytdlp_cache_dir(&self) -> PathBuf {
-        self.own("yt-dlp-cache")
+        self.state_dir().join("yt-dlp-cache")
     }
     /// tubekeep's own short-lived cookie jar, used when there is no cookies file.
     pub fn session_cookies_path(&self) -> PathBuf {
-        self.own("session-cookies.txt")
+        self.state_dir().join("session-cookies.txt")
     }
     /// One runner (download, refresh or scan) per library holds this lock.
     pub fn run_lock(&self) -> PathBuf {

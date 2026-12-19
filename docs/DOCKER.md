@@ -32,6 +32,13 @@ podman exec -it tubekeep tubekeep user add <name> --admin   # the first account
 ## Updating yt-dlp
 
 YouTube changes often, and yt-dlp follows within days. Like TubeArchivist's `TA_AUTO_UPDATE_YTDLP`, set
+**`TUBEKEEP_STATE=/state`** (with `-v /ssd/tubekeep:/state`) puts the index database, its daily copies and every
+cache (thumbnails, yt-dlp's cache and its updated copy, the session cookie jar) on a fast disk; the library keeps
+the media, the sidecars and its portable records (settings, cookies, playlists, the state export). Without it they
+live in `<library>/.tubekeep`. The first start with it set moves the index there (a consistent copy; the old file
+is kept as `index.db.moved`, and a note makes tubekeep refuse to start later without the variable rather than
+begin on an empty index).
+
 **`TUBEKEEP_YTDLP_UPDATE=release`** (or `nightly` for pre-releases) and the server installs the newest yt-dlp,
 with its challenge solver, at start and then once a day:
 

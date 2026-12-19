@@ -1,7 +1,7 @@
 #!/bin/sh
 # yt-dlp as tubekeep runs it: the updated copy in the library when there is one (tubekeep-ytdlp-update),
 # else the image's own.
-d="${TUBEKEEP_LIBRARY:-/library}/.tubekeep/yt-dlp/current"
+d="${TUBEKEEP_STATE:-${TUBEKEEP_LIBRARY:-/library}/.tubekeep}/yt-dlp/current"
 if [ -d "$d/yt_dlp" ]; then
   PYTHONPATH="$d${PYTHONPATH:+:$PYTHONPATH}" exec /opt/tools/bin/python -m yt_dlp "$@"
 fi

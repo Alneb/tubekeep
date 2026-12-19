@@ -1,7 +1,7 @@
 {
   "license": "AGPL-3.0-or-later",
   "name": "tubekeep-web",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "The web UI built into tubekeep",
   "private": true,
   "type": "module",

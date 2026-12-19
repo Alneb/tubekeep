@@ -6,7 +6,7 @@
 # the previous copy, or the image's, stays in use.
 set -eu
 mode="${1:-release}"
-base="${TUBEKEEP_LIBRARY:-/library}/.tubekeep/yt-dlp"
+base="${TUBEKEEP_STATE:-${TUBEKEEP_LIBRARY:-/library}/.tubekeep}/yt-dlp"
 case "$mode" in
   release) pre="" ;;
   nightly) pre="--pre" ;;
