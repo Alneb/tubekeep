@@ -60,14 +60,27 @@ The extension never talks to YouTube or anyone else: only to the server you set.
 
 ## Install
 
-From the source (until it is published in the browsers' stores):
+Each GitHub release carries the extension: `tubekeep-extension-<version>.zip` (any browser) and, when the
+release was signed, `tubekeep-firefox-<version>.xpi` (Firefox and its forks, signed by Mozilla). Every install
+below is permanent unless it says otherwise.
 
-- **Chrome / Chromium / Edge**: `chrome://extensions` → *Developer mode* → *Load unpacked* → the `extension/`
-  folder.
-- **Firefox** (121 or newer): `about:debugging#/runtime/this-firefox` → *Load Temporary Add-on* → `extension/
-  manifest.json` (temporary: gone at restart). A permanent install needs the add-on signed by Mozilla
-  (`web-ext sign`, unlisted is enough).
-- A zip for either: `cd extension && zip -r ../tubekeep-extension.zip .`
+- **Chrome / Chromium / Edge**: unpack the zip somewhere it can stay, `chrome://extensions` → *Developer mode* →
+  *Load unpacked* → that folder. It survives restarts; Chrome reminds you now and then that a developer-mode
+  extension is on. Updating = replace the folder's contents, then *Reload* on the extension's card.
+- **Firefox** (140 or newer): open the signed `.xpi` (drag it onto a window, or *Add-ons* → ⚙ → *Install Add-on
+  From File*). Unsigned, the release Firefox only takes it as a temporary add-on (`about:debugging` → *Load
+  Temporary Add-on*, gone at restart).
+- **Zen, LibreWolf and other Firefox forks**: the signed `.xpi` the same way. Forks that honour
+  `xpinstall.signatures.required = false` in `about:config` (Zen and LibreWolf do; Firefox release ignores it)
+  also install the unsigned zip permanently: *Install Add-on From File* → the zip.
+- From the source: `npx web-ext build --source-dir extension` makes the same zip.
+
+**Signing** (for the `.xpi`): Mozilla signs *unlisted* add-ons for self-distribution automatically, in minutes,
+and never lists them on addons.mozilla.org. With an addons.mozilla.org account, create API credentials
+(Developer Hub → *Manage API Keys*) and store them as the repository's Actions secrets `AMO_JWT_ISSUER` and
+`AMO_JWT_SECRET`; the release workflow then signs every `v*` tag. Without them a release carries only the zip.
+The manifest's version must equal the tag (the workflow checks), and Mozilla signs each version once: bump
+`extension/manifest.json` with every release.
 
 Then the options page opens from the popup: set the address you open tubekeep at, *Save and check*, allow the
 permission. "Connected as …" means it works; "Sign in …" means open tubekeep once in this browser.
