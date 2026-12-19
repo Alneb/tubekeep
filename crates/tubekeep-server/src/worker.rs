@@ -55,6 +55,10 @@ pub struct Status {
     pub queued: usize,
     pub current: Option<Current>,
     pub last_end: Option<RunEnd>,
+    /// Unix seconds: when `last_end` happened (the UI says "2 hours ago").
+    pub last_end_at: Option<i64>,
+    /// Which task that was.
+    pub last_end_task: Option<TaskKind>,
     /// Unix seconds: no task starts before this (YouTube throttled the last run).
     pub blocked_until: Option<i64>,
     /// The last problem outside a run (lock held by the CLI, index unreadable…).
@@ -245,6 +249,8 @@ impl Shared {
                     st.blocked_until = Some(until);
                 }
                 st.last_end = Some(end);
+                st.last_end_at = Some(unix_now());
+                st.last_end_task = Some(kind);
             }
             Err(e) => {
                 eprintln!("[runner] {kind:?} failed: {e}");

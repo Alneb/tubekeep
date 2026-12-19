@@ -137,10 +137,15 @@ pub fn classify(stderr: &str) -> YtError {
     if has(&["has been removed", "video unavailable", "no longer available", "account associated with this video has been terminated"]) {
         return YtError::Unavailable(Availability::Deleted);
     }
-    if has(&["confirm your age", "inappropriate for some users"]) {
+    // The sign-in walls count only when yt-dlp gave up on them (an ERROR line). One client of several meeting
+    // the bot wall is a WARNING while another client carries on; read as the cause, it would stop the whole
+    // runner over a failure that was really something else (a 403, a timeout).
+    let errors: String = lower.lines().filter(|l| l.trim_start().starts_with("error:")).collect::<Vec<_>>().join("\n");
+    let error_has = |needles: &[&str]| needles.iter().any(|n| errors.contains(n));
+    if error_has(&["confirm your age", "inappropriate for some users"]) {
         return YtError::NeedsCookies(CookieReason::AgeRestricted);
     }
-    if has(&["not a bot", "sign in to confirm"]) {
+    if error_has(&["not a bot", "sign in to confirm"]) {
         return YtError::NeedsCookies(CookieReason::BotCheck);
     }
     if has(&["http error 429", "too many requests"]) {
@@ -207,6 +212,11 @@ mod tests {
             YtError::Offline(_)
         ));
         assert_eq!(classify("WARNING: x\nERROR: something new\n"), YtError::Other("ERROR: something new".into()));
+        // One client met the bot wall (a warning), another went on, and the download died of something else:
+        // not a bot check, the runner must not stop for it.
+        let mixed = "WARNING: [youtube] abc: tv_samsung client: Sign in to confirm you’re not a bot\n\
+                     ERROR: unable to download video data: HTTP Error 403: Forbidden";
+        assert_eq!(classify(mixed), YtError::Other("ERROR: unable to download video data: HTTP Error 403: Forbidden".into()));
     }
 
     #[test]

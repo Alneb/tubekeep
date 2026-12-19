@@ -134,6 +134,10 @@ impl Library {
     pub fn cookies_path(&self) -> PathBuf {
         self.own("cookies.txt")
     }
+    /// yt-dlp's cache (player script, solved challenges): kept between calls, as a browser keeps it.
+    pub fn ytdlp_cache_dir(&self) -> PathBuf {
+        self.own("yt-dlp-cache")
+    }
     /// tubekeep's own short-lived cookie jar, used when there is no cookies file.
     pub fn session_cookies_path(&self) -> PathBuf {
         self.own("session-cookies.txt")

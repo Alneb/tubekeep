@@ -2,7 +2,7 @@
 //! (`yt-dlp -J --flat-playlist`; TA's `extract_flat` with `playlist_items`). One request per page of entries,
 //! where opening every video would cost one per video. The runner opens each video anyway when it downloads it.
 
-use crate::{YtDlp, YtError, classify};
+use crate::{YtDlp, YtError};
 use serde_json::Value;
 use tubekeep_core::{ChannelId, VideoId};
 
@@ -90,22 +90,21 @@ impl YtDlp {
         if cap == Some(0) {
             return Ok(Listing::default());
         }
-        let mut c = self.command();
-        c.args(["-J", "--flat-playlist"]);
+        let mut args: Vec<String> = vec!["-J".into(), "--flat-playlist".into()];
         if let Some(n) = cap {
-            c.args(["--playlist-items", &format!("1:{n}")]);
+            args.extend(["--playlist-items".into(), format!("1:{n}")]);
         }
         if let Some(ck) = self.cookie_file() {
-            c.arg("--cookies").arg(ck);
+            args.extend(["--cookies".into(), ck.display().to_string()]);
         }
-        c.arg(url);
-        let out = c.output().map_err(|e| YtError::NotInstalled(format!("{}: {e}", self.program.display())))?;
+        args.push(url.to_owned());
+        let out = self.command_with(args).output().map_err(|e| YtError::NotInstalled(format!("{}: {e}", self.program.display())))?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() {
             if stderr.contains("does not have a") && stderr.contains(" tab") {
                 return Ok(Listing::default());
             }
-            return Err(classify(&stderr));
+            return Err(crate::failed(&format!("list {url}"), &stderr));
         }
         let json: Value = serde_json::from_slice(&out.stdout)
             .map_err(|e| YtError::BadOutput(format!("yt-dlp --flat-playlist did not print JSON: {e}")))?;

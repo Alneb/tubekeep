@@ -119,7 +119,7 @@ test("knows a video link from a channel or a foreign one", () => {
 });
 
 // ── the browser extension's pure helpers (extension/lib.js) ──
-import { addOutcome, judge, serverOrigin } from "../../extension/lib.js";
+import { addOutcome, cookiesFile, judge, serverOrigin, signedIn } from "../../extension/lib.js";
 
 test("the server's address, however it is typed", () => {
   assert.equal(serverOrigin("tube.example"), "https://tube.example");
@@ -146,4 +146,14 @@ test("an add's answer in words", () => {
   assert.match(addOutcome({ queued: [], skipped: [{ target: "x", reason: "channels and playlists arrive with subscriptions" }] }).text, /^Not added: channels/);
   assert.equal(addOutcome({ queued: [], skipped: [{ target: "x", reason: "already in the queue" }] }, "watch-later").text, "Already in the queue. It is on your Watch later list.");
   assert.match(addOutcome({ queued: ["x"], skipped: [], run_refused: "YouTube asked to slow down" }, "watch-later").text, /Watch later list\. Not started yet/);
+});
+
+test("YouTube's cookies as a Netscape file yt-dlp reads", () => {
+  const c = (domain, name, extra = {}) => ({ domain, name, value: "v", path: "/", secure: true, expirationDate: 1900000000.5, ...extra });
+  const file = cookiesFile([c(".youtube.com", "VISITOR_INFO1_LIVE"), c("www.youtube.com", "PREF", { secure: false, expirationDate: undefined }), c(".google.com", "SID")]);
+  const lines = file.trim().split("\n");
+  assert.equal(lines[0], "# Netscape HTTP Cookie File");
+  assert.deepEqual(lines.slice(3), [".youtube.com\tTRUE\t/\tTRUE\t1900000000\tVISITOR_INFO1_LIVE\tv", "www.youtube.com\tFALSE\t/\tFALSE\t0\tPREF\tv"], "google.com's are not sent");
+  assert.equal(signedIn([c(".youtube.com", "VISITOR_INFO1_LIVE")]), false);
+  assert.equal(signedIn([c(".youtube.com", "__Secure-3PAPISID")]), true);
 });

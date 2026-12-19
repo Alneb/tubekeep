@@ -32,6 +32,7 @@
   let cookieText = $state("");
   let urlsText = $state(""); // notification URLs, one per line
   let jf = $state(null); // the Jellyfin sync's status (administrators)
+  let pot = $state(null); // the PO-token broker: is a browser lending its YouTube session (administrators)
   let jfNames = $state([]); // Jellyfin's user names, once it answered
   let jfReport = $state(null); // the last sync or dry run started here
   const hourOptions = Array.from({ length: 24 }, (_, h) => h);
@@ -72,18 +73,29 @@
   function say(area, text, bad = false) {
     msg = { ...msg, [area]: { text, bad } };
   }
+  // What could not be loaded, said at the top: a section that failed to load used to just not be there.
+  let loadErrors = $state([]);
   async function load() {
-    stats = await get("/stats").catch(() => null);
-    tokens = await get("/tokens").catch(() => []);
-    if (login && session.me?.admin) users = await get("/users").catch(() => []);
+    const errs = [];
+    const soft = (path, what, fallback) =>
+      get(path).catch((e) => {
+        errs.push(`${what}: ${e.message}`);
+        return fallback;
+      });
+    stats = await soft("/stats", "Library counts", null);
+    tokens = await soft("/tokens", "API tokens", []);
+    if (login && session.me?.admin) users = await soft("/users", "Accounts", []);
     if (session.me?.admin) {
-      lib = await get("/settings").catch(() => null);
+      lib = await soft("/settings", "The library's settings", null);
       if (lib) urlsText = lib.notifications.urls.join("\n");
-      cookies = await get("/settings/cookies").catch(() => null);
-      jf = await get("/jellyfin").catch(() => null);
+      cookies = await soft("/settings/cookies", "The cookies file", null);
+      pot = await get("/pot").catch(() => null); // an older server has no broker: nothing to say
+      jf = await soft("/jellyfin", "Jellyfin", null);
       // Not awaited: a Jellyfin that does not answer must not hold up the page (the request waits up to a minute).
-      if (jf?.token && lib?.jellyfin.url && !jfNames.length) get("/jellyfin/users").then((r) => (jfNames = r.users), () => {});
+      if (jf?.token && lib?.jellyfin.url && !jfNames.length)
+        get("/jellyfin/users").then((r) => (jfNames = r.users), (e) => say("jellyfin", `Jellyfin's users could not be listed: ${e.message}`, true));
     }
+    loadErrors = errs;
   }
   $effect(() => {
     load();
@@ -139,7 +151,7 @@
       ...(login ? [["accounts", "Accounts"]] : []),
       // In the page's order, so the marked entry moves down the list as the page scrolls.
       ["comments", "Comments"], ["subscriptions", "Subscriptions"], ["schedule", "Schedule"], ["notifications", "Notifications"],
-      ["jellyfin", "Jellyfin"], ["downloads", "Downloads"], ["cookies", "Cookies"], ["library", "Library"],
+      ["jellyfin", "Jellyfin"], ["downloads", "Downloads"], ["cookies", "Cookies, PO tokens"], ["library", "Library"],
     ] : []],
   ]);
   let body = $state();
@@ -181,6 +193,11 @@
   {/each}
 </nav>
 <div class="tk-settings-body" bind:this={body}>
+{#if loadErrors.length}
+  <div class="tk-alert" role="alert"><strong>Some settings could not be loaded; their sections are hidden.</strong>
+    {#each loadErrors as e}<div>{e}</div>{/each}
+    <div><button class="tk-btn" onclick={load}>Try again</button></div></div>
+{/if}
 
 <section class="tk-card-box tk-settings" id="appearance">
   <h3>Appearance</h3>
@@ -453,7 +470,7 @@
       <input type="checkbox" checked={lib.downloads.auto_captions_original_language} onchange={(e) => (lib.downloads.auto_captions_original_language = e.currentTarget.checked)} /></div>
     <div class="tk-setting"><span>Automatic captions also in <span class="tk-sub">(YouTube's translation, where no person wrote one; e.g. es, en, fr — each language is one more request)</span></span>
       <input class="tk-input" value={lib.downloads.auto_caption_langs.join(", ")} placeholder="none" onchange={(e) => (lib.downloads.auto_caption_langs = langList(e.currentTarget.value))} data-testid="caption-langs" /></div>
-    <div class="tk-setting"><span>PO token provider <span class="tk-sub">(bgutil HTTP server; needs its yt-dlp plugin)</span></span>
+    <div class="tk-setting"><span>PO token provider <span class="tk-sub">(a bgutil HTTP server of your own, e.g. the brainicism/bgutil-ytdlp-pot-provider container; the extension's tokens need none)</span></span>
       <input class="tk-input" value={lib.downloads.pot_provider_url ?? ""} placeholder="http://bgutil:4416" oninput={(e) => (lib.downloads.pot_provider_url = e.currentTarget.value.trim() || null)} /></div>
     <div class="tk-setting"><span></span><button class="tk-btn primary">Save</button></div>
     {#if msg.dl}<p class={msg.dl.bad ? "tk-error" : "tk-ok"}>{msg.dl.text}</p>{/if}
@@ -461,10 +478,17 @@
 {/if}
 {#if session.me?.admin && cookies}
   <form class="tk-card-box tk-settings" id="cookies" onsubmit={saveCookies}>
-    <h3>Cookies</h3>
-    <p class="tk-sub">A signed-in YouTube session lets yt-dlp past age gates and the “confirm you're not a bot” wall. Export
-      <code>cookies.txt</code> (Netscape format) from a private window signed in to a spare account. Without one, tubekeep keeps a
-      short-lived session of its own.</p>
+    <h3>Cookies and PO tokens</h3>
+    <p class="tk-sub">When YouTube asks to “confirm you're not a bot”, a browser can vouch for tubekeep. The easiest way is the
+      tubekeep browser extension's options: <b>Make PO tokens</b> (YouTube's own code in your browser makes a token whenever
+      yt-dlp needs one; with them yt-dlp also gets every format, AV1 and VP9 included) and <b>Send my YouTube cookies</b>.
+      Or upload a <code>cookies.txt</code> (Netscape format) here, exported from a private window signed in to a spare account.
+      Cookies alone make YouTube give fewer formats; without any, tubekeep keeps a short-lived session of its own.</p>
+    {#if pot}
+      <div class="tk-setting"><span>PO tokens from a browser: {#if pot.browser_ready}<b>a browser is standing by</b> ({pot.browser_user}){:else}no browser standing by{pot.browser_seen_at ? `, last seen ${ago(new Date(pot.browser_seen_at * 1000).toISOString())}` : ""}{/if}.
+        {pot.minted} made since the server started{pot.last_minted_at ? `, the last ${ago(new Date(pot.last_minted_at * 1000).toISOString())}` : ""}.
+        {#if pot.last_error}<br /><span class="tk-error">Last problem, {ago(new Date(pot.last_error.at * 1000).toISOString())}: {pot.last_error.message}</span>{/if}</span></div>
+    {/if}
     <div class="tk-setting"><span>{#if cookies.present}A cookies file is in use: {cookies.youtube_cookies} YouTube cookies, changed {ago(cookies.modified)}.{:else}No cookies file.{/if}</span>
       {#if cookies.present}<button type="button" class="tk-btn" onclick={() => confirm("Remove the cookies file?") && try_("cookies", () => del("/settings/cookies"), "Removed.")}>Remove</button>{/if}</div>
     <div class="tk-setting"><span>New file</span>

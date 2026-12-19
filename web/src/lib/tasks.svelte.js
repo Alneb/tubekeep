@@ -3,7 +3,7 @@
 // lists (the queue, the library) can reload when something lands.
 import { get } from "./api.js";
 
-export const tasks = $state({ status: null, changes: 0, connected: false });
+export const tasks = $state({ status: null, changes: 0, connected: false, error: null });
 
 let es = null;
 let pending = null;
@@ -14,7 +14,10 @@ function refresh() {
     pending = null;
     try {
       tasks.status = await get("/tasks");
-    } catch {}
+      tasks.error = null;
+    } catch (e) {
+      tasks.error = e.message;
+    }
   }, 1000);
 }
 
@@ -36,4 +39,34 @@ export function disconnectTasks() {
   es?.close();
   es = null;
   tasks.connected = false;
+}
+
+const TASK = { download: "Downloads", refresh: "The refresh", scan: "The subscription scan" };
+
+/**
+ * What stopped the runner and needs a person, from a status snapshot: `{key, title, text, hint, at}` or null.
+ * A run that ended on YouTube's bot wall, a missing JS runtime or a full disk otherwise left nothing on screen
+ * but "Nothing is running" (the queue items are untouched by design). `key` lets a banner be dismissed until
+ * something new happens.
+ */
+export function trouble(st) {
+  if (!st || st.running) return null;
+  if (st.problem) return { key: `p:${st.problem}`, title: "The runner has a problem", text: st.problem, hint: null, at: null };
+  const end = st.last_end;
+  if (!end || (end.reason !== "needs_fix" && end.reason !== "back_off")) return null;
+  const who = TASK[st.last_end_task] ?? "The last task";
+  const at = st.last_end_at ?? null;
+  const key = `e:${at}:${end.reason}`;
+  if (end.reason === "back_off") {
+    const until = end.until && end.until * 1000 > Date.now() ? ` Nothing starts before ${new Date(end.until * 1000).toLocaleTimeString()}.` : " It may run again now.";
+    return { key, title: `${who} paused: YouTube asked us to slow down`, text: end.message + "." + until, hint: null, at };
+  }
+  const m = end.message || "";
+  let hint = "Fix it, then run it again.";
+  if (/bot check|signed-in session/i.test(m))
+    hint = "YouTube wants proof this is not a bot. In the tubekeep browser extension's options: make PO tokens in your browser, or send your YouTube cookies (Settings → Cookies takes a cookies.txt too). Then press Download the queue.";
+  else if (/javascript|runtime/i.test(m)) hint = "yt-dlp cannot solve YouTube's JavaScript challenge: update yt-dlp (restart the server, or rebuild the image).";
+  else if (/yt-dlp/i.test(m)) hint = "yt-dlp is missing or broken: check the server's log.";
+  else if (/library could not be written/i.test(m)) hint = "Check the library disk: space, permissions, mount.";
+  return { key, title: `${who} stopped`, text: m, hint, at };
 }

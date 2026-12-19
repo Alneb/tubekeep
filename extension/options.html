@@ -43,6 +43,24 @@
       <label class="check"><input id="pageButton" type="checkbox" /> Show tubekeep's buttons on YouTube (beside Subscribe, on thumbnails)</label>
     </section>
 
+    <section class="card">
+      <h2>Your YouTube session, for the server's downloads</h2>
+      <p class="sub">When YouTube asks the server to "confirm you're not a bot", this browser can help. Both need an
+        administrator's sign-in and the permission for youtube.com, which is asked when you turn one on.</p>
+      <label class="check"><input id="potMint" type="checkbox" /> Make PO tokens for the server in this browser</label>
+      <p class="sub">YouTube's own code on a youtube.com page makes each token when the server's yt-dlp needs one. With
+        tokens, yt-dlp also asks YouTube as its mobile site, which gives every format (AV1, VP9), with or without
+        cookies. A YouTube tab you have open is used; otherwise one opens in the background and closes after 10 idle
+        minutes. Only while this browser runs.</p>
+      <p id="pot-state" class="sub"></p>
+      <div class="row" style="margin-top:12px"><button type="button" id="sendCookies">Send my YouTube cookies</button>
+        <label class="check"><input id="cookieSync" type="checkbox" /> Send them again when YouTube changes them</label></div>
+      <p class="sub">The server then downloads as this browser's YouTube session. Signed in, that is your Google account:
+        use a spare one. Signed out, it is a visitor's session. Without PO tokens, YouTube gives signed-in downloads
+        fewer formats.</p>
+      <p id="cookie-state" class="sub"></p>
+    </section>
+
     <p class="row"><button class="primary">Save and check</button><button type="button" id="open" hidden>Open tubekeep</button><span id="said" class="grow"></span></p>
   </form>
   <script type="module" src="options.js"></script>

@@ -1,5 +1,5 @@
 // The options: the server's address (and the permission to reach it), how to sign in, the page bar.
-import { DEFAULTS, loadSettings, serverOrigin } from "./lib.js";
+import { DEFAULTS, loadSettings, serverOrigin, YOUTUBE_ORIGINS } from "./lib.js";
 
 const ext = globalThis.browser ?? globalThis.chrome;
 const $ = (id) => document.getElementById(id);
@@ -45,6 +45,8 @@ async function fill() {
   const s = await loadSettings(ext.storage.local);
   for (const k of ["server", "token", "proxyHeader", "proxyToken"]) $(k).value = s[k];
   $("pageButton").checked = s.pageButton;
+  $("potMint").checked = s.potMint;
+  $("cookieSync").checked = s.cookieSync;
   radios().forEach((r) => (r.checked = r.value === s.auth));
   method();
   $("open").hidden = !s.server;
@@ -75,6 +77,8 @@ $("form").addEventListener("submit", async (e) => {
     proxyHeader: $("proxyHeader").value.trim(),
     proxyToken: $("proxyToken").value.trim(),
     pageButton: $("pageButton").checked,
+    potMint: $("potMint").checked,
+    cookieSync: $("cookieSync").checked,
   });
   editing = false;
   $("open").hidden = false;
@@ -83,4 +87,57 @@ $("form").addEventListener("submit", async (e) => {
     return say("Saved, but without the permission to reach that address the extension cannot send anything.", "bad");
   }
   check();
+  sessionState();
 });
+
+// ── the YouTube session: permission on the click that turns a feature on, then what the server says ──
+
+async function allowYoutube() {
+  return ext.permissions.request({ origins: YOUTUBE_ORIGINS }).catch(() => false);
+}
+for (const id of ["potMint", "cookieSync"]) {
+  $(id).addEventListener("change", async (e) => {
+    if (e.target.checked && !(await allowYoutube())) {
+      e.target.checked = false;
+      return say("Without the permission for youtube.com this cannot work.", "bad");
+    }
+    await ext.storage.local.set({ [id]: e.target.checked });
+    if (id === "potMint") ext.runtime.sendMessage({ op: "pot-start" });
+    setTimeout(sessionState, 1500);
+  });
+}
+$("sendCookies").addEventListener("click", async () => {
+  if (!(await allowYoutube())) return ($("cookie-state").textContent = "Without the permission for youtube.com the cookies cannot be read.");
+  $("cookie-state").textContent = "Sending…";
+  const r = await ext.runtime.sendMessage({ op: "send-cookies" });
+  $("cookie-state").textContent = r.text || (r.kind === "ok" ? "Sent." : "Not sent.");
+  $("cookie-state").className = `sub ${r.kind === "ok" ? "good" : "bad"}`;
+});
+
+const when = (unix) => (unix ? new Date(unix * 1000).toLocaleString() : "never");
+async function sessionState() {
+  const r = await ext.runtime.sendMessage({ op: "session-state" }).catch(() => null);
+  if (!r) return;
+  const p = $("pot-state");
+  if (r.pot?.kind === "ok") {
+    const st = r.pot.json;
+    const err = st.last_error ? ` Last problem (${when(st.last_error.at)}): ${st.last_error.message}` : "";
+    p.textContent = `Server: ${st.browser_ready ? `a browser is standing by (${st.browser_user})` : "no browser standing by"}; ${st.minted} tokens made, last ${when(st.last_minted_at)}.${err}`;
+    p.className = `sub ${st.last_error && (!st.last_minted_at || st.last_error.at > st.last_minted_at) ? "bad" : st.browser_ready ? "good" : ""}`;
+  } else if (r.pot) {
+    p.textContent = `Server: ${r.pot.status === 404 ? "this tubekeep cannot use tokens from the browser (update it)" : r.pot.text || "not reachable"}`;
+    p.className = "sub bad";
+  }
+  if (r.local?.state === "error") {
+    p.textContent += ` This browser: ${r.local.text}`;
+    p.className = "sub bad";
+  }
+  const c = $("cookie-state");
+  if (r.cookies?.kind === "ok" && !c.textContent.startsWith("Sent")) {
+    const k = r.cookies.json;
+    c.textContent = k.present ? `The server has a cookies file (${k.youtube_cookies} youtube.com cookies, changed ${new Date(k.modified).toLocaleString()}).` : "The server has no cookies file.";
+    c.className = "sub";
+  }
+}
+sessionState();
+setInterval(() => document.visibilityState === "visible" && sessionState(), 10_000);

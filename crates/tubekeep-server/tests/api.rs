@@ -83,8 +83,14 @@ fn world_auth(auth: Auth) -> World {
     std::fs::write(lib.join(DIR).join("poster.jpg"), b"avatar").expect("poster");
     std::fs::write(lib.join(DIR).join(format!("{STEM}.mkv")), media_bytes()).expect("media");
     std::fs::write(lib.join(DIR).join(format!("{STEM}-thumb.jpg")), b"jpeg").expect("thumb");
-    let cfg =
-        ServerConfig { library: lib.clone(), db: None, listen: "127.0.0.1:0".parse().expect("addr"), auth: auth.clone(), cookies: None };
+    let cfg = ServerConfig {
+        library: lib.clone(),
+        db: None,
+        listen: "127.0.0.1:0".parse().expect("addr"),
+        auth: auth.clone(),
+        cookies: None,
+        pot: None,
+    };
     // The index gets its row the way a download would leave it.
     let store = tubekeep_store::Store::open(&tubekeep_files::Library::new(&lib).index_db()).or_else(|_| {
         std::fs::create_dir_all(lib.join(".tubekeep")).expect("mkdir");

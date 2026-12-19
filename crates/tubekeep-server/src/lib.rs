@@ -29,6 +29,7 @@ pub mod login;
 mod media;
 mod notify;
 mod playlists;
+pub mod pot;
 mod schedule;
 mod settings;
 mod subs;
@@ -53,6 +54,8 @@ pub struct ServerConfig {
     pub auth: Auth,
     /// The cookies file Settings → Cookies writes (default `<library>/.tubekeep/cookies.txt`); give yt-dlp the same path.
     pub cookies: Option<PathBuf>,
+    /// The PO-token broker's link, shared with the yt-dlp that runs downloads (`None`: off).
+    pub pot: Option<tubekeep_ytdlp::PotBroker>,
 }
 
 /// Shared by every request.
@@ -72,6 +75,8 @@ pub struct App {
     db_path: PathBuf,
     /// The transcript index's thread (`full:` search).
     transcripts: Arc<transcripts::Indexer>,
+    /// yt-dlp asks a browser for PO tokens through this ([`pot`]).
+    pot: Option<Arc<pot::Broker>>,
 }
 
 impl App {
@@ -133,6 +138,7 @@ pub fn build(cfg: &ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Res
         cookies,
         db_path: db.clone(),
         transcripts,
+        pot: cfg.pot.clone().map(|l| Arc::new(pot::Broker::new(l))),
     });
     schedule::start(Arc::downgrade(&app), Library::new(&cfg.library), db)?;
     let started = jiff::Timestamp::now().as_second().to_string();
@@ -146,8 +152,10 @@ pub fn build(cfg: &ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Res
                 .merge(settings::routes())
                 .merge(subs::routes())
                 .merge(playlists::routes())
-                .merge(jellyfin::routes()),
+                .merge(jellyfin::routes())
+                .merge(pot::routes()),
         )
+        .merge(pot::plugin_routes())
         .route("/media/{id}", get(media::media))
         .route("/thumb/{id}", get(media::thumb))
         .route("/cover/{id}", get(media::queue_cover))

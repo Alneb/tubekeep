@@ -7,7 +7,7 @@
   import { go, param, route } from "./lib/router.svelte.js";
   import { loadSession, session } from "./lib/session.svelte.js";
   import { settings, setSetting } from "./lib/settings.svelte.js";
-  import { connectTasks, tasks } from "./lib/tasks.svelte.js";
+  import { connectTasks, tasks, trouble } from "./lib/tasks.svelte.js";
   import Home from "./pages/Home.svelte";
   import Library from "./pages/Library.svelte";
   import History from "./pages/History.svelte";
@@ -128,9 +128,30 @@
     }
   }
   const running = $derived(!!tasks.status?.running);
+  // Anything that failed without a place on its page to say so (a click whose error nobody caught) is said here,
+  // instead of nothing at all.
+  let oops = $state(null);
+  let oopsTimer;
+  function unhandled(e) {
+    const err = e.reason ?? e.error;
+    if (!err) return;
+    oops = err.message || String(err);
+    clearTimeout(oopsTimer);
+    oopsTimer = setTimeout(() => (oops = null), 12000);
+  }
+  // A stopped runner is said on every page (administrators can fix it), until dismissed or something new happens.
+  const stuck = $derived(trouble(tasks.status));
+  let dismissed = $state(localStorage.getItem("tubekeep-dismissed-trouble"));
+  function dismiss() {
+    dismissed = stuck?.key ?? null;
+    if (dismissed) localStorage.setItem("tubekeep-dismissed-trouble", dismissed);
+  }
 </script>
 
-<svelte:window onkeydown={keys} />
+<svelte:window onkeydown={keys} onunhandledrejection={unhandled} />
+{#if oops}
+  <div class="tk-toast" role="alert"><span class="tk-grow">Something failed: {oops}</span><button class="tk-icon-btn" aria-label="Dismiss" onclick={() => (oops = null)}><Icon name="x" size={16} /></button></div>
+{/if}
 
 {#if !session.ready}
   <div class="tk-splash"></div>
@@ -164,8 +185,8 @@
       <div class="tk-actions">
         <a class="tk-btn primary" href="/downloads#add"><Icon name="plus" size={16} /> Add</a>
         <a class="tk-icon-btn" href="/search" aria-label="Search" data-phone><Icon name="search" /></a>
-        <a class="tk-icon-btn" href="/downloads" aria-label="Downloads" title={running ? "Something is running" : "Downloads"}>
-          <Icon name="tasks" />{#if running}<span class="tk-badge tk-spin">•</span>{/if}
+        <a class="tk-icon-btn" href="/downloads" aria-label="Downloads" title={running ? "Something is running" : stuck ? stuck.title : "Downloads"}>
+          <Icon name="tasks" />{#if running}<span class="tk-badge tk-spin">•</span>{:else if stuck}<span class="tk-badge tk-bad" title={stuck.title}>!</span>{/if}
         </a>
         <a class="tk-icon-btn" href="/settings" aria-label="Settings" title={session.me.name}><Avatar id={session.me.name} name={session.me.name} size={30} /></a>
       </div>
@@ -192,6 +213,13 @@
 
     <main class="tk-main">
       <div class="tk-content">
+        {#if stuck && session.me.admin && dismissed !== stuck.key && !here("/downloads")}
+          <div class="tk-alert tk-alert-bar" role="alert">
+            <span class="tk-grow"><strong>{stuck.title}:</strong> {stuck.text}</span>
+            <a class="tk-btn" href="/downloads">Details</a>
+            <button class="tk-icon-btn" aria-label="Dismiss" title="Dismiss" onclick={dismiss}><Icon name="x" size={16} /></button>
+          </div>
+        {/if}
         {#if view[0]}
           {@const Page = view[0]}
           <Page {...view[1]} />

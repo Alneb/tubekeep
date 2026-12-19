@@ -93,6 +93,10 @@ Progress and watched state are **per user** (TubeArchivist keeps watched globall
 | GET | `/api/v1/settings/cookies` | admin | the cookies file yt-dlp uses: `{present, bytes, modified, youtube_cookies}` |
 | PUT | `/api/v1/settings/cookies` (body: the file) | admin | replaces it (Netscape format with youtube.com cookies, else 400); written with mode 0600 |
 | DELETE | `/api/v1/settings/cookies` | admin | removes it (204); tubekeep's own short-lived session takes over |
+| GET | `/api/v1/pot` | admin | the PO-token broker: `{browser_ready, browser_seen_at, browser_user, minted, last_minted_at, last_error {at, message}, fresh_seconds}`; 404 when the server runs without tubekeep's yt-dlp plugin |
+| GET | `/api/v1/pot/next[?wait=false]` | admin | a browser's long poll (~25 s): `{id, content_binding, binding_type, context, client, video_id}` to mint, or 204; asking marks the browser as standing by for 90 s |
+| POST | `/api/v1/pot/{id}` `{po_token}` or `{error}` | admin | the browser's answer (204; 404 when yt-dlp stopped waiting) |
+| POST | `/pot/mint` | yt-dlp's plugin, with the key made at start (`X-Tubekeep-Key`) | `{content_binding, …}` → `{po_token}`; 503 at once when no browser stands by (yt-dlp then goes on without) |
 | GET | `/api/v1/jellyfin` | admin | the Jellyfin sync: `{token, token_env, running, last}` (`token`: whether the API key is in the environment; the key itself is never sent); `last` is the last sync's `{at, dry_run, pairs \| error}` |
 | GET | `/api/v1/jellyfin/users` | admin | Jellyfin's user names `{users}` (502 when Jellyfin cannot be reached or is not set up) |
 | POST | `/api/v1/jellyfin/sync` `{dry_run}` | admin | syncs now and answers `{at, dry_run, pairs: [{tubekeep, jellyfin, items, matched, to_tubekeep, to_jellyfin, failed, error}]}`; a dry run changes nothing; 409 while one runs ([JELLYFIN.md](JELLYFIN.md)) |
@@ -129,7 +133,7 @@ Progress and watched state are **per user** (TubeArchivist keeps watched globall
 | POST | `/api/v1/queue` `{targets, later?, priority?, audio_only?, run?}` | user | queues URLs or ids; starts the runner unless `run: false`. `later`: also on the asking user's Watch later list (it shows there once downloaded; the answer says `later`); the old `keep: "watch-later"` means the same, and every download is kept. `audio_only`: download only the best audio stream (an `.m4a` or `.opus` file; no video fetched, nothing merged). Queue items say `audio_only`; a subscription's `limits.audio_only` queues what it finds that way |
 | DELETE | `/api/v1/queue/{id}` | admin | removes an item (204) |
 | POST | `/api/v1/queue/{id}/retry` | admin | a failed or ignored item back to pending, attempts reset |
-| GET | `/api/v1/tasks` | user | the runner's status snapshot |
+| GET | `/api/v1/tasks` | user | the runner's status snapshot: `{running, queued, current, last_end {reason, message?, until?}, last_end_at, last_end_task, blocked_until, problem}` |
 | POST | `/api/v1/tasks/download` | admin | drain the queue (202; 409 while YouTube's back-off holds) |
 | POST | `/api/v1/tasks/refresh` `{ids?}` | admin | refresh these videos, or whatever is due (see REFRESH.md) |
 | POST | `/api/v1/tasks/stop` | admin | stop the running task (yt-dlp killed, partial files kept and resumed later) |

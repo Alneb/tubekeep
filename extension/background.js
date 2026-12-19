@@ -5,7 +5,7 @@
 //
 // When a send meets a sign-in (a redirect to the proxy's portal, or 401), the send is parked, a tab opens on the
 // server, and once that tab is back on tubekeep and signed in, the parked sends go out.
-import { addOutcome, handleKey, judge, loadSettings, signIn, videoId, YOUTUBE_LINKS } from "./lib.js";
+import { addOutcome, cookiesFile, handleKey, judge, loadSettings, signedIn, signIn, videoId, YOUTUBE_LINKS, YOUTUBE_ORIGINS } from "./lib.js";
 
 const ext = globalThis.browser ?? globalThis.chrome;
 
@@ -16,7 +16,7 @@ async function settings() {
 const TIMEOUT_MS = 20_000;
 
 /** One API call: `{kind: "ok", json} | {kind: "signin"} | {kind: "error", text} | {kind: "setup", text}`. */
-export async function call(method, path, body) {
+export async function call(method, path, body, { timeout = TIMEOUT_MS, text } = {}) {
   const s = await settings();
   const { server } = s;
   if (!server) return { kind: "setup", text: "Set your tubekeep's address in the extension's options first." };
@@ -25,17 +25,18 @@ export async function call(method, path, body) {
   }
   const headers = { accept: "application/json", ...signIn(s) };
   if (body !== undefined) headers["content-type"] = "application/json";
+  if (text !== undefined) headers["content-type"] = "text/plain";
   let r;
   try {
     r = await fetch(`${server}/api/v1${path}`, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: text !== undefined ? text : body === undefined ? undefined : JSON.stringify(body),
       credentials: "include",
       redirect: "manual",
       cache: "no-store",
       // A busy server (its disk shared with a media scan) must not leave a button spinning for good.
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeout),
     });
   } catch (e) {
     const host = new URL(server).host;
@@ -255,6 +256,164 @@ ext.contextMenus.onClicked.addListener(async (info, tab) => {
   tell(from, await add(target, keep, from), target);
 });
 
+// ── lending the YouTube session: PO tokens and cookies (docs/EXTENSION.md) ──
+// YouTube binds most PO tokens to one session or one video, so they are minted when yt-dlp needs one: the server
+// holds yt-dlp's request, this loop picks it up (a long poll), and YouTube's own code on a youtube.com page mints
+// it (its WebPoClient, the way yt-dlp-getpot-wpc does). No youtube.com tab open: one is opened in the background
+// and closed after POT_TAB_IDLE without work.
+
+const POT_TAB_IDLE = 10 * 60_000;
+let potRunning = false;
+let potStatus = { state: "off" };
+
+async function youtubeAllowed() {
+  return ext.permissions.contains({ origins: YOUTUBE_ORIGINS });
+}
+
+async function potLoop() {
+  if (potRunning) return;
+  potRunning = true;
+  try {
+    for (;;) {
+      const s = await settings();
+      if (!s.potMint || !s.server) return (potStatus = { state: "off" });
+      if (!(await youtubeAllowed())) return (potStatus = { state: "error", text: "youtube.com is not allowed: turn the option off and on again in the options." });
+      const r = await call("GET", "/pot/next", undefined, { timeout: 40_000 });
+      if (r.kind === "ok" && r.status === 200 && r.json?.id) {
+        const answer = await mintFor(r.json);
+        await call("POST", `/pot/${r.json.id}`, answer);
+        potStatus = answer.po_token ? { state: "ok", text: `Last token made ${new Date().toLocaleTimeString()}` } : { state: "error", text: answer.error };
+        continue;
+      }
+      if (r.kind === "ok") {
+        if (potStatus.state !== "ok") potStatus = { state: "ready", text: "Standing by for the server" };
+        await closeIdleTab();
+        continue; // 204: no work during the wait; ask again
+      }
+      potStatus = { state: "error", text: r.status === 403 ? "Only an administrator's browser can make tokens for the server." : r.text || "sign-in needed" };
+      await new Promise((ok) => setTimeout(ok, 30_000));
+    }
+  } finally {
+    potRunning = false;
+  }
+}
+
+/** Runs in the youtube.com page itself (world MAIN): finds YouTube's WebPoClient and mints a token for `binding`. */
+async function mintInPage(binding) {
+  const find = () => {
+    const w = window.top;
+    const known = w["havuokmhhs-0"]?.bevasrs?.wpc;
+    if (typeof known === "function") return known;
+    for (const k of Object.keys(w)) {
+      try {
+        const f = w[k]?.bevasrs?.wpc;
+        if (typeof f === "function") return f;
+      } catch {}
+    }
+    return null;
+  };
+  let last = "YouTube's WebPoClient is not on this page (YouTube changed it, or the page is still loading)";
+  for (let i = 0; i < 20; i++) {
+    const wpc = find();
+    if (wpc) {
+      try {
+        const client = await wpc();
+        const token = await client.mws({ c: binding, mc: false, me: false });
+        if (typeof token === "string" && token) return { po_token: token };
+        last = "the WebPoClient answered without a token";
+      } catch (e) {
+        last = String(e?.message || e);
+        if (!last.includes("SDF:notready")) return { error: last };
+      }
+    }
+    await new Promise((ok) => setTimeout(ok, 1000));
+  }
+  return { error: last };
+}
+
+async function youtubeTab() {
+  const tabs = await ext.tabs.query({ url: ["https://www.youtube.com/*"] });
+  const ready = tabs.find((t) => t.status === "complete" && !t.discarded);
+  if (ready) return ready.id;
+  const { potTab } = await ext.storage.session.get("potTab");
+  if (potTab !== undefined && tabs.some((t) => t.id === potTab)) return potTab;
+  const tab = await ext.tabs.create({ url: "https://www.youtube.com/", active: false });
+  await ext.storage.session.set({ potTab: tab.id, potTabUsed: Date.now() });
+  await new Promise((ok) => {
+    const done = (id, change) => {
+      if (id === tab.id && change.status === "complete") {
+        ext.tabs.onUpdated.removeListener(done);
+        ok();
+      }
+    };
+    ext.tabs.onUpdated.addListener(done);
+    setTimeout(ok, 20_000);
+  });
+  return tab.id;
+}
+
+async function mintFor(job) {
+  try {
+    const tabId = await youtubeTab();
+    await ext.storage.session.set({ potTabUsed: Date.now() });
+    const [res] = await ext.scripting.executeScript({ target: { tabId }, world: "MAIN", func: mintInPage, args: [job.content_binding] });
+    return res?.result ?? { error: "the page did not answer" };
+  } catch (e) {
+    return { error: String(e?.message || e) };
+  }
+}
+
+/** Closes the background tab this extension opened, once unused for a while (never a tab the user opened). */
+async function closeIdleTab() {
+  const { potTab, potTabUsed = 0 } = await ext.storage.session.get(["potTab", "potTabUsed"]);
+  if (potTab === undefined || Date.now() - potTabUsed < POT_TAB_IDLE) return;
+  await ext.tabs.remove(potTab).catch(() => {});
+  await ext.storage.session.remove(["potTab", "potTabUsed"]);
+}
+
+/** youtube.com's cookies as the browser holds them for YouTube (a container's own, when YouTube is open in one). */
+async function youtubeCookies() {
+  let storeId;
+  const [tab] = await ext.tabs.query({ url: ["https://www.youtube.com/*"] }).catch(() => []);
+  if (tab?.cookieStoreId) storeId = tab.cookieStoreId; // Firefox containers
+  else if (tab) storeId = (await ext.cookies.getAllCookieStores()).find((st) => st.tabIds?.includes(tab.id))?.id;
+  return ext.cookies.getAll({ domain: "youtube.com", ...(storeId ? { storeId } : {}) });
+}
+
+let cookiesSentAt = 0;
+async function sendCookies() {
+  if (!(await youtubeAllowed())) return { kind: "error", text: "Allow youtube.com in the options first." };
+  const cookies = await youtubeCookies();
+  if (!cookies.length) return { kind: "error", text: "The browser holds no youtube.com cookies: open YouTube once." };
+  const r = await call("PUT", "/settings/cookies", undefined, { text: cookiesFile(cookies) });
+  if (r.kind !== "ok") return r.status === 403 ? { kind: "error", text: "Only an administrator can set the server's cookies." } : r;
+  cookiesSentAt = Date.now();
+  await ext.storage.local.set({ cookiesSentAt });
+  const who = signedIn(cookies) ? "signed in to a Google account" : "not signed in (a visitor's cookies)";
+  return { kind: "ok", text: `Sent ${r.json.youtube_cookies} youtube.com cookies, ${who}.` };
+}
+
+// Kept in step like TubeArchivist's "continuous sync": YouTube changes its cookies often, so at most once in
+// COOKIE_SYNC_EVERY. Registered at the top so the event wakes the background script.
+const COOKIE_SYNC_EVERY = 10 * 60_000;
+ext.cookies?.onChanged.addListener(async ({ cookie }) => {
+  if (!/(^|\.)youtube\.com$/.test(cookie.domain.replace(/^\./, ""))) return;
+  const s = await settings();
+  if (!s.cookieSync) return;
+  const { cookiesSentAt: last = 0 } = await ext.storage.local.get("cookiesSentAt");
+  if (Date.now() - Math.max(last, cookiesSentAt) < COOKIE_SYNC_EVERY) return;
+  cookiesSentAt = Date.now();
+  await sendCookies();
+});
+
+// The loop restarts itself: at start, when the option changes, and every minute (a background script that was
+// put to sleep loses its loop).
+ext.alarms?.create("tubekeep-pot", { periodInMinutes: 1 });
+ext.alarms?.onAlarm.addListener((a) => a.name === "tubekeep-pot" && potLoop());
+ext.storage.onChanged.addListener((change, area) => area === "local" && change.potMint && potLoop());
+ext.runtime.onStartup.addListener(potLoop);
+potLoop();
+
 // ── messages from the page button and the popup ──
 
 ext.runtime.onMessage.addListener((m, sender, reply) => {
@@ -276,6 +435,15 @@ ext.runtime.onMessage.addListener((m, sender, reply) => {
     if (m.op === "video") return videoState(m.id);
     if (m.op === "follow-state") return followState(m);
     if (m.op === "follow") return follow(m);
+    if (m.op === "send-cookies") return sendCookies();
+    if (m.op === "session-state") {
+      const [pot, cookies] = await Promise.all([call("GET", "/pot"), call("GET", "/settings/cookies")]);
+      return { kind: "ok", local: potStatus, pot, cookies };
+    }
+    if (m.op === "pot-start") {
+      potLoop();
+      return { kind: "ok" };
+    }
     if (m.op === "unsubscribe") {
       const r = await call("DELETE", `/subscriptions/${encodeURIComponent(m.id)}`);
       known = null;

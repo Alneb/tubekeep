@@ -69,6 +69,42 @@ pub struct YtDlp {
     /// rather than a new one each time. Started afresh when older than [`SESSION_COOKIES_MAX_AGE`] (TA's
     /// `cookie_temp`: 30 minutes).
     pub session_cookies: Option<PathBuf>,
+    /// yt-dlp's cache (`--cache-dir`): the player script, its solved challenges, tokens. Without one yt-dlp asks
+    /// YouTube for the ~2.5 MB player script again at every call, which no real client does; TA keeps it in
+    /// `/cache/ytdlp`. The server points this at `<library>/.tubekeep/yt-dlp-cache`.
+    pub cache_dir: Option<PathBuf>,
+    /// Where tubekeep's own yt-dlp plugin lives (`--plugin-dirs`): the PO-token provider that asks the server,
+    /// which asks a browser running the extension ([`PotBroker`]).
+    pub plugin_dir: Option<PathBuf>,
+    /// The server's PO-token broker, when it runs.
+    pub pot: Option<PotBroker>,
+}
+
+/// The server's PO-token broker as yt-dlp's plugin reaches it: a local address and a key made at start. The
+/// tokens themselves are minted by YouTube's own code in a browser running the extension (docs/YOUTUBE.md).
+#[derive(Debug, Clone)]
+pub struct PotBroker {
+    /// `http://127.0.0.1:<port>/pot`
+    pub url: String,
+    pub key: String,
+    /// Unix seconds of the last time a browser asked for work: the `mweb` client (which needs a token) is only
+    /// added while one did so lately, or every video would cost a player request for nothing.
+    pub browser_seen: std::sync::Arc<std::sync::atomic::AtomicI64>,
+}
+
+/// A browser counts as ready for this long after it last asked the broker for work (it asks every ~25 s).
+pub const POT_BROWSER_FRESH_SECS: i64 = 90;
+
+impl PotBroker {
+    pub fn new(url: String, key: String) -> PotBroker {
+        PotBroker { url, key, browser_seen: std::sync::Arc::default() }
+    }
+    /// Whether a browser is standing by to mint tokens.
+    pub fn browser_ready(&self) -> bool {
+        let seen = self.browser_seen.load(std::sync::atomic::Ordering::Relaxed);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        seen > 0 && now - seen <= POT_BROWSER_FRESH_SECS
+    }
 }
 
 /// How long the session cookie jar is reused (TA: `cookie_temp` expires after 30 minutes).
@@ -82,6 +118,9 @@ impl Default for YtDlp {
             fetch_solver: true,
             cookies: None,
             session_cookies: None,
+            cache_dir: None,
+            plugin_dir: None,
+            pot: None,
         }
     }
 }
@@ -113,8 +152,66 @@ impl YtDlp {
         if self.fetch_solver {
             a.extend(["--remote-components".to_owned(), "ejs:github".to_owned()]);
         }
+        if let Some(d) = &self.cache_dir {
+            a.extend(["--cache-dir".to_owned(), d.display().to_string()]);
+        }
+        if let Some(d) = &self.plugin_dir {
+            a.extend(["--plugin-dirs".to_owned(), d.display().to_string()]);
+        }
+        if let Some(p) = &self.pot {
+            a.extend(["--extractor-args".to_owned(), format!("youtubepot-tubekeep:base_url={};key={}", p.url, p.key)]);
+            if p.browser_ready() {
+                // mweb gives every format (AV1, VP9 and the rest), with or without cookies, once each stream
+                // request carries a token; the default clients stay first.
+                a.extend(["--extractor-args".to_owned(), "youtube:player_client=default,mweb".to_owned()]);
+            }
+        }
         a
     }
+
+    /// yt-dlp with `args` after the common ones. yt-dlp keeps only the LAST `--extractor-args` of each
+    /// extractor, so all of them are merged into one per extractor here (the comment limits and the client
+    /// choice are both `youtube:`).
+    fn command_with(&self, args: impl IntoIterator<Item = String>) -> Command {
+        let mut c = Command::new(&self.program);
+        c.args(merge_extractor_args(self.common_args().into_iter().chain(args)));
+        c.stdin(Stdio::null());
+        c
+    }
+}
+
+/// Folds every `--extractor-args KEY:a=1` pair into one per KEY (`KEY:a=1;b=2`), at the first one's place.
+pub fn merge_extractor_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut slots: Vec<(String, usize)> = Vec::new();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a != "--extractor-args" {
+            out.push(a);
+            continue;
+        }
+        let Some(v) = it.next() else {
+            out.push(a);
+            break;
+        };
+        let Some((key, vals)) = v.split_once(':') else {
+            out.extend([a, v]);
+            continue;
+        };
+        let key = key.to_lowercase();
+        match slots.iter().find(|(k, _)| *k == key) {
+            Some((_, i)) => {
+                out[*i].push(';');
+                out[*i].push_str(vals);
+            }
+            None => {
+                out.push(a);
+                slots.push((key.clone(), out.len()));
+                out.push(format!("{key}:{vals}"));
+            }
+        }
+    }
+    out
 }
 
 /// `yt-dlp -J` for one video: the complete JSON (kept verbatim as the archive's source of truth) and the
@@ -290,6 +387,8 @@ impl DownloadPlan {
         }
         if let Some(url) = &s.pot_provider_url {
             a.extend(["--extractor-args".into(), format!("youtubepot-bgutilhttp:base_url={url}")]);
+            // The provider only helps a client that asks for tokens: mweb (every format, with tokens).
+            a.extend(["--extractor-args".into(), "youtube:player_client=default,mweb".into()]);
         }
         let langs: Vec<&str> = self.manual_langs.iter().chain(&self.auto_langs).map(String::as_str).collect();
         if !langs.is_empty() {
@@ -420,13 +519,6 @@ fn base_lang(l: &str) -> &str {
 }
 
 impl YtDlp {
-    fn command(&self) -> Command {
-        let mut c = Command::new(&self.program);
-        c.args(self.common_args());
-        c.stdin(Stdio::null());
-        c
-    }
-
     /// Fetches the metadata of one video without downloading it.
     pub fn probe(&self, video: &VideoId) -> Result<Probe, YtError> {
         self.dump_json(video, &[])
@@ -453,16 +545,15 @@ impl YtDlp {
     }
 
     fn dump_json(&self, video: &VideoId, extra: &[&str]) -> Result<Probe, YtError> {
-        let mut c = self.command();
-        c.args(["-J", "--no-playlist"]).args(extra);
+        let mut args: Vec<String> = ["-J", "--no-playlist"].iter().chain(extra).map(|s| (*s).to_owned()).collect();
         if let Some(ck) = self.cookie_file() {
-            c.arg("--cookies").arg(ck);
+            args.extend(["--cookies".to_owned(), ck.display().to_string()]);
         }
-        c.arg(watch_url(video));
-        let out = c.output().map_err(|e| YtError::NotInstalled(format!("{}: {e}", self.program.display())))?;
+        args.push(watch_url(video));
+        let out = self.command_with(args).output().map_err(|e| YtError::NotInstalled(format!("{}: {e}", self.program.display())))?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() {
-            return Err(classify(&stderr));
+            return Err(failed(&format!("-J {video}"), &stderr));
         }
         let json: Value =
             serde_json::from_slice(&out.stdout).map_err(|e| YtError::BadOutput(format!("yt-dlp -J did not print JSON: {e}")))?;
@@ -486,8 +577,7 @@ impl YtDlp {
     ) -> Result<(), YtError> {
         std::fs::create_dir_all(work_dir).map_err(|e| YtError::Io(format!("{}: {e}", work_dir.display())))?;
         let mut child = self
-            .command()
-            .args(plan.args(work_dir, self.cookie_file().as_deref()))
+            .command_with(plan.args(work_dir, self.cookie_file().as_deref()))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -530,7 +620,7 @@ impl YtDlp {
         };
         let _ = out_thread.join();
         let stderr = err_thread.join().unwrap_or_default();
-        if status.success() { Ok(()) } else { Err(classify(&stderr)) }
+        if status.success() { Ok(()) } else { Err(failed(&format!("download {}", plan.video), &stderr)) }
     }
 }
 
@@ -539,12 +629,24 @@ impl YtDlp {
     pub fn fetch_subtitles(&self, plan: &DownloadPlan, work_dir: &Path) -> Result<(), YtError> {
         std::fs::create_dir_all(work_dir).map_err(|e| YtError::Io(format!("{}: {e}", work_dir.display())))?;
         let out = self
-            .command()
-            .args(plan.subtitle_args(work_dir, self.cookie_file().as_deref()))
+            .command_with(plan.subtitle_args(work_dir, self.cookie_file().as_deref()))
             .output()
             .map_err(|e| YtError::NotInstalled(format!("{}: {e}", self.program.display())))?;
-        if out.status.success() { Ok(()) } else { Err(classify(&String::from_utf8_lossy(&out.stderr))) }
+        if out.status.success() { Ok(()) } else { Err(failed(&format!("subtitles {}", plan.video), &String::from_utf8_lossy(&out.stderr))) }
     }
+}
+
+/// A failed call: yt-dlp's own words go to the server's log (the classified error alone says what to do, not
+/// what YouTube answered), then the failure is classified.
+pub(crate) fn failed(what: &str, stderr: &str) -> YtError {
+    let err = classify(stderr);
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| l.starts_with("ERROR:") || l.starts_with("WARNING:")).collect();
+    let tail = &lines[lines.len().saturating_sub(12)..];
+    eprintln!("[yt-dlp] {what} failed: {err}");
+    for l in tail {
+        eprintln!("[yt-dlp]   {}", l.chars().take(400).collect::<String>());
+    }
+    err
 }
 
 /// Re-exported for callers that only hold a channel id from elsewhere.
@@ -585,6 +687,54 @@ mod tests {
         assert_eq!(y.common_args()[..3], ["--no-js-runtimes", "--js-runtimes", "quickjs"]);
         let y = YtDlp { js_runtime: JsRuntime::QuickJs { path: Some("/usr/bin/qjs".into()) }, fetch_solver: false, ..YtDlp::default() };
         assert_eq!(y.common_args(), ["--no-js-runtimes", "--js-runtimes", "quickjs:/usr/bin/qjs"]);
+    }
+
+    #[test]
+    fn extractor_args_are_merged_per_extractor() {
+        let a = merge_extractor_args(
+            [
+                "-J",
+                "--extractor-args",
+                "youtube:player_client=default,mweb",
+                "--extractor-args",
+                "youtubepot-tubekeep:key=k",
+                "--extractor-args",
+                "YouTube:max_comments=5",
+                "url",
+            ]
+            .map(String::from),
+        );
+        assert_eq!(
+            a,
+            [
+                "-J",
+                "--extractor-args",
+                "youtube:player_client=default,mweb;max_comments=5",
+                "--extractor-args",
+                "youtubepot-tubekeep:key=k",
+                "url"
+            ]
+        );
+    }
+
+    #[test]
+    fn cache_plugin_and_broker_args() {
+        let pot = PotBroker::new("http://127.0.0.1:8090/pot".into(), "k".into());
+        let y = YtDlp {
+            cache_dir: Some("/l/.tubekeep/yt-dlp-cache".into()),
+            plugin_dir: Some("/p".into()),
+            pot: Some(pot.clone()),
+            ..YtDlp::default()
+        };
+        let a = y.common_args().join(" ");
+        assert!(a.contains("--cache-dir /l/.tubekeep/yt-dlp-cache") && a.contains("--plugin-dirs /p"), "{a}");
+        assert!(a.contains("youtubepot-tubekeep:base_url=http://127.0.0.1:8090/pot;key=k"), "{a}");
+        assert!(!a.contains("mweb"), "no browser standing by: no client that needs a token");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_secs() as i64;
+        pot.browser_seen.store(now, std::sync::atomic::Ordering::Relaxed);
+        assert!(y.common_args().join(" ").contains("youtube:player_client=default,mweb"));
+        pot.browser_seen.store(now - POT_BROWSER_FRESH_SECS - 1, std::sync::atomic::Ordering::Relaxed);
+        assert!(!y.common_args().join(" ").contains("mweb"), "the browser went quiet");
     }
 
     #[test]

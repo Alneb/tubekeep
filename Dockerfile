@@ -29,14 +29,19 @@ LABEL org.opencontainers.image.title="tubekeep" \
       org.opencontainers.image.source="https://github.com/alneb/tubekeep" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later"
 ARG YTDLP_SPEC="yt-dlp[default]"
+# The bgutil PO-token provider's yt-dlp plugin (as TubeArchivist's image has it): used only when
+# downloads.pot_provider_url names a bgutil HTTP server.
+ARG BGUTIL_SPEC="bgutil-ytdlp-pot-provider"
 RUN apk add --no-cache python3 ffmpeg quickjs-ng ca-certificates tzdata \
  && python3 -m venv /opt/tools \
- && /opt/tools/bin/pip install --no-cache-dir "$YTDLP_SPEC" apprise \
+ && /opt/tools/bin/pip install --no-cache-dir "$YTDLP_SPEC" "$BGUTIL_SPEC" apprise \
  && ln -s /opt/tools/bin/apprise /usr/local/bin/ \
  && adduser -D -H -u 1000 tubekeep
 COPY --from=build /tubekeep /usr/local/bin/tubekeep
 # yt-dlp runs through a wrapper that prefers the updated copy in the library (TUBEKEEP_YTDLP_UPDATE).
 COPY docker/yt-dlp docker/tubekeep-ytdlp-update /usr/local/bin/
+# tubekeep's own yt-dlp plugin: PO tokens made by a browser running the extension (crates/tubekeep-server/src/pot.rs).
+COPY docker/yt-dlp-plugins /usr/local/share/tubekeep/yt-dlp-plugins
 ENV TUBEKEEP_LIBRARY=/library
 USER tubekeep
 VOLUME /library

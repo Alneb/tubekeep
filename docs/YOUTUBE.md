@@ -21,7 +21,8 @@ The refresh and comment details are in REFRESH.md and COMMENTS.md; the scan in S
 |---|---|---|
 | user cookie | uploaded in the UI (or by the browser extension), kept in Redis, written back after every call (YouTube rotates them); validated against the Liked list | uploaded in Settings → Cookies or `--cookies FILE`, kept as a file that yt-dlp reads and writes back itself |
 | no user cookie | `cookie_temp`: yt-dlp's jar kept for 30 minutes between calls | the same: `.tubekeep/session-cookies.txt`, renewed after 30 minutes |
-| PO token | `pot_provider_url` → bgutil HTTP provider (`youtubepot-bgutilhttp:base_url`); disabled otherwise | `downloads.pot_provider_url` → the same extractor argument, on downloads (where YouTube's streaming servers ask for it) |
+| PO token | `pot_provider_url` → bgutil HTTP provider (`youtubepot-bgutilhttp:base_url`); disabled otherwise | two ways. **From your browser** (no TA equivalent): tubekeep's own yt-dlp plugin asks the server, which hands the job to a browser running the extension; YouTube's own code on a youtube.com page mints the token (its WebPoClient, as yt-dlp-getpot-wpc does). **Or** `downloads.pot_provider_url` → a bgutil HTTP server, the same extractor argument (the bgutil plugin is in the image, as in TA's). Either way yt-dlp then also asks as `mweb`, which with tokens gives every format |
+| yt-dlp's cache | `cachedir` = `/cache/ytdlp`, kept | `--cache-dir <library>/.tubekeep/yt-dlp-cache`, kept. **Until 0.1.8 there was none**: the image's user has no writable home, so every call fetched YouTube's ~2.5 MB player script again and solved its challenges again |
 | JavaScript challenge | the image's yt-dlp with its bundled runtime | `--js-runtimes` passed explicitly (QuickJS by default, Deno or Node by choice), so the runtime never depends on what happens to be installed |
 | yt-dlp updates | `TA_AUTO_UPDATE_YTDLP` installs a nightly at start | pinned in the Docker image and updated by rebuilding it (DOCKER.md); a failure names yt-dlp as the fix |
 
@@ -44,7 +45,7 @@ The text of yt-dlp's errors is read once, in `tubekeep_ytdlp::classify`, into a 
 
 | Answer | TubeArchivist | tubekeep |
 |---|---|---|
-| "Sign in to confirm you're not a bot" | sleep, then abort the whole task | the task stops (`needs_fix`), the item untouched; nothing is retried until a human acts (cookies, update) |
+| "Sign in to confirm you're not a bot" | sleep, then abort the whole task | the task stops (`needs_fix`), the item untouched; nothing is retried until a human acts (PO tokens or cookies, update). Only an `ERROR:` line counts: one client meeting the wall is a warning while another goes on, and read as the cause it stopped the runner over a different failure. The web UI says so on every page (it said nothing before 0.1.8), and yt-dlp's own lines go to the server's log |
 | HTTP 429 / "This content isn't available, try again later" | the item fails; on a reindex, **the video is marked inactive** | the task stops and nothing starts for 30 minutes (`back_off`); never read as "gone" |
 | no DNS answer, no route ("Temporary failure in name resolution") | abort the task ("lost the internet") | the task stops for 5 minutes, the item untouched, **no attempt spent** |
 | a timeout, a reset connection | the item fails | the item waits 5 minutes; failed after 3 attempts |
@@ -60,3 +61,22 @@ The text of yt-dlp's errors is read once, in `tubekeep_ytdlp::classify`, into a 
 | add one video | extract (+ thumbnail), then the download's own extract | 1 extract (the probe, comments included); the download runs from its JSON (`--load-info-json`) |
 | scan a channel tab | 1 listing per ~30–100 entries, + 1 channel metadata extract, + 1 extract per new video (unless `extract_flat`) | 1 listing per ~30–100 entries |
 | refresh a video | 1 extract, plus every comment page and every subtitle again | 1 extract; comments once, at most, a week after publication (COMMENTS.md); subtitles only where one is missing |
+
+## The bot wall of December 2026, and what TA did differently
+
+Downloads on the server stopped with "Sign in to confirm you're not a bot" days after tubekeep replaced TA on the
+same address, while TA had run there for months without it. The settings were TA's (30 s between videos, the same
+comment and subtitle choices, no cookies, no PO token), so the request *volume* per video was about the same. What
+was not the same:
+
+- **No yt-dlp cache.** TA keeps `cachedir`; tubekeep's container had no writable home, so each yt-dlp call (every
+  probe, download, listing and refresh) downloaded the player script anew and solved its challenge anew. A real
+  client caches that script for days; a visitor that fetches it hundreds of times a day looks like what it is.
+  Fixed: `--cache-dir` in the library.
+- **Refresh of the imported library.** A video imported from TA has no record of a deep comment pass, so the first
+  refresh of each one fetches up to `comments.deep_max` comments (5,000 by default): ~47 videos a night with the
+  default slice. TA's reindex re-fetched comments too, but this came on top, all at once after the import.
+- **The error was read too eagerly**: a bot-wall *warning* from one of yt-dlp's clients was taken as the cause.
+
+YouTube's verdict is about the address and the session, and it fades on its own over hours to days. To get past it
+now: PO tokens from your browser (the extension's options), or a cookies file (fewer formats unless tokens are on).

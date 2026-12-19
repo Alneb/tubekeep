@@ -387,6 +387,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Command, Option
         opts.ytdlp.cookies = Some(lib.cookies_path());
     }
     opts.ytdlp.session_cookies = Some(lib.session_cookies_path());
+    opts.ytdlp.cache_dir = Some(lib.ytdlp_cache_dir());
+    // tubekeep's yt-dlp plugin (the PO-token provider that asks the server): where the image puts it, or
+    // TUBEKEEP_YTDLP_PLUGINS. Without it yt-dlp runs as before.
+    let plugins = std::env::var_os("TUBEKEEP_YTDLP_PLUGINS").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_YTDLP_PLUGINS));
+    if plugins.is_dir() {
+        opts.ytdlp.plugin_dir = Some(plugins);
+    }
     Ok((cmd, opts))
 }
 
@@ -647,9 +654,30 @@ fn keep_ytdlp_updated() {
     });
 }
 
+/// Where the Docker image installs tubekeep's yt-dlp plugin (docker/yt-dlp-plugins).
+const DEFAULT_YTDLP_PLUGINS: &str = "/usr/local/share/tubekeep/yt-dlp-plugins";
+
 /// The web server, until Ctrl-C. It runs downloads itself (same lock as `run`).
-fn serve(opts: Options) -> Result<bool, String> {
+fn serve(mut opts: Options) -> Result<bool, String> {
     keep_ytdlp_updated();
+    // The PO-token broker: only with the plugin that talks to it. yt-dlp reaches the server on this machine.
+    let pot = opts.ytdlp.plugin_dir.as_ref().map(|_| {
+        let ip = if opts.listen.ip().is_unspecified() {
+            if opts.listen.is_ipv6() { "[::1]".to_owned() } else { "127.0.0.1".to_owned() }
+        } else if opts.listen.is_ipv6() {
+            format!("[{}]", opts.listen.ip())
+        } else {
+            opts.listen.ip().to_string()
+        };
+        let key = tubekeep_server::login::new_token().0;
+        tubekeep_ytdlp::PotBroker::new(format!("http://{ip}:{}/pot", opts.listen.port()), key)
+    });
+    if pot.is_none() {
+        eprintln!(
+            "[serve] no yt-dlp plugin folder ({DEFAULT_YTDLP_PLUGINS} or TUBEKEEP_YTDLP_PLUGINS): PO tokens from the browser are off"
+        );
+    }
+    opts.ytdlp.pot = pot.clone();
     let cfg = tubekeep_server::ServerConfig {
         library: opts.library.clone(),
         db: opts.db.clone(),
@@ -665,6 +693,7 @@ fn serve(opts: Options) -> Result<bool, String> {
             tubekeep_server::Auth::Login
         },
         cookies: opts.ytdlp.cookies.clone(),
+        pot,
     };
     tubekeep_server::serve(cfg, std::sync::Arc::new(Live { ytdlp: opts.ytdlp }))?;
     Ok(true)

@@ -58,6 +58,26 @@ Any signed-in user may add videos; removing them from the queue and deleting sta
 
 No CORS is involved: an extension with host permission is not bound by it, and tubekeep sends no CORS headers.
 
+## Lending your YouTube session (PO tokens, cookies)
+
+When YouTube answers the server with "Sign in to confirm you're not a bot", a browser can vouch for it. Both
+options are in the extension's options page, need an administrator's sign-in, and ask for the youtube.com
+permission when turned on.
+
+- **Make PO tokens for the server in this browser.** YouTube binds a PO token to one session or one video, so one
+  copied from a browser is no use for the next video: tokens are made when yt-dlp needs them. tubekeep's yt-dlp
+  plugin asks the server (`POST /pot/mint`); the extension waits for such jobs (`GET /api/v1/pot/next`, a long
+  poll, restarted every minute by an alarm) and runs YouTube's own minting code (the page's WebPoClient, the way
+  yt-dlp-getpot-wpc does) in a youtube.com tab, in the page's world (`scripting`). A YouTube tab you have open is
+  used; otherwise one opens in the background and is closed after 10 idle minutes. While a browser stands by
+  (asked within 90 s), yt-dlp also asks as YouTube's mobile site (`mweb`), which with tokens gives every format.
+  With no browser, the server answers yt-dlp at once and nothing changes.
+- **Send my YouTube cookies** (and, optionally, again whenever YouTube changes them, at most every 10 minutes, as
+  TubeArchivist's extension's "continuous sync"): youtube.com's cookies from the cookie store YouTube is open in
+  (a Firefox container's own) go to `PUT /api/v1/settings/cookies` as a Netscape file. Signed in, the server then
+  downloads as that Google account: use a spare one. Cookies alone make YouTube serve fewer formats; with PO
+  tokens on as well, `mweb` brings them back.
+
 ## Permissions, and why
 
 | permission | why |
@@ -66,10 +86,15 @@ No CORS is involved: an extension with host permission is not bound by it, and t
 | `contextMenus` | *Add to tubekeep* on YouTube links and pages |
 | `notifications` | the answer to a context-menu send, and to a send that waited for sign-in |
 | `activeTab` | the popup reads the current tab's address, only when it is opened |
+| `scripting` | PO tokens: runs YouTube's own minting code in a youtube.com tab (only with that option on) |
+| `cookies` | *Send my YouTube cookies*: reads youtube.com's cookies (only on that click, or with sync on) |
+| `alarms` | restarts the PO-token wait every minute (a background script that slept loses it) |
+| host permission for **youtube.com** | asked when one of the two options above is turned on (optional) |
 | host permission for **your server only** | asked at run time (optional), so the install asks for nothing broad |
 | content script on `www.youtube.com`, `m.youtube.com` | the buttons; it reads the page's address and links, and adds its own elements |
 
-The extension never talks to YouTube or anyone else: only to the server you set.
+The extension never sends anything anywhere but the server you set. With PO tokens on it opens youtube.com in a
+tab of yours (when none is open), as you would.
 
 ## Install
 

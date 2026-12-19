@@ -64,7 +64,28 @@ export const YOUTUBE_LINKS = ["*://*.youtube.com/*", "*://youtube.com/*", "*://y
 // How requests prove who we are (the options' "Sign-in"): `session` = the browser's cookie (whatever signs in the
 // web UI); `token` = a tubekeep API token (Bearer); `header` = a sign-in proxy's own token in a header of its choice
 // (an API-token gate in front of the server), which the proxy turns into the user. The cookie goes with all three.
-export const DEFAULTS = { server: "", auth: "session", token: "", proxyHeader: "", proxyToken: "", pageButton: true };
+// `potMint`: this browser makes PO tokens for the server's yt-dlp; `cookieSync`: YouTube's cookies are sent again
+// when they change (docs/EXTENSION.md "Lending your YouTube session").
+export const DEFAULTS = { server: "", auth: "session", token: "", proxyHeader: "", proxyToken: "", pageButton: true, potMint: false, cookieSync: false };
+
+/** The youtube.com hosts the session features need (cookies, and a page to mint tokens on). */
+export const YOUTUBE_ORIGINS = ["https://www.youtube.com/*", "https://*.youtube.com/*"];
+
+/** One cookie as a line of a Netscape cookies file (yt-dlp's `--cookies`), as TubeArchivist's extension writes it. */
+export function cookieLine(c) {
+  const sub = c.domain.startsWith(".") ? "TRUE" : "FALSE";
+  return [c.domain, sub, c.path, c.secure ? "TRUE" : "FALSE", Math.trunc(c.expirationDate || 0), c.name, c.value].join("\t");
+}
+
+/** The whole file from a list of cookies: only youtube.com's, sessions' and persistent ones alike. */
+export function cookiesFile(cookies) {
+  const lines = ["# Netscape HTTP Cookie File", "# Sent by the tubekeep extension", ""];
+  for (const c of cookies) if (/(^|\.)youtube\.com$/.test(c.domain.replace(/^\./, ""))) lines.push(cookieLine(c));
+  return lines.join("\n") + "\n";
+}
+
+/** Whether a list of youtube.com cookies is a signed-in session (yt-dlp's own test: a SAPISID-family cookie). */
+export const signedIn = (cookies) => cookies.some((c) => ["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"].includes(c.name));
 
 /** The headers that sign a request in, for the chosen method. */
 export function signIn(s) {

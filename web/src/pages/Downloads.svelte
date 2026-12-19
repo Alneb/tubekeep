@@ -2,7 +2,7 @@
   // Add videos, watch the runner, and work the queue. Everyone may add and look; administrators run, retry and remove.
   import { del, get, post } from "../lib/api.js";
   import { session } from "../lib/session.svelte.js";
-  import { tasks } from "../lib/tasks.svelte.js";
+  import { tasks, trouble } from "../lib/tasks.svelte.js";
   import { route } from "../lib/router.svelte.js";
   import Icon from "../lib/Icon.svelte";
   import { ago, duration } from "../lib/format.js";
@@ -63,6 +63,7 @@
   }
 
   const st = $derived(tasks.status);
+  const stuck = $derived(trouble(st));
   const counts = $derived(queue.reduce((c, q) => ((c[q.state] = (c[q.state] || 0) + 1), c), {}));
   const stateText = { pending: "waiting", priority: "next", ignored: "ignored", failed: "failed" };
   const runningText = { download: "Downloading", refresh: "Refreshing", scan: "Scanning subscriptions" };
@@ -124,7 +125,15 @@
   {:else}
     <div class="tk-sub">Nothing is running.{st?.blocked_until ? ` YouTube asked us to slow down: paused until ${new Date(st.blocked_until * 1000).toLocaleTimeString()}.` : ""}</div>
   {/if}
-  {#if st?.problem}<p class="tk-error">{st.problem}</p>{/if}
+  {#if stuck}
+    <div class="tk-alert" role="alert">
+      <strong>{stuck.title}{stuck.at ? ` ${ago(new Date(stuck.at * 1000).toISOString())}` : ""}.</strong>
+      <div>{stuck.text}</div>
+      {#if stuck.hint}<div class="tk-sub">{stuck.hint}</div>{/if}
+    </div>
+  {/if}
+  {#if tasks.error}<p class="tk-error">The runner's state could not be read: {tasks.error}</p>{/if}
+  {#if !tasks.connected && tasks.status}<p class="tk-sub">Live updates are reconnecting…</p>{/if}
   {#if admin}
     <div class="tk-add-row">
       <button class="tk-btn" onclick={() => act(() => post("/tasks/download"))}><Icon name="play" size={14} />Download the queue</button>
