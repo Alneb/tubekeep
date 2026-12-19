@@ -23,7 +23,6 @@ pub struct TranscriptReport {
     pub failed: Vec<String>,
 }
 
-/// One pass. `stop` is asked between tracks, so a long first pass can be interrupted (it resumes next time).
 /// One track's lines, tried again while another connection holds the database (a busy page, a checkpoint):
 /// a pass that gave up on the first "locked" started over from the top at the next poke.
 fn put_patiently(store: &Store, t: &tubekeep_store::TranscriptTrack, size: i64, mtime: i64, lines: &[(u64, String)]) -> Result<(), String> {
@@ -38,6 +37,7 @@ fn put_patiently(store: &Store, t: &tubekeep_store::TranscriptTrack, size: i64, 
     }
 }
 
+/// One pass. `stop` is asked between tracks, so a long first pass can be interrupted (it resumes next time).
 pub fn index_transcripts(lib: &Library, store: &Store, stop: &dyn Fn() -> bool) -> Result<TranscriptReport, String> {
     let tracks = store.transcript_tracks().map_err(|e| e.to_string())?;
     let indexed = store.transcripts_indexed().map_err(|e| e.to_string())?;

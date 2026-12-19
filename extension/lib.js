@@ -73,3 +73,11 @@ export function signIn(s) {
   return {};
 }
 
+/** The stored settings with the defaults filled in. Before 0.1.2 there was no method and a token alone meant
+ *  Bearer: only a store without `auth` is read that way, so choosing the session later sticks. */
+export async function loadSettings(storage) {
+  const raw = await storage.get(null);
+  const s = { ...DEFAULTS, ...raw };
+  if (raw.auth === undefined && s.token) s.auth = "token";
+  return s;
+}

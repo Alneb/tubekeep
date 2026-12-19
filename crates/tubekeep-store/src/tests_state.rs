@@ -289,9 +289,12 @@ fn jellyfin_sync_state() {
     assert_eq!(s.user_video("alex", &id).expect("uv").expect("some").watched_at, None);
 
     assert!(s.jellyfin_agreed("alex", "tv").expect("agreed").is_empty());
-    s.jellyfin_agree("alex", "tv", &[(id.to_string(), SyncState { watched: true, position_s: 0.0 })]).expect("agree");
-    s.jellyfin_agree("alex", "tv", &[(id.to_string(), SyncState { watched: false, position_s: 9.0 })]).expect("agree again");
-    assert_eq!(s.jellyfin_agreed("alex", "tv").expect("agreed")[id.as_str()], SyncState { watched: false, position_s: 9.0 });
+    s.jellyfin_agree("alex", "tv", &[(id.to_string(), "i1".into(), SyncState { watched: true, position_s: 0.0 })]).expect("agree");
+    s.jellyfin_agree("alex", "tv", &[(id.to_string(), "i2".into(), SyncState { watched: false, position_s: 9.0 })]).expect("agree again");
+    assert_eq!(
+        s.jellyfin_agreed("alex", "tv").expect("agreed")[id.as_str()],
+        (SyncState { watched: false, position_s: 9.0 }, "i2".to_owned())
+    );
     assert!(s.jellyfin_agreed("alex", "phone").expect("agreed").is_empty(), "per Jellyfin user");
     s.video_delete(&id, None).expect("delete");
     assert!(s.jellyfin_agreed("alex", "tv").expect("agreed").is_empty(), "forgotten with the video");

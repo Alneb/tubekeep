@@ -246,6 +246,10 @@ const MIGRATIONS: &[&str] = &[
         last_row INTEGER NOT NULL,
         PRIMARY KEY (video_id, label)
     ) STRICT;",
+    // 14: an agreed state belongs to the Jellyfin item it was agreed with: when the library moves (new paths,
+    // new items, their played state gone) an old agreement must not read as "Jellyfin unwatched it". Rows from
+    // before carry '' = no known item = no agreement (the first-run rule: watched on either side stays watched).
+    "ALTER TABLE jellyfin_sync ADD COLUMN jf_item TEXT NOT NULL DEFAULT '';",
 ];
 
 /// One row of a listing or a search hit.
@@ -285,7 +289,11 @@ impl Store {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(db: Connection) -> Result<Store, StoreError> {
+    fn init(mut db: Connection) -> Result<Store, StoreError> {
+        // Several connections share the file (the server's few, the worker's, the transcript index's). A deferred
+        // transaction that reads first and writes later fails at once with "database is locked" when another
+        // connection wrote in between, busy timeout or not; taking the write lock at BEGIN waits instead.
+        db.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "foreign_keys", "ON")?;
         // Long enough to outwait the transcript index's writes and a checkpoint on a busy spinning disk (a backup

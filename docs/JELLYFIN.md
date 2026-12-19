@@ -47,6 +47,11 @@ For every pair it keeps the state both sides last agreed on, per video:
 - both differ: the more recent change wins (tubekeep's last change against Jellyfin's `LastPlayedDate`);
 - nothing agreed yet (the first run): watched on either side stays watched; otherwise the more recent position.
 
+An agreement belongs to the Jellyfin item it was made with. When the library moves (pointed at another folder,
+such as TubeArchivist's then tubekeep's), Jellyfin sees the same videos as new items with no played state: for
+those nothing is agreed yet, so the first-run rule applies and nothing watched here is unwatched. The new item
+then learns the state from tubekeep.
+
 Positions less than 15 s apart count as the same, and the position of a watched video does not matter. A second
 run right after the first changes nothing. A write that fails is reported and tried again next time.
 

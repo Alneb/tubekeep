@@ -46,25 +46,30 @@ impl Store {
         Ok(())
     }
 
-    /// The state the two sides last agreed on, per video, for one pair of users.
-    pub fn jellyfin_agreed(&self, user: &str, jf_user: &str) -> Result<HashMap<String, SyncState>, StoreError> {
-        let mut st = self.db.prepare("SELECT video_id, watched, position_s FROM jellyfin_sync WHERE user = ?1 AND jf_user = ?2")?;
+    /// The state the two sides last agreed on, per video, for one pair of users, with the Jellyfin item it was
+    /// agreed with ('' for agreements older than that).
+    pub fn jellyfin_agreed(&self, user: &str, jf_user: &str) -> Result<HashMap<String, (SyncState, String)>, StoreError> {
+        let mut st =
+            self.db.prepare("SELECT video_id, watched, position_s, jf_item FROM jellyfin_sync WHERE user = ?1 AND jf_user = ?2")?;
         let rows = st
-            .query_map(params![user, jf_user], |r| Ok((r.get::<_, String>(0)?, SyncState { watched: r.get(1)?, position_s: r.get(2)? })))?
+            .query_map(params![user, jf_user], |r| {
+                Ok((r.get::<_, String>(0)?, (SyncState { watched: r.get(1)?, position_s: r.get(2)? }, r.get::<_, String>(3)?)))
+            })?
             .collect::<Result<_, _>>()?;
         Ok(rows)
     }
 
-    /// Records agreed states (one transaction).
-    pub fn jellyfin_agree(&self, user: &str, jf_user: &str, rows: &[(String, SyncState)]) -> Result<(), StoreError> {
+    /// Records agreed states, `(video, Jellyfin item, state)` (one transaction).
+    pub fn jellyfin_agree(&self, user: &str, jf_user: &str, rows: &[(String, String, SyncState)]) -> Result<(), StoreError> {
         let tx = self.db.unchecked_transaction()?;
         {
             let mut st = tx.prepare(
-                "INSERT INTO jellyfin_sync (user, jf_user, video_id, watched, position_s) VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(user, jf_user, video_id) DO UPDATE SET watched = excluded.watched, position_s = excluded.position_s",
+                "INSERT INTO jellyfin_sync (user, jf_user, video_id, watched, position_s, jf_item) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(user, jf_user, video_id) DO UPDATE SET watched = excluded.watched, position_s = excluded.position_s,
+                   jf_item = excluded.jf_item",
             )?;
-            for (id, s) in rows {
-                st.execute(params![user, jf_user, id, s.watched, s.position_s])?;
+            for (id, item, s) in rows {
+                st.execute(params![user, jf_user, id, s.watched, s.position_s, item])?;
             }
         }
         tx.commit()?;

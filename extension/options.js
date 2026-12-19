@@ -1,5 +1,5 @@
 // The options: the server's address (and the permission to reach it), how to sign in, the page bar.
-import { DEFAULTS, serverOrigin } from "./lib.js";
+import { DEFAULTS, loadSettings, serverOrigin } from "./lib.js";
 
 const ext = globalThis.browser ?? globalThis.chrome;
 const $ = (id) => document.getElementById(id);
@@ -35,8 +35,7 @@ async function check() {
   }
 }
 
-const s = await ext.storage.local.get(DEFAULTS);
-if (s.token && s.auth === "session") s.auth = "token"; // before 0.1.2 a token alone meant Bearer
+const s = await loadSettings(ext.storage.local);
 for (const k of ["server", "token", "proxyHeader", "proxyToken"]) $(k).value = s[k];
 $("pageButton").checked = s.pageButton;
 radios().forEach((r) => {

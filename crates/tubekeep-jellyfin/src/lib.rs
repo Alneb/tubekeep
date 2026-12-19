@@ -160,7 +160,9 @@ fn sync_pair(
             None => (UNWATCHED, None),
         };
         let jf = item.state;
-        let last = agreed.get(id.as_str()).copied();
+        // An agreement made with another item (the library moved, the item was added again) says nothing about
+        // this one: its played state starts empty, which is no decision to unwatch.
+        let last = agreed.get(id.as_str()).filter(|(_, agreed_item)| *agreed_item == item.id).map(|(s, _)| *s);
         let tk_newer = match (tk_at.and_then(unix), item.last_played) {
             (Some(t), Some(j)) => t >= j,
             (Some(_), None) => true,
@@ -184,7 +186,7 @@ fn sync_pair(
         }
         let worth_keeping = last.is_some_and(|l| !same(l, target)) || (last.is_none() && !same(target, UNWATCHED));
         if ok && worth_keeping {
-            agree.push((id.to_string(), target));
+            agree.push((id.to_string(), item.id.clone(), target));
         }
     }
     if !dry_run {

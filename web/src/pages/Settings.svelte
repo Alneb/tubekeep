@@ -137,8 +137,9 @@
     ["You", [["appearance", "Appearance"], ["playback", "Playback"], ["account", "Account"], ["tokens", "API tokens"]]],
     ["Server", isAdmin ? [
       ...(login ? [["accounts", "Accounts"]] : []),
-      ["downloads", "Downloads"], ["subscriptions", "Subscriptions"], ["schedule", "Schedule"], ["notifications", "Notifications"],
-      ["jellyfin", "Jellyfin"], ["comments", "Comments"], ["cookies", "Cookies"], ["library", "Library"],
+      // In the page's order, so the marked entry moves down the list as the page scrolls.
+      ["comments", "Comments"], ["subscriptions", "Subscriptions"], ["schedule", "Schedule"], ["notifications", "Notifications"],
+      ["jellyfin", "Jellyfin"], ["downloads", "Downloads"], ["cookies", "Cookies"], ["library", "Library"],
     ] : []],
   ]);
   let body = $state();

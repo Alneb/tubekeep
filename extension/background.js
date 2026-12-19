@@ -5,15 +5,12 @@
 //
 // When a send meets a sign-in (a redirect to the proxy's portal, or 401), the send is parked, a tab opens on the
 // server, and once that tab is back on tubekeep and signed in, the parked sends go out.
-import { addOutcome, DEFAULTS, judge, signIn, videoId, YOUTUBE_LINKS } from "./lib.js";
+import { addOutcome, judge, loadSettings, signIn, videoId, YOUTUBE_LINKS } from "./lib.js";
 
 const ext = globalThis.browser ?? globalThis.chrome;
 
 async function settings() {
-  const s = await ext.storage.local.get(DEFAULTS);
-  // Before 0.1.2 a token alone meant Bearer.
-  if (s.token && s.auth === "session") s.auth = "token";
-  return s;
+  return loadSettings(ext.storage.local);
 }
 
 /** One API call: `{kind: "ok", json} | {kind: "signin"} | {kind: "error", text} | {kind: "setup", text}`. */

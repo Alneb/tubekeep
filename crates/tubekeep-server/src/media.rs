@@ -165,7 +165,7 @@ pub async fn queue_cover(State(app): State<Arc<App>>, _: User, Path(id): Path<St
     let path = app.library.thumb_cache().join("queue").join(format!("{}.jpg", id.as_str()));
     if !path.is_file() {
         let key = id.clone();
-        let queued = app.db(move |s| Ok(s.queue_list()?.iter().any(|q| q.id == key))).await?;
+        let queued = app.db(move |s| Ok(s.queue_get(&key)?.is_some())).await?;
         if !queued {
             return Err(ApiError::not_found("not in the queue"));
         }
@@ -185,13 +185,20 @@ pub async fn queue_cover(State(app): State<Arc<App>>, _: User, Path(id): Path<St
     send(path, req).await.map(cached)
 }
 
-/// Writes `bytes` beside `path`, then renames: two requests at once never serve half a file.
+/// Writes `bytes` beside `path`, then renames: two requests at once never serve half a file. The temporary name
+/// is unique per write (a grid asks for the same picture twice at once: 1x and 2x, a re-render).
 fn write_aside(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = path.parent().ok_or("no cache folder")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!(".{}.{}", path.file_name().and_then(|n| n.to_str()).unwrap_or("t"), std::process::id()));
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("t");
+    let tmp = dir.join(format!(".{name}.{}.{n}", std::process::id()));
     std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
 }
 
 /// Pictures rarely change (a refresh may bring a new thumbnail): the browser uses its copy for a day without

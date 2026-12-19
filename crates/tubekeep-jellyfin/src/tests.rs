@@ -156,6 +156,25 @@ fn both_ways_without_fighting() {
 }
 
 #[test]
+fn a_moved_library_keeps_what_was_watched() {
+    // Jellyfin's library pointed at TubeArchivist's folder, then at tubekeep's: the same videos come back as new
+    // items, played state empty. That is no decision to unwatch them here.
+    let s = store();
+    let jf = Fake::new(&[("old", "/srv/ta/videos/UC4QobU6STFB0P71PMvOGN5A/jNQXAC9IVRw.mp4", st(true, 0.0), Some(1_000))]);
+    sync(&jf, &s, &settings(), false, "2026-12-18T11:00:00Z").expect("sync");
+    assert!(s.user_states("alex").expect("st")[A].0.watched);
+    let moved = Fake::new(&[("new", "/media/tubekeep/jawed [UC4QobU6STFB0P71PMvOGN5A]/t [jNQXAC9IVRw].mkv", st(false, 0.0), None)]);
+    let r = sync(&moved, &s, &settings(), false, "2026-12-19T11:00:00Z").expect("sync after the move");
+    assert!(s.user_states("alex").expect("st")[A].0.watched, "still watched here");
+    assert_eq!((r[0].to_tubekeep.len(), r[0].to_jellyfin.clone()), (0, vec![A.to_string()]));
+    assert!(moved.state("new").watched, "and Jellyfin's new item learns it");
+    // The agreement now belongs to the new item: unwatching it in Jellyfin is believed again.
+    moved.play("new", st(false, 0.0), 2_000_000_000);
+    sync(&moved, &s, &settings(), false, "2026-12-19T12:00:00Z").expect("sync");
+    assert!(!s.user_states("alex").expect("st")[A].0.watched);
+}
+
+#[test]
 fn unknown_users_and_libraries_are_reported() {
     let s = store();
     let jf = Fake::new(&[]);

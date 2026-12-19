@@ -324,6 +324,8 @@
       seekto: (d) => seek(d.seekTime),
     };
     for (const [k, f] of Object.entries(h)) try { ms.setActionHandler(k, f); } catch {}
+    // "next" too: taken back from another player, the session still held that one's.
+    try { ms.setActionHandler("nexttrack", untrack(() => next) ? () => onnext?.() : null); } catch {}
   }
   function mediaState(state) {
     const ms = navigator.mediaSession;
