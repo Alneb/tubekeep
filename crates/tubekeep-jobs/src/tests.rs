@@ -45,6 +45,7 @@ struct Fake {
     thumb_urls: RefCell<Vec<String>>,
     /// The comment cap of each metadata call (`None`: no comment pass), in order.
     comment_caps: RefCell<Vec<Option<u32>>>,
+    probe_caps: RefCell<Vec<Option<u32>>>,
     /// The subtitle-only fetches: (people's, automatic) languages asked for.
     sub_calls: RefCell<Vec<(Vec<String>, Vec<String>)>>,
     /// What every subtitle track says (`None`: "hello").
@@ -89,7 +90,8 @@ impl Sources for Fake {
         }
     }
 
-    fn probe(&self, id: &VideoId, _: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
+    fn probe(&self, id: &VideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
+        self.probe_caps.borrow_mut().push(comments.map(|c| c.cap));
         if let Some(e) = Fake::next_error(&self.probe_errors, id) {
             return Err(e);
         }
@@ -398,6 +400,33 @@ fn a_refused_caption_file_keeps_the_video_without_subtitles() {
         "the note says why and what comes next"
     );
     assert!(world.store().queue_get(&vid(A)).expect("get").is_none(), "downloaded, off the queue");
+}
+
+#[test]
+fn comments_after_filing_come_in_a_call_of_their_own_and_never_fail_the_video() {
+    let mut w = World::new(&[(A, false), (B, false)]);
+    w.config.settings.comments.when = tubekeep_core::CommentTiming::AfterFiling;
+    let refused = YtError::NeedsCookies(tubekeep_ytdlp::CookieReason::BotCheck);
+    let fake = Fake::default().answer(B, Err(refused));
+    let (end, events) = w.run(&fake, &Stop::new());
+    assert_eq!(end, RunEnd::Drained);
+    assert_eq!(finished(&events), (2, 0, 0), "a comment problem is not a failed download");
+    assert_eq!(*fake.probe_caps.borrow(), [None, None], "the probe asks for no comments");
+    assert_eq!(*fake.comment_caps.borrow(), [Some(1000), Some(1000)], "one comment call per filed video");
+    let store = w.store();
+    assert!(store.video(&vid(A)).expect("v").expect("row").has_comments, "A got its comments");
+    assert!(!store.video(&vid(B)).expect("v").expect("row").has_comments);
+    assert!(events.iter().any(|e| matches!(e, Event::Note { id, text } if id.as_str() == B && text.starts_with("comments not read"))));
+
+    let mut w = World::new(&[(A, false)]);
+    w.config.settings.comments.when = tubekeep_core::CommentTiming::WithDownload;
+    let fake = Fake::default();
+    w.run(&fake, &Stop::new());
+    assert_eq!(
+        (fake.probe_caps.borrow().as_slice(), fake.comment_caps.borrow().len()),
+        (&[Some(1000)][..], 0),
+        "the default: with the probe"
+    );
 }
 
 #[test]

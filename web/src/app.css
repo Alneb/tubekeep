@@ -421,7 +421,8 @@ textarea.tk-input { height: auto; padding: .5rem .7rem; resize: vertical; width:
 .tk-queue .what { flex: 1; min-width: 0; }
 .tk-queue .what .tk-title { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .tk-queue .msg { color: var(--err); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tk-queue .acts { display: flex; align-items: center; gap: .3rem; }
+.tk-queue .acts { display: flex; align-items: center; gap: .3rem; flex-wrap: wrap; }
+.tk-queue .acts .tk-btn { white-space: nowrap; height: 30px; padding: 0 .65rem; }
 .tk-queue.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 1.1rem .9rem; }
 .tk-queue.grid li { flex-direction: column; align-items: stretch; gap: .5rem; padding: 0; border: 0; }
 .tk-queue.grid .cover { width: 100%; border-radius: var(--radius); }

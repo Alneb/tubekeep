@@ -211,6 +211,8 @@ async fn cookies_put(State(app): State<Arc<App>>, _: Admin, body: String) -> Res
     .await
     .map_err(|e| ApiError::internal(e.to_string()))?
     .map_err(ApiError::internal)?;
+    // New cookies change what YouTube answers: the hold-off from the old answer no longer holds.
+    crate::api::lift_holdoff(&app).await?;
     Ok(Json(status))
 }
 

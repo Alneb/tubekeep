@@ -173,6 +173,8 @@ async fn who_is_asking() {
     assert_eq!(w.json("GET", "/api/v1/me", "admin", None).await.1, json!({"name": "admin", "admin": true}));
     let (s, _) = w.json("POST", "/api/v1/tasks/download", "alex", None).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "only administrators start the runner");
+    assert_eq!(w.json("DELETE", "/api/v1/tasks/holdoff", "alex", None).await.0, StatusCode::FORBIDDEN, "nor end YouTube's hold-off");
+    assert_eq!(w.json("DELETE", "/api/v1/tasks/holdoff", "admin", None).await, (StatusCode::OK, json!({"lifted": false})), "none in force");
 }
 
 #[tokio::test]

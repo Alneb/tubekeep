@@ -485,9 +485,11 @@ fn one(
     let stage = |emit: &mut dyn FnMut(Event), stage: Stage, detail: String| emit(Event::Stage { id: id.clone(), stage, detail });
     let yt_fail = |e: YtError| (decide(&e, item.attempts, unix_now(), config.max_attempts), e.to_string());
 
-    // Comments come with the probe: the download then runs from the probe's JSON, one page load per video.
+    // Comments come with the probe (the download then runs from the probe's JSON, one page load per video), or,
+    // when the settings say so, in a call of their own once the video is filed (TubeArchivist's way).
     let s = &config.settings;
-    let pass = (s.comments.max > 0).then_some(CommentPass { limits: &s.comments, cap: s.comments.max, known: None });
+    let after = s.comments.max > 0 && s.comments.when == tubekeep_core::CommentTiming::AfterFiling;
+    let pass = (s.comments.max > 0 && !after).then_some(CommentPass { limits: &s.comments, cap: s.comments.max, known: None });
     let what =
         if pass.is_some() { format!("reading the metadata and up to {} comments", s.comments.max) } else { "reading the metadata".into() };
     stage(emit, Stage::Probe, what);
@@ -504,6 +506,9 @@ fn one(
         return Ok(Err((Verdict::Later { until }, "live, upcoming or still processing; looked at again later".into())));
     }
     let mut plan = DownloadPlan { audio_only: item.audio_only, ..DownloadPlan::new(info, config.settings.clone()) };
+    if after {
+        plan.settings.comments.max = 0;
+    }
     let langs = |l: &[String]| if l.is_empty() { "none".to_owned() } else { l.join(",") };
     stage(
         emit,
@@ -582,7 +587,7 @@ fn one(
     stage(emit, Stage::Files, "moving into the library, writing sidecars".into());
     let state = UserState { keep: item.keep, added_at: now_rfc3339(), comments_deep_at: None };
     let first_of_channel = library.channel_dir_for(&info.channel_id, &info.channel_name).ok();
-    let entry = match library.finalize(&work, info, &probe.json, &plan.auto_langs, state) {
+    let mut entry = match library.finalize(&work, info, &probe.json, &plan.auto_langs, state) {
         Ok((entry, notes)) => {
             for text in notes {
                 emit(Event::Note { id: id.clone(), text });
@@ -621,6 +626,29 @@ fn one(
     stage(emit, Stage::Index, path.clone());
     store.upsert(&entry)?;
     store.queue_remove(id)?;
+
+    if after && !stop.requested() {
+        stage(emit, Stage::Index, format!("reading up to {} comments", s.comments.max));
+        let pass = CommentPass { limits: &s.comments, cap: s.comments.max, known: info.comment_count };
+        // The video is filed: whatever happens here is a note, never a failed download.
+        match sources.metadata(id, Some(pass)) {
+            Ok(mut fetched) => {
+                let comments = tubekeep_files::comments::from_info(fetched.json.as_object_mut().and_then(|o| o.remove("comments")));
+                match library.merge_comments(&entry, comments, unix_now(), &now_rfc3339()) {
+                    Ok((next, m)) => {
+                        store.upsert(&next)?;
+                        entry = next;
+                        emit(Event::Note { id: id.clone(), text: format!("comments: {} kept", m.before + m.added) });
+                    }
+                    Err(e) => emit(Event::Note { id: id.clone(), text: format!("comments not saved: {e}") }),
+                }
+            }
+            Err(e) => emit(Event::Note {
+                id: id.clone(),
+                text: format!("comments not read ({e}); the video is kept, and the deeper pass at a later refresh brings them"),
+            }),
+        }
+    }
 
     if config.community {
         stage(emit, Stage::Community, "SponsorBlock segments, Return YouTube Dislike votes".into());

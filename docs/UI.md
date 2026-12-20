@@ -209,7 +209,8 @@ Add: [ paste URLs or ids, one per line             ]  ☐ my Watch later  ☐ Do
 [Download the queue] [Refresh what is due] [Stop]
 
 Queue  [All | Waiting | Next | Failed | Ignored]   cards or list
-       each item: Download now (first in line, the runner started) · Retry · Ignore · remove
+       each item: Now (download it now: first in line, the runner started) · Retry · Ignore · remove;
+       the Waiting filter holds everything still to come, items made next first; a held-back item says after when
 ```
 
 The section on top follows the runner as it works. Progress, stage changes and notes arrive over the event stream

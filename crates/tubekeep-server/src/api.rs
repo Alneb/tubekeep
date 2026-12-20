@@ -52,6 +52,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/tasks/download", post(task_download))
         .route("/tasks/refresh", post(task_refresh))
         .route("/tasks/stop", post(task_stop))
+        .route("/tasks/holdoff", axum::routing::delete(task_holdoff_lift))
         .route("/events", get(events))
 }
 
@@ -833,6 +834,19 @@ async fn task_refresh(State(app): State<Arc<App>>, _: Admin, body: Option<Json<R
 async fn task_stop(State(app): State<Arc<App>>, _: Admin) -> StatusCode {
     app.worker.stop();
     StatusCode::ACCEPTED
+}
+
+/// Ends YouTube's hold-off at once: the next run asks YouTube again (and a new refusal starts a new hold-off).
+async fn task_holdoff_lift(State(app): State<Arc<App>>, _: Admin) -> Result<Json<serde_json::Value>, ApiError> {
+    let lifted = lift_holdoff(&app).await?;
+    Ok(Json(serde_json::json!({ "lifted": lifted })))
+}
+
+/// Lifts the hold-off in the runner and in the index.
+pub(crate) async fn lift_holdoff(app: &Arc<App>) -> Result<bool, ApiError> {
+    let lifted = app.worker.lift_holdoff();
+    app.db(|s| s.meta_set(crate::worker::HOLDOFF_KEY, "0")).await?;
+    Ok(lifted)
 }
 
 /// Server-sent events: first `status` (the snapshot), then every runner event as `job`, its JSON tagged by

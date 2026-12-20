@@ -29,6 +29,12 @@ replies, fetched 10 per request.
 1. **With the download**: up to `max` comments (default 1000), at most `replies_per_thread` replies per thread
    (default 10, one request each). When YouTube says the video has no more comments than the cap, every reply is
    taken: everything fits, and there is nothing to choose. A popular video costs about 100 requests here.
+   *When* (`when`, Settings → Comments → When) says where this pass goes:
+   - `with_download` (the default): in the probe before the video, the same page load the download then reuses.
+     A comment problem fails the video, which is tried again later;
+   - `after_filing`: a yt-dlp call of its own once the video is in the library, as TubeArchivist does (it fetches
+     comments after the whole queue, in its post-processing). One page load more per video, but a comment
+     problem only leaves a note: the video stays, and the deeper pass brings the comments later.
 2. **The deeper pass**: once per video, at the first refresh at least `deep_after_days` (default 7) after
    publication, when most comments have arrived. Up to `deep_max` (default 5000), the same per-thread rule. It rides on
    the refresh's own yt-dlp call (no second page load) and is **merged** into what was kept. Rationed: at most

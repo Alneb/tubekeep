@@ -360,6 +360,8 @@
       replies cost a request per thread, so they are capped per thread when a video has more comments than the pass takes.</p>
     <div class="tk-setting"><span>At download, up to<span class="tk-sub">0: no comments</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="100000" step="100" bind:value={c.max} /></div>
+    <div class="tk-setting"><span>When<span class="tk-sub">After: a call of its own once the video is filed (TubeArchivist's way); a comment problem never fails the video</span></span>
+      <select class="tk-input" bind:value={c.when}><option value="with_download">With the download</option><option value="after_filing">After the video is filed</option></select></div>
     <div class="tk-setting"><span>Replies per thread<span class="tk-sub">10 = one request each; all replies when everything fits</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="10000" bind:value={c.replies_per_thread} /></div>
     <div class="tk-setting"><span>Deeper pass, up to<span class="tk-sub">0: never</span></span>

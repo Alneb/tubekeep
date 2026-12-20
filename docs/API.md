@@ -141,6 +141,7 @@ Progress and watched state are **per user** (TubeArchivist keeps watched globall
 | POST | `/api/v1/tasks/download` | admin | drain the queue (202; 409 while YouTube's back-off holds) |
 | POST | `/api/v1/tasks/refresh` `{ids?}` | admin | refresh these videos, or whatever is due (see REFRESH.md) |
 | POST | `/api/v1/tasks/stop` | admin | stop the running task (yt-dlp killed, partial files kept and resumed later) |
+| DELETE | `/api/v1/tasks/holdoff` | admin | end YouTube's hold-off now (`{lifted}`): the next run asks YouTube again; uploading cookies does the same |
 | GET | `/api/v1/events` | user | server-sent events (below) |
 | GET, HEAD | `/media/{id}` | user | the video file, with Range (206, 416) |
 | GET | `/thumb/{id}` | user | `<stem>-thumb.jpg` |

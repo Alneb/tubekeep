@@ -430,6 +430,9 @@ impl Container {
 pub struct CommentLimits {
     /// At download: at most this many comments (0: no comments at all, ever).
     pub max: u32,
+    /// When the first comments are read: in the same call as the video, or after the video is filed (as
+    /// TubeArchivist does), so a comment problem never touches the download.
+    pub when: CommentTiming,
     /// Replies kept per thread when the video has more comments than the cap; 10 = one request per thread.
     /// When the video has fewer comments than the cap, every reply is kept.
     pub replies_per_thread: u32,
@@ -454,6 +457,7 @@ impl Default for CommentLimits {
     fn default() -> Self {
         CommentLimits {
             max: 1000,
+            when: CommentTiming::WithDownload,
             replies_per_thread: 10,
             sort: CommentSort::Top,
             deep_max: 5000,
@@ -491,6 +495,19 @@ impl CommentLimits {
         let per_thread = if all_fit { "all".to_owned() } else { self.replies_per_thread.to_string() };
         format!("youtube:max_comments={cap},all,all,{per_thread};comment_sort={}", self.sort.as_str())
     }
+}
+
+/// When a download reads its first comments ([`CommentLimits::when`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentTiming {
+    /// With the metadata, before the video: one page load per video, but a comment problem fails the video
+    /// (it is tried again later).
+    #[default]
+    WithDownload,
+    /// A call of its own once the video is in the library (TubeArchivist's way): one page load more per
+    /// video; a comment problem leaves a note and the comments wait for the deeper pass.
+    AfterFiling,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

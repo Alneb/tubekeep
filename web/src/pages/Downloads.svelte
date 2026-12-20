@@ -65,17 +65,20 @@
 
   const st = $derived(tasks.status);
   const stuck = $derived(trouble(st));
-  const counts = $derived(queue.reduce((c, q) => ((c[q.state] = (c[q.state] || 0) + 1), c), {}));
+  const FILTERS = [["all", "All"], ["pending", "Waiting"], ["priority", "Next"], ["failed", "Failed"], ["ignored", "Ignored"]];
+  // "Waiting" is everything still to come: an item made "next" (Download now) stays in it, first.
+  const inFilter = (q, f) => f === "all" || q.state === f || (f === "pending" && q.state === "priority");
+  const counts = $derived(Object.fromEntries(FILTERS.map(([f]) => [f, queue.filter((q) => inFilter(q, f)).length])));
   const stateText = { pending: "waiting", priority: "next", ignored: "ignored", failed: "failed" };
   const runningText = { download: "Downloading", refresh: "Refreshing", scan: "Scanning subscriptions" };
 
   // The queue as cards with YouTube's picture (fetched by the server), filtered by state, a page at a time.
-  const FILTERS = [["all", "All"], ["pending", "Waiting"], ["priority", "Next"], ["failed", "Failed"], ["ignored", "Ignored"]];
   let filter = $state("pending"); // what is still to come, first
   let grid = $state(localStorage.getItem("tubekeep-queue-view") !== "list");
   const PAGE = 60;
   let shown = $state(PAGE);
-  const visible = $derived(filter === "all" ? queue : queue.filter((q) => q.state === filter));
+  const visible = $derived(queue.filter((q) => inFilter(q, filter)).sort((a, b) => (b.state === "priority") - (a.state === "priority")));
+  const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const current = $derived(st?.running === "download" && st?.current ? st.current : null);
   function setView(g) {
     grid = g;
@@ -91,7 +94,7 @@
   });
   const pauseLeft = $derived(st?.pause_until ? Math.max(0, Math.ceil(st.pause_until - now)) : 0);
   const stageAt = $derived(STAGES.findIndex(([k]) => k === st?.current?.stage));
-  const outcomeText = { done: "Done", failed: "Failed", waiting: "Later" };
+  const outcomeText = { done: "Done", failed: "Failed", waiting: "Will retry" };
   const coverOf = (id) => `/cover/${encodeURIComponent(id)}`;
 </script>
 
@@ -150,7 +153,8 @@
       <span class="tk-sub">{#if pauseLeft}Pausing {pauseLeft} s before the next video, so YouTube is not hurried{#if st.run}{" · "}{runText(st.run, true)}{/if}{:else if st.running === "scan"}listing the subscriptions…{:else}starting…{/if}</span>
     </div></div>
   {:else}
-    <div class="tk-sub">Nothing is running.{st?.blocked_until ? ` YouTube asked us to slow down: paused until ${new Date(st.blocked_until * 1000).toLocaleTimeString()}.` : ""}{st?.run && st?.last_end_task === "download" ? ` ${runText(st.run, false)}.` : ""}</div>
+    <div class="tk-sub">Nothing is running.{st?.blocked_until ? ` YouTube asked us to slow down: paused until ${new Date(st.blocked_until * 1000).toLocaleTimeString()}.` : ""}{st?.run && st?.last_end_task === "download" ? ` ${runText(st.run, false)}.` : ""}
+      {#if admin && st?.blocked_until}<button class="tk-btn" title="End the pause now: the next run asks YouTube again (a new refusal starts a new pause). New cookies end it too." onclick={() => act(() => del("/tasks/holdoff"))}>Try now anyway</button>{/if}</div>
   {/if}
   {#if st?.recent?.length}
     <details class="tk-recent" open={!st?.current}>
@@ -203,7 +207,7 @@
     {/each}
     {#if admin && filter !== "all" && visible.length}
       <span class="tk-grow"></span>
-      <button class="tk-btn danger" onclick={() => confirm(`Remove all ${visible.length} ${stateText[filter]} items from the queue?`) && act(() => del(`/queue?state=${filter}`))}><Icon name="trash" size={14} />Remove all {visible.length}</button>
+      <button class="tk-btn danger" onclick={() => confirm(`Remove all ${visible.length} ${stateText[filter]} items from the queue?`) && act(async () => { await del(`/queue?state=${filter}`); if (filter === "pending") await del("/queue?state=priority"); })}><Icon name="trash" size={14} />Remove all {visible.length}</button>
     {/if}
   </div>
 {:else}
@@ -215,7 +219,7 @@
     <li class:failed={q.state === "failed"} class:ignored={q.state === "ignored"} class:now={current?.id === q.id}>
       <a class="cover" href={`https://www.youtube.com/watch?v=${q.id}`} target="_blank" rel="noreferrer noopener" title="Open on YouTube">
         {#if !broken.has(q.id)}<img src={coverOf(q.id)} alt="" loading="lazy" onerror={() => (broken = new Set(broken).add(q.id))} />{/if}
-        <span class="state">{current?.id === q.id ? "downloading" : (stateText[q.state] ?? q.state)}</span>
+        <span class="state">{current?.id === q.id ? "downloading" : (stateText[q.state] ?? q.state) + (q.retry_at && q.retry_at * 1000 > Date.now() ? ` · after ${clock(q.retry_at)}` : "")}</span>
         {#if q.audio_only}<span class="tk-dur"><Icon name="headphones" size={12} /></span>{/if}
       </a>
       <div class="what">
@@ -226,7 +230,7 @@
       </div>
       {#if admin}
         <div class="acts">
-          {#if current?.id !== q.id}<button class="tk-btn" title="Download this one now: first in line, any wait cleared, the runner started (a run already going takes it next)" onclick={() => act(async () => { const r = await post(`/queue/${q.id}/now`); if (r?.run_refused) throw new Error(`First in line, but not started: ${r.run_refused}`); })}><Icon name="download" size={14} />Download now</button>{/if}
+          {#if current?.id !== q.id}<button class="tk-btn" title="Download this one now: first in line, any wait cleared, the runner started (a run already going takes it next)" onclick={() => act(async () => { const r = await post(`/queue/${q.id}/now`); if (r?.run_refused) throw new Error(`First in line, but not started: ${r.run_refused}`); })}><Icon name="download" size={14} />Now</button>{/if}
           {#if q.state === "failed" || q.state === "ignored"}<button class="tk-btn" onclick={() => act(() => post(`/queue/${q.id}/retry`))}>Retry</button>{/if}
           {#if q.state === "pending" || q.state === "priority"}<button class="tk-btn" title="Never download it (a scan does not queue it again)" onclick={() => act(() => post(`/queue/${q.id}/ignore`))}>Ignore</button>{/if}
           <button class="tk-icon-btn" aria-label="Remove from the queue" title="Remove from the queue" onclick={() => act(() => del(`/queue/${q.id}`))}><Icon name="trash" size={16} /></button>

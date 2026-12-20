@@ -161,7 +161,7 @@ impl Status {
 }
 
 /// Where the hold-off after a throttle or a bot wall is kept (`meta` table, unix seconds).
-const HOLDOFF_KEY: &str = "youtube_holdoff_until";
+pub const HOLDOFF_KEY: &str = "youtube_holdoff_until";
 
 /// Whether a task runs now (downloads use the disk: the file updates wait for them).
 pub static RUNNER_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -223,6 +223,12 @@ impl Worker {
         lock(&self.tx).send(task).map_err(|_| "the runner thread has ended".to_owned())?;
         st.queued += 1;
         Ok(())
+    }
+
+    /// Ends YouTube's hold-off now (an administrator's choice, or new cookies). Returns whether one was in force.
+    /// The caller clears the stored copy ([`HOLDOFF_KEY`]) too, so a restart does not bring it back.
+    pub fn lift_holdoff(&self) -> bool {
+        lock(&self.status).blocked_until.take().is_some_and(|u| u > unix_now())
     }
 
     /// Stops the running task (yt-dlp is killed; partial files stay and are resumed next time).
