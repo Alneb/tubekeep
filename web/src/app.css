@@ -463,6 +463,7 @@ textarea.tk-input { height: auto; padding: .5rem .7rem; resize: vertical; width:
 .tk-settings.tk-card-box { padding: 1.1rem 1.3rem 1rem; }
 .tk-settings h3 { margin: 0 0 .35rem; font-size: 1.05rem; font-weight: 600; color: var(--heading); }
 .tk-settings h3 .tk-sub { font-size: .78rem; font-weight: 400; margin-left: .3rem; }
+.tk-settings h4 { margin: .9rem 0 .2rem; font-size: .92rem; font-weight: 600; color: var(--heading); }
 .tk-settings > .tk-sub { line-height: 1.5; margin: 0 0 .5rem; max-width: 44rem; }
 .tk-setting { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1.5rem; padding: .7rem 0; border-top: 1px solid var(--line-soft); }
 /* A row's explanation: a line of its own under the label, not a run of small text after it. */
@@ -639,3 +640,7 @@ textarea.tk-input { height: auto; padding: .5rem .7rem; resize: vertical; width:
 .tk-toast { position: fixed; left: 50%; bottom: 1.2rem; transform: translateX(-50%); z-index: 1000; max-width: min(40rem, calc(100vw - 2rem));
   display: flex; align-items: center; gap: .6rem; padding: .55rem .6rem .55rem 1rem; border-radius: var(--radius-sm);
   background: var(--bg-elev); border: 1px solid color-mix(in srgb, var(--err) 60%, transparent); box-shadow: 0 6px 24px rgba(0,0,0,.35); }
+.tk-setting.tk-tall { align-items: flex-start; }
+.tk-setting.tk-tall textarea { flex: 1 1 22rem; min-width: 0; font-family: var(--mono, monospace); font-size: .82rem; }
+.tk-links { list-style: none; margin: .3rem 0 0; padding: 0; display: grid; gap: .4rem; }
+.tk-links li { display: flex; flex-wrap: wrap; gap: .3rem .6rem; align-items: baseline; }

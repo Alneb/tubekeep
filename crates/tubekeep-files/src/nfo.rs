@@ -1,8 +1,7 @@
 //! Jellyfin/Kodi `.nfo` sidecars: a channel is a "show", a video is an "episode".
 //!
 //! Season = upload year, and no episode number: Jellyfin orders a season's episodes by their air date, as with
-//! TubeArchivist's plugin (whose default also leaves the number out). An earlier scheme (`MMDD`·100 + upload
-//! hour) gave numbers like 10417; [`without_episode_number`] takes it out of `.nfo` files already written.
+//! TubeArchivist's plugin (whose default also leaves the number out).
 //! Written by hand rather than through an XML library: the shape is tiny and fixed, and every
 //! text value goes through [`esc`].
 
@@ -51,25 +50,6 @@ pub fn episode(info: &VideoInfo) -> String {
     x
 }
 
-/// An episode `.nfo` (tubekeep's or one Jellyfin saved) with its `<episode>` lines taken out; `None` when it has
-/// none, or is not an episode's.
-pub fn without_episode_number(text: &str) -> Option<String> {
-    if !text.contains("<episodedetails") {
-        return None;
-    }
-    let mut changed = false;
-    let kept: Vec<&str> = text
-        .split_inclusive('\n')
-        .filter(|l| {
-            let t = l.trim_start();
-            let drop = t.starts_with("<episode>") || t.starts_with("<episode/>");
-            changed |= drop;
-            !drop
-        })
-        .collect();
-    changed.then(|| kept.concat())
-}
-
 /// The show `.nfo` for a channel folder. `description` comes from a channel probe when one was made.
 pub fn show(name: &str, channel_id: &str, description: &str) -> String {
     format!(
@@ -101,18 +81,7 @@ mod tests {
         assert!(x.contains("<title>Me &lt;at&gt; the zoo</title>"));
         assert!(x.contains("<season>2005</season>"));
         assert!(!x.contains("<episode>"));
-        assert_eq!(without_episode_number(&x), None);
         assert!(x.contains("<runtime>1</runtime>"));
         assert!(x.contains("<uniqueid type=\"youtube\" default=\"true\">jNQXAC9IVRw</uniqueid>"));
-    }
-
-    #[test]
-    fn old_episode_numbers_come_out() {
-        let old = "<episodedetails>\n  <season>2026</season>\n  <episode>10417</episode>\n  <title>t</title>\n</episodedetails>\n";
-        assert_eq!(
-            without_episode_number(old).as_deref(),
-            Some("<episodedetails>\n  <season>2026</season>\n  <title>t</title>\n</episodedetails>\n")
-        );
-        assert_eq!(without_episode_number("<tvshow>\n  <episode>1</episode>\n</tvshow>\n"), None);
     }
 }

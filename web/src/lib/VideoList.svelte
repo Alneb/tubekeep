@@ -151,6 +151,8 @@
         <select class="tk-input tk-sort" bind:value={target} aria-label="Playlist"><option value="">Add to playlist…</option>{#each lists as p (p.id)}<option value={p.id}>{p.title}</option>{/each}</select>
         <button class="tk-btn" disabled={!chosen.size || !target || working} onclick={toPlaylist}>Add</button>
       {/if}
+      {#if session.me?.admin}<button class="tk-btn" disabled={!chosen.size || working} title="The next nightly refresh takes them first"
+        onclick={() => each("Queueing", (id) => put(`/videos/${id}/refresh`, { queued: true }))}><Icon name="refresh" size={16} />Refresh</button>{/if}
       {#if session.me?.admin}<button class="tk-btn danger" disabled={!chosen.size || working} onclick={removeAll}><Icon name="trash" size={16} />Delete</button>{/if}
       <button class="tk-btn" onclick={() => ((selecting = false), (chosen = new Set()))}>Done</button>
       {#if working}<span class="n">{working}</span>{/if}

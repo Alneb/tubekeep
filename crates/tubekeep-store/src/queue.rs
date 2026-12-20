@@ -21,6 +21,9 @@ pub struct QueueItem {
     pub waiting: Option<Waiting>,
     /// Download the best audio stream only (no video).
     pub audio_only: bool,
+    /// The video is already kept and only its media file is to be downloaded again, at most this high (the
+    /// smaller side, as yt-dlp's `res`): every sidecar stays (Statistics → Big files).
+    pub replace_height: Option<u32>,
 }
 
 /// A pending item that is held back after a transient failure.
@@ -45,6 +48,7 @@ impl QueueItem {
             attempts: 0,
             waiting: None,
             audio_only: false,
+            replace_height: None,
         }
     }
 }
@@ -97,8 +101,8 @@ impl Store {
         };
         self.db.execute(
             "INSERT OR REPLACE INTO queue
-                (video_id, title, channel_name, state, message, keep, added_at, added_by, attempts, retry_at, audio_only)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                (video_id, title, channel_name, state, message, keep, added_at, added_by, attempts, retry_at, audio_only, replace_height)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 item.id.as_str(),
                 item.title,
@@ -110,7 +114,8 @@ impl Store {
                 item.added_by,
                 item.attempts,
                 item.waiting.as_ref().map(|w| w.until),
-                item.audio_only
+                item.audio_only,
+                item.replace_height,
             ],
         )?;
         Ok(true)
@@ -207,7 +212,7 @@ impl Store {
 
     fn queue_where<P: rusqlite::Params>(&self, filter: &str, p: P) -> Result<Vec<QueueItem>, StoreError> {
         let mut st = self.db.prepare(&format!(
-            "SELECT video_id, title, channel_name, state, message, keep, added_at, added_by, attempts, retry_at, audio_only
+            "SELECT video_id, title, channel_name, state, message, keep, added_at, added_by, attempts, retry_at, audio_only, replace_height
              FROM queue {filter}
              ORDER BY state = 'priority' DESC, added_at, video_id"
         ))?;
@@ -220,11 +225,12 @@ impl Store {
                 r.get(7)?,
                 r.get::<_, u32>(8)?,
                 r.get::<_, Option<i64>>(9)?,
-                r.get::<_, bool>(10)?,
+                (r.get::<_, bool>(10)?, r.get::<_, Option<u32>>(11)?),
             ))
         })?;
         raw.map(|row| {
-            let ((id, title, channel_name, state, message), keep, added_at, added_by, attempts, retry_at, audio_only) = row?;
+            let ((id, title, channel_name, state, message), keep, added_at, added_by, attempts, retry_at, (audio_only, replace_height)) =
+                row?;
             let waiting = match (state.as_str(), retry_at) {
                 ("pending" | "priority", Some(until)) => Some(Waiting { until, last_error: message.clone().unwrap_or_default() }),
                 _ => None,
@@ -240,6 +246,7 @@ impl Store {
                 attempts,
                 waiting,
                 audio_only,
+                replace_height,
             })
         })
         .collect()

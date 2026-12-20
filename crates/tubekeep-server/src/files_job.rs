@@ -332,6 +332,11 @@ fn pass(library: &Library, db: &std::path::Path, gentle: Gentle, rx: &Receiver<(
                     listings.remove(&src.channel_dir);
                 }
                 store.conform_done(&id, &key, &at, changed_ext).map_err(|e| e.to_string())?;
+                // The rewritten file's details, into the index now (the old reading is of the file before).
+                let rel = format!("{}/{}.{}", after.channel_dir, after.stem, after.media_ext);
+                if let Err(e) = tubekeep_jobs::media_info(&store, &library.root, &id, &rel) {
+                    eprintln!("[files] {}: file details not read: {e}", src.stem);
+                }
                 background::update(ID, NAME, |j| {
                     j.done = Some(done);
                     j.failed = failed;

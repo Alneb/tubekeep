@@ -1,10 +1,12 @@
 <script>
+  import { etaText } from "../lib/refresh.js";
   // Everything the server does on its own: the runner (downloads, refreshes, scans) and the background jobs (the
   // transcript index, the small pictures, the file updates), what each does now, how far it is and what failed.
   import { onMount } from "svelte";
   import { get } from "../lib/api.js";
   import { ago } from "../lib/format.js";
   import { tasks } from "../lib/tasks.svelte.js";
+  import Schedule from "../lib/Schedule.svelte";
 
   let jobs = $state(null);
   let error = $state(null);
@@ -40,6 +42,7 @@
     <div class="head"><b>Runner</b><span class="state" data-state={runner ? "running" : "idle"}>{runner ? "Working" : "Done for now"}</span></div>
     <div class="detail">{runner ? `A ${runner} is running.` : "Nothing running."} <a class="tk-link" href="/downloads">Downloads</a></div>
   </li>
+  <li><Schedule /></li>
   {#if error}
     <li><p class="tk-error">The background jobs could not be loaded: {error}</p></li>
   {:else if jobs === null}
@@ -52,7 +55,7 @@
         {#if j.detail}<div class="detail">{j.detail}</div>{/if}
         {#if pct(j) !== null}
           <div class="bar" role="progressbar" aria-valuenow={pct(j)} aria-valuemin="0" aria-valuemax="100"><i style:width={`${pct(j)}%`}></i></div>
-          <div class="nums">{(j.done ?? 0).toLocaleString()} of {j.total.toLocaleString()} up to date{j.failed ? ` · ${j.failed} waiting for a retry` : ""}</div>
+          <div class="nums">{(j.done ?? 0).toLocaleString()} of {j.total.toLocaleString()} up to date{j.failed ? ` · ${j.failed} waiting for a retry` : ""}{etaText(j) ? ` · ${etaText(j)}` : ""}</div>
         {:else if j.failed}
           <div class="nums">{j.failed} failed</div>
         {/if}

@@ -101,6 +101,7 @@ fn queue_json(i: &QueueItem) -> Value {
         "video": i.id.as_str(), "title": i.title, "channel_name": i.channel_name, "state": i.state.code(),
         "message": message, "keep": i.keep.to_code(), "added_at": i.added_at, "added_by": i.added_by,
         "attempts": i.attempts, "retry_at": i.waiting.as_ref().map(|w| w.until), "audio_only": i.audio_only,
+        "replace_height": i.replace_height,
     })
 }
 
@@ -123,5 +124,6 @@ fn queue_from_json(v: &Value) -> Option<QueueItem> {
         attempts: v.get("attempts").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
         waiting,
         audio_only: v.get("audio_only").and_then(Value::as_bool).unwrap_or(false),
+        replace_height: v.get("replace_height").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()),
     })
 }

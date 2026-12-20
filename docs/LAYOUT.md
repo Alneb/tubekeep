@@ -89,6 +89,16 @@ done, and what each file was made from (a key over the settings and the segments
 The web UI's **Background** page shows this job next to the transcript index and the small pictures: what each is
 doing, how far it is, when a pause ends and the last error (`GET /api/v1/background`).
 
+## Replacing a file
+
+A queued item with `replace_height` (Statistics → Big files) downloads a kept video's media again, at most that high
+(yt-dlp's `res`, the smaller side, so a portrait 1080×1920 video counts as 1080p), with no subtitles, comments or
+community data (the video has them). The new file is moved into the video's folder as `<stem>.<ext>.replacing`, then
+renamed over the old one (same extension: there is never a moment without a file) or next to it, and the old one
+removed (another extension). Every sidecar stays byte for byte as it was; the name stays (names are frozen). The
+download log says "file replaced: 1440p AV1, 3.1 GiB → 1080p AV1, 1.4 GiB". A file that is a hard link (an import
+from TubeArchivist) frees its space only once the other link is gone.
+
 ## Rebuilding the index
 
 `tubekeep rebuild` walks the library and trusts only the bracketed ids: a folder whose name ends in

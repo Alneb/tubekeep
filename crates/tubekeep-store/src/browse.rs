@@ -185,7 +185,7 @@ pub(crate) fn like_anywhere(word: &str) -> String {
 }
 
 /// The SQL list of the gone availabilities, from [`Availability::is_gone`] (constants, never user input).
-fn gone_list() -> String {
+pub(crate) fn gone_list() -> String {
     Availability::ALL.into_iter().filter(|a| a.is_gone()).map(|a| format!("'{}'", a.as_str())).collect::<Vec<_>>().join(",")
 }
 

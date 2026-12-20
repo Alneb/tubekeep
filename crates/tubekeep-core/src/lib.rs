@@ -12,13 +12,14 @@ pub mod jellyfin;
 pub mod playlist;
 pub mod problems;
 pub mod query;
+pub mod sharing;
 mod subs;
 mod target;
 pub mod watch;
 pub use jellyfin::{JellyfinSettings, UserPair};
 pub use playlist::{Playlist, PlaylistEntry};
 pub use query::{Query, Scope};
-pub use subs::{BackupSettings, Limit, Limits, NotifySettings, ScheduleSettings, SubscriptionSettings, Tab};
+pub use subs::{BackupSettings, Limit, Limits, NotifySettings, RefreshLimits, ScheduleSettings, SubscriptionSettings, Tab};
 pub use target::{Target, parse_target};
 
 /// Why a string was refused as an id or a URL. Each variant says what was wrong, for the user.
@@ -247,6 +248,8 @@ pub struct Settings {
     pub backups: BackupSettings,
     pub jellyfin: JellyfinSettings,
     pub files: FileSettings,
+    /// The public pages under `/s/` (docs/SHARING.md).
+    pub sharing: sharing::SharingSettings,
 }
 
 /// Bringing the media files already kept in line with the download settings, slowly, in the background: the
@@ -288,6 +291,7 @@ impl Settings {
         self.schedule.check()?;
         self.jellyfin.check()?;
         self.files.check()?;
+        self.sharing.check()?;
         self.notifications.check()
     }
 }
@@ -319,8 +323,6 @@ pub struct DownloadSettings {
     /// `--embed-metadata --embed-thumbnail`), and in an MKV the whole info.json as an attachment
     /// (`--embed-info-json`), for players and tools given only the file. The sidecars stay the source.
     pub embed_metadata: bool,
-    /// Older switch for "every audio track"; `true` means [`Dubs::All`]. Use `dubs`.
-    pub audio_multistreams: bool,
     /// Which other-language audio tracks (dubs) to keep next to the original one.
     pub dubs: Dubs,
     /// Only dubs in these languages (`es`, `pt-BR`; a bare language matches its regions too). Empty: every language.
@@ -382,7 +384,6 @@ impl Default for DownloadSettings {
             container: Container::Mkv,
             embed_subtitles: false,
             embed_metadata: false,
-            audio_multistreams: false,
             dubs: Dubs::Off,
             dub_langs: Vec::new(),
             comments: CommentLimits::default(),
@@ -408,13 +409,6 @@ pub enum Dubs {
     Human,
     /// Every dub, the automatic ones too.
     All,
-}
-
-impl DownloadSettings {
-    /// The dub choice, with the older `audio_multistreams` switch counted.
-    pub fn dubs_wanted(&self) -> Dubs {
-        if self.audio_multistreams { Dubs::All } else { self.dubs }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -36,7 +36,7 @@ pub struct VideoStream {
     pub fps: Option<f64>,
     pub bit_rate: Option<u64>,
     /// `HDR10` (PQ) or `HLG` from the transfer characteristics; `None` for SDR.
-    pub hdr: Option<&'static str>,
+    pub hdr: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -105,7 +105,8 @@ pub fn parse(v: &Value, container: String, size_bytes: u64) -> MediaInfo {
                     Some("smpte2084") => Some("HDR10"),
                     Some("arib-std-b67") => Some("HLG"),
                     _ => None,
-                },
+                }
+                .map(str::to_owned),
             }),
             Some("audio") => info.audio.push(AudioStream {
                 codec,
@@ -160,7 +161,7 @@ mod tests {
         let i = parse(&v, "mkv".into(), 123);
         assert_eq!((i.duration_s, i.bit_rate, i.chapters, i.cover), (600.5, Some(1_700_000), 3, true));
         let s = &i.video[0];
-        assert_eq!((s.codec.as_str(), s.height, s.fps, s.bit_rate, s.hdr), ("av1", 1080, Some(29.97), Some(1_500_000), None));
+        assert_eq!((s.codec.as_str(), s.height, s.fps, s.bit_rate, s.hdr.as_deref()), ("av1", 1080, Some(29.97), Some(1_500_000), None));
         assert_eq!(i.audio.len(), 2);
         assert!(i.audio[0].default && !i.audio[1].default);
         assert_eq!(i.audio[1].language.as_deref(), Some("spa"));
@@ -179,7 +180,7 @@ mod tests {
         let i = parse(&v, "mp4".into(), 1);
         assert_eq!(i.video.len(), 1, "the cover is not a video stream");
         assert!(i.cover);
-        assert_eq!((i.video[0].hdr, i.video[0].fps), (Some("HDR10"), Some(60.0)));
+        assert_eq!((i.video[0].hdr.as_deref(), i.video[0].fps), (Some("HDR10"), Some(60.0)));
         assert_eq!(i.audio[0].channels, 6);
         assert_eq!(rate("0/0"), None);
     }

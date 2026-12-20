@@ -781,8 +781,26 @@ async fn cookies_file() {
         let mode = std::fs::metadata(w._dir.path().join("library/.tubekeep/cookies.txt")).expect("written").permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "owner only");
     }
+    // The check asks YouTube once (here the fake answers no signed-in listing): not signed in, file kept.
+    let (s, c) = w.json("POST", "/api/v1/settings/cookies/check", "root", Some(json!({}))).await;
+    assert_eq!((s, c["signed_in"].clone()), (StatusCode::OK, json!(false)), "{c}");
+    assert!(c["message"].as_str().is_some_and(|m| m.contains("not treat these cookies as signed in")), "{c}");
+    assert_eq!(w.json("POST", "/api/v1/settings/cookies/check", "alex", Some(json!({}))).await.0, StatusCode::FORBIDDEN);
     assert_eq!(w.call("DELETE", "/api/v1/settings/cookies", Some("root"), None, &[]).await.0, StatusCode::NO_CONTENT);
     assert_eq!(w.json("GET", "/api/v1/settings/cookies", "root", None).await.1["present"], false);
+    let (_, c) = w.json("POST", "/api/v1/settings/cookies/check", "root", Some(json!({}))).await;
+    assert_eq!(c["message"], "There is no cookies file.");
+}
+
+#[tokio::test]
+async fn the_schedule_says_what_runs_next_and_what_a_refresh_would_take() {
+    let w = world(&[]);
+    let (s, v) = w.json("GET", "/api/v1/schedule", "alex", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["upcoming"]["refresh_at"].is_i64(), "refresh at 3 by default: {v}");
+    assert_eq!(v["last_refresh"], json!(null), "no refresh ran");
+    assert!(v["due_now"]["ladder"].is_u64() && v["missing"]["videos"].is_u64(), "{v}");
+    assert_eq!((v["subtitles_per_night"].as_u64(), v["comment_passes_per_night"].as_u64()), (Some(60), Some(2)));
 }
 
 #[tokio::test]
@@ -849,4 +867,144 @@ async fn problems_reach_administrators_and_the_status() {
     let (_, st) = w.json("GET", "/api/v1/tasks", "alex", None).await;
     assert!(st["problems_seq"].as_u64().expect("a number") >= mine["seq"].as_u64().expect("seq"), "the badge's number");
     assert_eq!(w.json("GET", "/api/v1/problems", "alex", None).await.0, StatusCode::FORBIDDEN, "admins only");
+}
+
+#[tokio::test]
+async fn a_video_goes_in_the_refresh_queue_and_says_so() {
+    let w = world(&["root"]);
+    let (_, v) = w.json("GET", "/api/v1/videos/jNQXAC9IVRw", "root", None).await;
+    assert_eq!((v["refresh"]["queued"].clone(), v["refresh"]["checked_at"].clone()), (json!(false), json!(null)), "{v}");
+    assert!(v["counts"].is_object(), "{v}");
+    assert_eq!(w.json("PUT", "/api/v1/videos/jNQXAC9IVRw/refresh", "alex", Some(json!({"queued": true}))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        w.call("PUT", "/api/v1/videos/jNQXAC9IVRw/refresh", Some("root"), Some(json!({"queued": true})), &[]).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(w.json("GET", "/api/v1/videos/jNQXAC9IVRw", "root", None).await.1["refresh"]["queued"], true);
+    assert_eq!(w.json("GET", "/api/v1/schedule", "root", None).await.1["due_now"]["queued"], 1, "the next refresh takes it first");
+    assert_eq!(
+        w.call("PUT", "/api/v1/videos/zzzzzzzzzzz/refresh", Some("root"), Some(json!({"queued": true})), &[]).await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn library_statistics_and_big_files() {
+    let w = world(&["root"]);
+    let (s, v) = w.json("GET", "/api/v1/stats/library", "alex", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["videos"].as_u64().is_some_and(|n| n > 0) && v["missing"].is_object() && v["languages"].is_array(), "{v}");
+    assert_eq!(w.json("GET", "/api/v1/files/big", "alex", None).await.0, StatusCode::FORBIDDEN, "administrators only");
+    let (s, b) = w.json("GET", "/api/v1/files/big?above=1080&min_gib=2", "root", None).await;
+    assert_eq!((s, b["above"].clone(), b["files"].as_array().map(Vec::len)), (StatusCode::OK, json!(1080), Some(0)), "{b}");
+    let (s, q) = w.json("POST", "/api/v1/files/big?above=1080&min_gib=2", "root", Some(json!({}))).await;
+    assert_eq!((s, q["queued"].clone()), (StatusCode::OK, json!(0)), "{q}");
+}
+
+/// Turns sharing on with `sharing` merged into the defaults, as Settings → Sharing would.
+async fn set_sharing(w: &World, sharing: Value) {
+    let (_, mut s) = w.json("GET", "/api/v1/settings", "root", None).await;
+    for (k, v) in sharing.as_object().expect("object") {
+        s["sharing"][k] = v.clone();
+    }
+    let (status, b) = w.json("PUT", "/api/v1/settings", "root", Some(s)).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+#[tokio::test]
+async fn public_pages_show_only_what_the_settings_and_links_allow() {
+    let w = world(&["root"]);
+    let lib = w._dir.path().join("library");
+    std::fs::write(lib.join(DIR).join(format!("{STEM}.en.vtt")), "WEBVTT\n\n00:00.000 --> 00:01.000\nhi\n").expect("vtt");
+    let get = |uri: &'static str| w.call("GET", uri, None, None, &[]);
+
+    // Off by default: everything is "not found", even with a proxy user claiming to be an administrator.
+    for uri in ["/s/", "/s/v/jNQXAC9IVRw", "/s/v/jNQXAC9IVRw/media"] {
+        assert_eq!(get(uri).await.0, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(w.call("GET", uri, Some("root"), None, &[]).await.0, StatusCode::NOT_FOUND, "{uri}: Remote-User means nothing here");
+    }
+    // On, nothing listed: still nothing.
+    set_sharing(&w, json!({"enabled": true, "catalogue": true})).await;
+    assert_eq!(get("/s/v/jNQXAC9IVRw").await.0, StatusCode::NOT_FOUND);
+    assert!(text(&get("/s/").await.2).contains("0 videos"));
+
+    // The channel on the allow list: its video, its file (with ranges), its subtitles; locked-down headers.
+    set_sharing(&w, json!({"enabled": true, "catalogue": true, "allow": ["https://www.youtube.com/channel/UC4QobU6STFB0P71PMvOGN5A"]}))
+        .await;
+    let (s, h, b) = get("/s/v/jNQXAC9IVRw").await;
+    assert_eq!(s, StatusCode::OK);
+    let page = text(&b);
+    assert!(page.contains("<video") && page.contains("Me at the zoo") && page.contains("/s/v/jNQXAC9IVRw/subs/en.vtt"), "{page}");
+    assert!(!page.contains("<script") && !page.contains("<style"), "no script, no inline style on a public page");
+    // Read-only: no method but GET/HEAD reaches a public route, by anyone, on a shown page or not.
+    for m in ["POST", "PUT", "PATCH", "DELETE"] {
+        for uri in ["/s/", "/s/v/jNQXAC9IVRw", "/s/v/jNQXAC9IVRw/media", "/s/l/0123456789abcdef0123456789abcdef", "/s/x"] {
+            let s = w.call(m, uri, Some("root"), Some(json!({"enabled": false})), &[]).await.0;
+            assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED, "{m} {uri}");
+        }
+    }
+    // Every address the page loads is under /s/.
+    for attr in ["src=\"", "href=\"", "poster=\""] {
+        for part in page.split(attr).skip(1) {
+            assert!(part.starts_with("/s/") || part.starts_with("/s?"), "{attr}{}", &part[..part.len().min(40)]);
+        }
+    }
+    for uri in ["/s/anything", "/s/assets/index.js", "/s/l/x/y/z/w/q"] {
+        let (s, _, b) = get(uri).await;
+        assert!(s == StatusCode::NOT_FOUND && text(&b).contains("/s/style.css"), "{uri}: the public 404, not the web app");
+    }
+    let (s, css, _) = get("/s/style.css").await;
+    assert_eq!((s, css.get("content-type").and_then(|v| v.to_str().ok())), (StatusCode::OK, Some("text/css; charset=utf-8")));
+    let csp = h.get("content-security-policy").and_then(|v| v.to_str().ok()).unwrap_or("");
+    assert!(
+        csp.contains("default-src 'none'") && csp.contains("style-src 'self'") && !csp.contains("script-src") && !csp.contains("unsafe"),
+        "{csp}"
+    );
+    assert_eq!(h.get("x-robots-tag").and_then(|v| v.to_str().ok()), Some("noindex, nofollow"));
+    assert!(text(&get("/s/").await.2).contains("1 videos"));
+    let (s, _, b) = w.call("GET", "/s/v/jNQXAC9IVRw/media", None, None, &[("range", "bytes=0-9")]).await;
+    assert_eq!((s, b.len()), (StatusCode::PARTIAL_CONTENT, 10));
+    assert_eq!(get("/s/v/jNQXAC9IVRw/subs/en.vtt").await.0, StatusCode::OK);
+    assert_eq!(get("/s/v/jNQXAC9IVRw/subs/de.vtt").await.0, StatusCode::NOT_FOUND, "a track it does not have");
+    assert_eq!(get("/s/v/jNQXAC9IVRw/subs/..%2F..%2Fx.vtt").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get("/s/v/jNQXAC9IVRw/other").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get("/s/v/aaaaaaaaaaa").await.0, StatusCode::NOT_FOUND, "not in the library: the same answer");
+    // Subtitles off: no track, and the file is refused.
+    set_sharing(&w, json!({"enabled": true, "catalogue": false, "allow": ["UC4QobU6STFB0P71PMvOGN5A"], "show_subtitles": false})).await;
+    assert!(!text(&get("/s/v/jNQXAC9IVRw").await.2).contains("<track"));
+    assert_eq!(get("/s/v/jNQXAC9IVRw/subs/en.vtt").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get("/s/").await.0, StatusCode::NOT_FOUND, "no catalogue unless asked for");
+
+    // The deny list wins over the allow list and over a link.
+    set_sharing(&w, json!({"enabled": true, "allow": [], "deny": []})).await;
+    assert_eq!(w.json("POST", "/api/v1/shares", "alex", Some(json!({"target": "jNQXAC9IVRw"}))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(w.json("POST", "/api/v1/shares", "root", Some(json!({"target": "aaaaaaaaaaa"}))).await.0, StatusCode::NOT_FOUND);
+    let (s, link) =
+        w.json("POST", "/api/v1/shares", "root", Some(json!({"target": "https://youtu.be/jNQXAC9IVRw", "expires_days": 7}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{link}");
+    let path = link["path"].as_str().expect("path").to_owned();
+    assert_eq!(link["label"], "Me at the zoo");
+    let (s, _, b) = w.call("GET", &path, None, None, &[]).await;
+    assert_eq!(s, StatusCode::OK, "the link opens what it names");
+    assert!(text(&b).contains(&format!("{path}/v/jNQXAC9IVRw/media")));
+    assert_eq!(w.call("GET", &format!("{path}/v/jNQXAC9IVRw/media"), None, None, &[]).await.0, StatusCode::OK);
+    assert_eq!(get("/s/v/jNQXAC9IVRw").await.0, StatusCode::NOT_FOUND, "the link does not make it public");
+    assert_eq!(w.json("GET", "/api/v1/shares", "root", None).await.1[0]["views"], 1);
+    assert_eq!(w.call("GET", "/s/l/00000000000000000000000000000000", None, None, &[]).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(w.call("GET", "/s/l/not-a-token", None, None, &[]).await.0, StatusCode::NOT_FOUND);
+    set_sharing(&w, json!({"enabled": true, "deny": ["jNQXAC9IVRw"]})).await;
+    assert_eq!(w.call("GET", &path, None, None, &[]).await.0, StatusCode::NOT_FOUND, "never public beats a link");
+    assert_eq!(w.json("GET", "/api/v1/shares", "root", None).await.1[0]["working"], false);
+    set_sharing(&w, json!({"enabled": true, "deny": []})).await;
+    let token = path.rsplit('/').next().expect("token").to_owned();
+    assert_eq!(w.call("DELETE", &format!("/api/v1/shares/{token}"), Some("root"), None, &[]).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(w.call("GET", &path, None, None, &[]).await.0, StatusCode::NOT_FOUND, "a removed link is gone");
+    // A typo in a list is refused, not silently ignored.
+    let (_, mut s) = w.json("GET", "/api/v1/settings", "root", None).await;
+    s["sharing"]["allow"] = json!(["not an id"]);
+    assert_eq!(w.json("PUT", "/api/v1/settings", "root", Some(s)).await.0, StatusCode::BAD_REQUEST);
 }

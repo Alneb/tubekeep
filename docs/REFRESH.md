@@ -21,7 +21,7 @@ tubekeep history <id|url>        what refreshes have recorded for a video
      (`info.json`, `.description`, `.nfo`, thumbnail), then append the history line. That order means a
      crash leaves at worst an extra snapshot, never a lost old version.
    - Nothing changed: `info.json` gets the fresh counters (views, likes), and nothing else is written.
-   - Every subtitle track the settings want that YouTube serves is fetched again from that same JSON
+   - The subtitle tracks the settings want that YouTube serves are fetched again from that same JSON
      (`--skip-download --load-info-json`: no second page load, 2 s between tracks). A track the video lacked is
      added ("subtitles added: es, fr.auto"). A track it has is compared by its cues: when YouTube now serves it
      differently (auto captions are regenerated, people fix their tracks, mostly while a video is young), the new
@@ -29,6 +29,11 @@ tubekeep history <id|url>        what refreshes have recorded for a video
      the history line ("subtitles changed"). Nothing is deleted: a track YouTube no longer offers stays.
      Rationed: at most `subtitles_per_night` videos per run (60), the ladder first, which covers the daily slice of
      a library of ~4,500 videos, so every video's tracks are looked at again once per interval.
+     **Machine-translated captions** (an automatic track in a language the video is not in: YouTube's translation of
+     its own automatic track) are fetched only while they are missing. They follow the original track, which is
+     fetched each time, and they are what YouTube refuses first (HTTP 429): asking for six languages of every video
+     each night is what filled the server's log with refusals (2026-12-20: up to 12 caption requests per video).
+   - What the video still lacks afterwards is recorded (next section).
    - Then SponsorBlock and Return YouTube Dislike are fetched again (third-party services, not YouTube).
 3. **Gone** (private, deleted, members-only, region-blocked, age-gated without cookies): see below.
 4. **No answer** (network, an unknown error): nothing is written, and the video stays due.
@@ -67,10 +72,13 @@ so it is tested without one.
 
 | Order | Which videos | Why |
 |---|---|---|
+| 0 | the queue: videos someone put in it (the Refresh button), longest waiting first, at most `subtitles_per_night` | asked for |
 | 1 | suspects whose `recheck` wait is over | confirm or clear a gone answer |
 | 2 | videos held as gone, last checked `gone_days` (7) ago or more | a wrong verdict heals |
 | 3 | the ladder: +1 d, +7 d, +30 d after publication, when no check (or the download) covers that step | creators edit titles and thumbnails early |
-| 4 | the slice: the least recently checked videos not checked for `interval_days` (90), at most `(n / 90 + 1) · 1.2` per day | TA's formula: every video comes round about once per interval |
+| 4 | the missing, soon lane: videos lacking subtitle tracks or comments the settings want, oldest gap first, at most `subtitles_per_night` minus the ladder | a refused caption or comment fetch is tried again, a few a night |
+| 4b | the missing, slow lane: older videos that never had a track the settings now want, at most `slow_per_night` (10) | filled bit by bit over months, never a flood |
+| 5 | the slice: the least recently checked videos not checked for `interval_days` (90), at most `(n / 90 + 1) · 1.2` per day | TA's formula: every video comes round about once per interval |
 
 The download counts as the first check. The last-check times live in the index (`refresh` table), not on
 disk. A lost database therefore only makes some videos due early, which is harmless, and so they don't need
@@ -116,6 +124,59 @@ day's share at a time (the same share formula as videos), after the day's videos
   is rewritten only when it differs.
 - **A YouTube playlist** not subscribed to (subscriptions are read by the scan, far more often): listed in full;
   entries, title and description replace the kept ones. An empty answer never empties a kept playlist.
+
+## The "missing" group
+
+A video can lack what the settings want: YouTube refused a caption file (HTTP 429) or the comments, or the
+machine-translated captions, which a **download no longer fetches** (they come later, from the refresh). TA has
+nothing like it: a TA video that lost its subtitles to a 429 keeps that gap until its full reindex, about 90 days
+later.
+
+- The gap is a row in `wanted_missing` (schema step 19): the missing track labels (`es`, `fr.auto`), whether the
+  comments are missing, and since when. A download records it when it ends; a refresh records it again after each
+  video (so a filled gap leaves the group, and a gap never ages out).
+- Which tracks are wanted is decided by the same rule as a download (`DownloadPlan::wanted_tracks`) from the
+  tracks YouTube offered (the info.json). Comments count as missing when the settings want some, YouTube shows
+  some (`comment_count > 0`) and none are kept.
+- Videos from before the group existed, and every video after a change of the subtitle languages or the comment
+  setting, get their gap worked out from their **saved** info.json by the background pass "Missing subtitles and
+  comments" (files only, no YouTube): once, then again only when `missing_fingerprint` of the settings changes.
+  The settings page wakes that pass.
+- A video whose comments are missing gets the deeper comment pass at its refresh, whatever its age, within
+  `deep_per_night`.
+- **Two lanes** (schema step 21, user's choice 2026-12-20: "only for videos recently that actually failed, the rest
+  very slowly over a long time"). *Soon*: what failed lately (YouTube refused a track or the comments, at a download
+  or a refresh) and a new download's translations. *Slow*: what the library-wide pass finds in videos downloaded
+  more than 30 days ago, the never-fetched translations of the old library above all. Recording a gap as slow never
+  moves one out of the soon lane.
+- A regular refresh (ladder, slice) asks for a missing machine translation only when the video is there for its gap
+  (either lane), was put in the queue or asked for by hand; otherwise it would spend the night's budget on
+  translations as fast as the slice goes.
+- A gap a refresh tried and could not fill goes to the back of its lane, so gaps YouTube never fills cannot hold
+  up the others.
+
+## The report
+
+Each refresh sends its numbers after every video (`refresh_report` events) and keeps the last run's in the index
+(`meta`, `refresh_last_report`), so a restart does not lose it: per group how many were due and how many it looked
+at, how many changed on YouTube, tracks added and replaced, subtitle fetches spent and whether YouTube refused one,
+comment passes, gaps filled, "gone" answers waiting, videos without an answer, and how it ended.
+`GET /api/v1/schedule` adds what a refresh would take now, the whole gap, the nightly limits and when the scan,
+the refresh and the backup run next. The Background page shows it as the **Refresh** card; Downloads shows the
+"Coming up" line.
+
+## The queue
+
+`PUT /api/v1/videos/<id>/refresh {queued}` (the watch page's **Refresh**, the library's selection bar) puts a video
+in `refresh_asked` (schema step 20); the next nightly refresh takes it first, whatever its other state (a "gone"
+answer waiting, a recent check), and the row goes once the video has been looked at (an answer, even a doubtful
+"gone"). A whole library put in at once still comes a night's share at a time. Queued videos bring their own subtitle
+fetch, outside the ladder's budget.
+
+## Settings
+
+Settings → Schedule: `interval_days` (90), `gone_days` (7), `subtitles_per_night` (60), `slow_per_night` (10)
+(`schedule.refresh` in settings.json). The ladder (1, 7, 30 days) and the 20-hour recheck stay fixed.
 
 ## Not yet
 

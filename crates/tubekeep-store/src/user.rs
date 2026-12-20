@@ -163,7 +163,7 @@ impl Store {
 
     /// Restores exported Watch later rows (what is already there stays). Returns how many were added.
     pub fn import_later(&self, rows: &[serde_json::Value]) -> Result<usize, StoreError> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let mut n = 0;
         for r in rows {
             let field = |k: &str| r.get(k).and_then(serde_json::Value::as_str);
@@ -191,7 +191,7 @@ impl Store {
 
     /// Restores an export (newer `updated_at` wins over what is already there).
     pub fn import_user_state(&self, rows: &[serde_json::Value]) -> Result<usize, StoreError> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let mut n = 0;
         for r in rows {
             let s = |k: &str| r.get(k).and_then(serde_json::Value::as_str);

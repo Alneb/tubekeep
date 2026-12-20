@@ -194,11 +194,35 @@ pub struct ScheduleSettings {
     pub refresh_at_hour: Option<u8>,
     /// Back up the index once a day at this hour; none = never.
     pub backup_at_hour: Option<u8>,
+    /// How much the nightly refresh does.
+    pub refresh: RefreshLimits,
 }
 
 impl Default for ScheduleSettings {
     fn default() -> Self {
-        ScheduleSettings { scan_every_hours: 8, refresh_at_hour: Some(3), backup_at_hour: Some(4) }
+        ScheduleSettings { scan_every_hours: 8, refresh_at_hour: Some(3), backup_at_hour: Some(4), refresh: RefreshLimits::default() }
+    }
+}
+
+/// The nightly refresh's pace (docs/REFRESH.md "Schedule"). Every number is requests to YouTube, so the defaults
+/// follow TA's pacing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RefreshLimits {
+    /// A video is looked at again once its last check is this old (TA: 90).
+    pub interval_days: u32,
+    /// A video held as gone is looked at again after this many days.
+    pub gone_days: u32,
+    /// Videos whose subtitles are fetched again per night: the ladder, then the missing ones that failed lately.
+    pub subtitles_per_night: u32,
+    /// Videos of the slow lane per night: old videos that never had a track the settings now want (a language
+    /// added later, machine translations), filled bit by bit.
+    pub slow_per_night: u32,
+}
+
+impl Default for RefreshLimits {
+    fn default() -> Self {
+        RefreshLimits { interval_days: 90, gone_days: 7, subtitles_per_night: 60, slow_per_night: 10 }
     }
 }
 

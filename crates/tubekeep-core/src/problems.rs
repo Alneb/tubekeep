@@ -1,18 +1,20 @@
 //! What went wrong outside a page request (a refresh, a notification, a backup, yt-dlp): printed to the server's
 //! log as before, and also kept here, the newest [`KEEP`], so the web UI can show it (`GET /api/v1/problems`).
-//! Before this, such failures reached only `podman logs`.
+//! Before this, such failures reached only `podman logs`. With [`keep_in`] (the server does it at start) they are
+//! also kept in a file, so a restart (an image update) does not lose what went wrong overnight.
 
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-/// How many problems are kept (in memory: a restart starts empty; the log keeps everything).
+/// How many problems are kept (the log keeps everything).
 pub const KEEP: usize = 200;
 
 /// One reported problem. `seq` grows by one per report, so "new since I last looked" is `seq > seen`.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Problem {
     pub seq: u64,
     /// Unix seconds.
@@ -59,9 +61,37 @@ fn tidy_detail(detail: Vec<String>) -> Vec<String> {
 struct Log {
     seq: u64,
     items: VecDeque<Problem>,
+    /// The file they are kept in, if any.
+    file: Option<PathBuf>,
 }
 
-static LOG: Mutex<Log> = Mutex::new(Log { seq: 0, items: VecDeque::new() });
+static LOG: Mutex<Log> = Mutex::new(Log { seq: 0, items: VecDeque::new(), file: None });
+
+/// Keeps the problems in `file` from now on, and takes back those it holds (a restart's earlier problems). A file
+/// that cannot be read is started afresh (it holds nothing that is not also in the server's log).
+pub fn keep_in(file: &Path) {
+    let kept: Vec<Problem> = std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut log = LOG.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut items: VecDeque<Problem> = kept.into_iter().collect();
+    items.extend(log.items.drain(..)); // reported before the file was named
+    while items.len() > KEEP {
+        items.pop_front();
+    }
+    log.seq = log.seq.max(items.iter().map(|p| p.seq).max().unwrap_or(0));
+    log.items = items;
+    log.file = Some(file.to_owned());
+    save(&log);
+}
+
+/// Writes the kept problems to their file (a new file renamed over the old: never half written).
+fn save(log: &Log) {
+    let Some(file) = &log.file else { return };
+    let tmp = file.with_extension("json.new");
+    let body = serde_json::to_vec(&log.items).unwrap_or_default();
+    if let Err(e) = std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, file)) {
+        eprintln!("[problems] not kept in {}: {e}", file.display());
+    }
+}
 
 /// Prints `[source] text` (and the detail lines) to stderr and keeps the problem.
 pub fn report(source: &str, text: impl Into<String>, detail: Vec<String>) {
@@ -85,6 +115,7 @@ pub fn report(source: &str, text: impl Into<String>, detail: Vec<String>) {
     while log.items.len() > KEEP {
         log.items.pop_front();
     }
+    save(&log);
 }
 
 /// The kept problems, newest first.
@@ -145,5 +176,27 @@ mod tests {
                 "ERROR: [youtube] x: Sign in to confirm you're not a bot."
             ]
         );
+    }
+
+    #[test]
+    fn problems_kept_in_a_file_come_back_after_a_restart() {
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("problems.json");
+        keep_in(&file);
+        report("test", "kept over a restart", vec!["detail".into()]);
+        let seq = latest();
+        // A restart: the memory is empty, the file is not.
+        {
+            let mut log = LOG.lock().unwrap_or_else(PoisonError::into_inner);
+            *log = Log { seq: 0, items: VecDeque::new(), file: None };
+        }
+        keep_in(&file);
+        let back = list();
+        assert_eq!((back[0].text.as_str(), back[0].detail.clone()), ("kept over a restart", vec!["detail".to_owned()]));
+        assert_eq!(latest(), seq, "the numbering goes on, so \"new since I looked\" still holds");
+        std::fs::write(&file, "not json").expect("spoil");
+        keep_in(&file); // a spoiled file is no failure
+        LOG.lock().unwrap_or_else(PoisonError::into_inner).file = None;
     }
 }

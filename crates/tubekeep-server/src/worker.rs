@@ -139,6 +139,8 @@ pub struct Status {
     pub pause_until: Option<f64>,
     /// The last videos a run finished with, newest first (since the server started).
     pub recent: std::collections::VecDeque<Finished>,
+    /// The running refresh's numbers, or the last one's (kept across a restart, [`REFRESH_REPORT_KEY`]).
+    pub refresh: Option<tubekeep_jobs::RefreshReport>,
 }
 
 impl Status {
@@ -162,6 +164,8 @@ impl Status {
 
 /// Where the hold-off after a throttle or a bot wall is kept (`meta` table, unix seconds).
 pub const HOLDOFF_KEY: &str = "youtube_holdoff_until";
+/// The last refresh's [`tubekeep_jobs::RefreshReport`], as JSON.
+pub const REFRESH_REPORT_KEY: &str = "refresh_last_report";
 
 /// Whether a task runs now (downloads use the disk: the file updates wait for them).
 pub static RUNNER_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -183,7 +187,7 @@ impl Worker {
         db: PathBuf,
         sources: Arc<dyn Sources + Send + Sync>,
         config: Config,
-        transcripts: Arc<crate::transcripts::Indexer>,
+        upkeep: Arc<crate::upkeep::Upkeep>,
     ) -> Result<Worker, String> {
         let store = Store::open(&db).map_err(|e| format!("{}: {e}", db.display()))?;
         // A hold-off from before the restart still holds.
@@ -191,15 +195,16 @@ impl Worker {
         if let Some(u) = blocked_until {
             eprintln!("[runner] YouTube held off until unix time {u} (from before the restart): nothing starts before then");
         }
+        let refresh = store.meta_get(REFRESH_REPORT_KEY).ok().flatten().and_then(|v| serde_json::from_str(&v).ok());
         let (tx, rx) = channel();
         let (events, _) = broadcast::channel(256);
         let w = Worker {
             tx: Mutex::new(tx),
             stop: Arc::new(Mutex::new(Stop::new())),
-            status: Arc::new(Mutex::new(Status { blocked_until, ..Status::default() })),
+            status: Arc::new(Mutex::new(Status { blocked_until, refresh, ..Status::default() })),
             events: events.clone(),
         };
-        let shared = Shared { stop: Arc::clone(&w.stop), status: Arc::clone(&w.status), events, transcripts };
+        let shared = Shared { stop: Arc::clone(&w.stop), status: Arc::clone(&w.status), events, upkeep };
         std::thread::Builder::new()
             .name("tubekeep-runner".into())
             .spawn(move || shared.thread(&rx, &store, &library, &*sources, &config))
@@ -250,7 +255,7 @@ struct Shared {
     stop: Arc<Mutex<Stop>>,
     status: Arc<Mutex<Status>>,
     events: broadcast::Sender<Event>,
-    transcripts: Arc<crate::transcripts::Indexer>,
+    upkeep: Arc<crate::upkeep::Upkeep>,
 }
 
 impl Shared {
@@ -300,7 +305,7 @@ impl Shared {
             tubekeep_core::problems::report("runner", format!("{e}; running with the default settings"), vec![]);
             tubekeep_core::Settings::default()
         });
-        let config = config.clone().with_settings(settings.downloads.clone());
+        let config = config.clone().with_schedule(&settings.schedule).with_settings(settings.downloads.clone());
         let config = &config;
         let mut finished: Option<(usize, usize)> = None;
         let mut emit = |e: Event| {
@@ -320,11 +325,9 @@ impl Shared {
             Task::Refresh(ids) => {
                 let scheduled = ids.is_empty();
                 let ids = if ids.is_empty() {
-                    store
-                        .refresh_candidates()
-                        .map(|c| tubekeep_jobs::due(&c, unix_now(), &config.refresh).into_iter().map(|(id, _)| id).collect())
+                    store.refresh_candidates().map(|c| tubekeep_jobs::due(&c, unix_now(), &config.refresh))
                 } else {
-                    Ok(ids.clone())
+                    Ok(ids.iter().map(|id| (id.clone(), tubekeep_jobs::Reason::Asked)).collect())
                 };
                 ids.map_err(tubekeep_jobs::JobError::from)
                     .and_then(|ids| tubekeep_jobs::refresh(store, library, sources, config, &stop, &ids, &mut emit))
@@ -347,7 +350,7 @@ impl Shared {
         }
         // New or refreshed videos may have new subtitles: the transcript index catches up on its own thread.
         if kind != TaskKind::Scan && finished.is_some_and(|(done, _)| done > 0) {
-            self.transcripts.poke();
+            self.upkeep.poke();
             crate::files_job::poke(); // new videos, new SponsorBlock segments
         }
         crate::notify::after_task(
@@ -380,6 +383,12 @@ impl Shared {
                     if let Err(e) = store.meta_set(HOLDOFF_KEY, &until.to_string()) {
                         tubekeep_core::problems::report("runner", format!("the hold-off was not saved: {e}"), vec![]);
                     }
+                }
+                if kind == TaskKind::Refresh
+                    && let Some(r) = &st.refresh
+                    && let Err(e) = store.meta_set(REFRESH_REPORT_KEY, &serde_json::to_string(r).unwrap_or_default())
+                {
+                    eprintln!("[runner] the refresh report was not saved: {e}");
                 }
                 st.last_end = Some(end);
                 st.last_end_at = Some(unix_now());
@@ -435,6 +444,8 @@ impl Shared {
                     st.pause_until =
                         Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) + seconds);
                 }
+                // The scheduled refresh's numbers; a refresh of videos asked for by hand does not replace them.
+                Event::RefreshReport { report } if report.due.asked == 0 => st.refresh = Some(report.clone()),
                 Event::ItemDone { id, path } => st.finish(id, Outcome::Done, path.clone(), None),
                 Event::ItemFailed { id, error } => st.finish(id, Outcome::Failed, error.clone(), None),
                 Event::ItemWaiting { id, until, error } => st.finish(id, Outcome::Waiting, error.clone(), Some(*until)),

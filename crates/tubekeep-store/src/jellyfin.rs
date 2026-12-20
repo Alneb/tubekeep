@@ -61,7 +61,7 @@ impl Store {
 
     /// Records agreed states, `(video, Jellyfin item, state)` (one transaction).
     pub fn jellyfin_agree(&self, user: &str, jf_user: &str, rows: &[(String, String, SyncState)]) -> Result<(), StoreError> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         {
             let mut st = tx.prepare(
                 "INSERT INTO jellyfin_sync (user, jf_user, video_id, watched, position_s, jf_item) VALUES (?1, ?2, ?3, ?4, ?5, ?6)

@@ -176,13 +176,19 @@ Chapters: 0:00 Intro · 1:12 Part one · …
 - The line under the title ends with what the file is (`1080p60 AV1 · Opus · 1.2 GiB`); *More* shows a **File**
   section with every stream (codec, profile, size in pixels, frame rate, HDR, bit rate; audio channels, rate and
   language), the subtitles inside, and whether the cover, the info.json and chapters are in the file. It is read
-  from the file itself by ffprobe (`GET /api/v1/videos/{id}/file`), so it is true after a file update too.
+  from the file itself by ffprobe and kept in the index (`media_info`, with the file's path and size, so a file
+  update or a new file is read again): at download, after each file update, and by a background pass that reads
+  every file the index has no details of yet (`GET /api/v1/videos/{id}/file`).
 - **Transcript** lists the subtitle cues; the current one is highlighted and a click seeks there.
 - **Live chat** replays a stream's chat in sync with the video.
 - **Comments** are threads, newest or top first; the uploader's comments and hearts are marked. A comment that hides
   a spoiler below a run of blank lines (YouTube's "Read more" trick, often padded with invisible characters or lone
   dots) shows its top and a *Show the spoiler* link instead of the gap; shorter blank runs become one line.
 - On a phone the side column moves below the description.
+
+The watch page's line under the title also says the views and YouTube's comment count as of the last download or
+refresh, and when the video was last checked on YouTube. Administrators get **Refresh** (into the next nightly
+refresh's queue; the library's selection bar has it too) and **Share** (a share link, copied; docs/SHARING.md).
 
 ### Search
 
@@ -225,8 +231,13 @@ says how the last run went.
 
 One page; an index on the left marks the section in view. Each section is a card of rows, the explanation under
 each label and the control on the right. For everyone: Appearance · Playback · Captions · SponsorBlock · Account
-· API tokens. For administrators: Accounts · Comments · Subscriptions · Schedule · Notifications · Jellyfin ·
-Downloads · Existing files · Cookies and PO tokens · Library.
+· API tokens. For administrators: Accounts · Comments · Subscriptions · Schedule · Notifications · Sharing ·
+Jellyfin · Downloads · Existing files · Cookies and PO tokens · Library.
+
+**Schedule** also holds the refresh's pace: how often every video is looked at again (90 days), how often gone
+videos are (7), the subtitle fetches a night (60) and the slow lane's videos a night (10) (docs/REFRESH.md).
+**Sharing** is the public pages' switch, the public list, what a shared video shows, the *Public* and *Never public*
+lists and the share links with their views (docs/SHARING.md).
 
 **Video quality** (Downloads) is two choices: the largest size (Best available, 4K, 1440p, 1080p, 720p, 480p,
 360p) and the codec (Largest first, AV1 + Opus first, H.264 + AAC first; a codec chosen there wins over the size).
@@ -237,8 +248,26 @@ from TubeArchivist) opens as Custom; a `[codec…]` filter there gets a warning,
 ### Background
 
 The jobs that run besides downloads: *File updates* (docs/LAYOUT.md "Files brought in line"), the *Transcript
-index* and the *Small pictures*. Each shows its state (running, waiting, resting, paused, idle, off), what it is
-doing, how far it is, when a rest or pause ends, and its last error.
+index*, the *Small pictures* and the *File details* (each media file's codecs, resolution and size read
+into the index, the whole library the first time, then only new or rewritten files). Each shows its state (running, waiting, resting, paused, idle, off), what it is
+doing, how far it is, when a rest or pause ends, and its last error. A job with a count says how long it has
+left at its pace since its run began (rests included), once it has run two minutes and done 1 %.
+
+The **Refresh** card: the run going on or the last one (per group what it took, what changed, tracks added,
+subtitle fetches used of the night's budget, how it ended), what a refresh would take now, what the library still
+lacks (and how much of it waits in the slow lane), and when the scan, the refresh and the backup run next.
+
+### Statistics
+
+The library in numbers (`GET /api/v1/stats/library`): videos, hours, size on disk, the share with subtitles and
+with comments; size and hours by video codec, resolution (the smaller side), audio codec, container and upload
+year; the 15 biggest channels; subtitle languages (by people, automatic); comments and live chats. Sizes cover the
+files whose details the *File details* job has read, and the page says so while it is not done.
+
+**Big files** (administrators): kept files above a resolution (720p, 1080p, 1440p), bigger than some GiB and at
+least some minutes long, biggest first; *Download them again* queues each for a new download at most that high.
+Only the media file is replaced when the new one is in (docs/LAYOUT.md "Replacing a file"); the queue shows such an
+item as "kept already: only its file is downloaded again".
 
 ## The add dialog
 
@@ -304,6 +333,9 @@ Custom controls over the browser's `<video>` element.
   at 50 % when it is under a minute long, 3 minutes before the end when it is over 15 minutes, and at 90 % otherwise.
 - **On a phone**: double-tap the left or right side for ±10 s; lock-screen controls through Media Session;
   picture-in-picture; an audio-only mode.
+- **Captions in picture-in-picture**: the browser's small window shows only the video, never what the player draws
+  over it, so while it is open the same cues go into a native caption track that the browser draws there
+  (Firefox, Zen and Chrome do); the player's own style does not apply in that window.
 - **When the browser cannot play the file** (a codec it lacks), the player says so and offers the download, instead
   of a grey box.
 

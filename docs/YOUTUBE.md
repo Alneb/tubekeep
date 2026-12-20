@@ -19,7 +19,7 @@ The refresh and comment details are in REFRESH.md and COMMENTS.md; the scan in S
 
 | | TubeArchivist | tubekeep |
 |---|---|---|
-| user cookie | uploaded in the UI (or by the browser extension), kept in Redis, written back after every call (YouTube rotates them); validated against the Liked list | uploaded in Settings → Cookies or `--cookies FILE`, kept as a file that yt-dlp reads and writes back itself |
+| user cookie | uploaded in the UI (or by the browser extension), kept in Redis, written back after every call (YouTube rotates them); validated against the Liked list before each reindex | uploaded in Settings → Cookies or `--cookies FILE`, kept as a file that yt-dlp reads and writes back itself; checked against the Liked list after each upload and by Settings → Cookies → *Check* (one request); set aside on its own once YouTube calls it rotated |
 | no user cookie | `cookie_temp`: yt-dlp's jar kept for 30 minutes between calls | the same: `.tubekeep/session-cookies.txt`, renewed after 30 minutes |
 | PO token | `pot_provider_url` → bgutil HTTP provider (`youtubepot-bgutilhttp:base_url`); disabled otherwise | two ways. **From your browser** (no TA equivalent): tubekeep's own yt-dlp plugin asks the server, which hands the job to a browser running the extension; YouTube's own code on a youtube.com page mints the token (its WebPoClient, as yt-dlp-getpot-wpc does). **Or** `downloads.pot_provider_url` → a bgutil HTTP server, the same extractor argument (the bgutil plugin is in the image, as in TA's, but in a folder of its own that yt-dlp is pointed at only when the setting is set: installed beside yt-dlp it tried its default `127.0.0.1:4416` at every token request, where nothing answers; a TA URL on loopback is not imported, it was TA's sidecar). Either way yt-dlp then also asks as `mweb`, which with tokens gives every format |
 | yt-dlp's cache | `cachedir` = `/cache/ytdlp`, kept | `--cache-dir <library>/.tubekeep/yt-dlp-cache`, kept. **Until 0.1.8 there was none**: the image's user has no writable home, so every call fetched YouTube's ~2.5 MB player script again and solved its challenges again |
@@ -98,3 +98,26 @@ tubekeep now holds off 3 hours at a time instead of asking again. No cookies are
 cookies file that YouTube says it has rotated is moved aside on its own (`cookies.txt.rotated-<time>`) and the call
 retried without it: stale cookies draw the wall rather than lift it. PO tokens from your browser (the extension's
 options) help the formats, not the wall.
+
+## Why cookies go stale ("rotated in the browser")
+
+Found 2026-12-20 on the server: YouTube rejected the stored cookies 12 times in two days. A signed-in browser renews
+its session cookies (`__Secure-*PSIDTS`) every few minutes while it is used; once it has, Google treats any other
+copy of the old ones as replaced, and yt-dlp prints "The provided YouTube account cookies are no longer valid.
+They have likely been rotated in the browser as a security measure". The page keeps working in the browser (it
+holds the renewed copy); only the copy on the server is stale. Cookies sent from an everyday browser (the
+extension's *Send my YouTube cookies*, or an export from a window in use) therefore last minutes to hours.
+
+What lasts (yt-dlp's own advice): sign in in a **private window**, export the cookies, close the window without
+visiting YouTube again. No browser renews that session any more; yt-dlp writes each renewal back into the file, so
+tubekeep's copy stays the current one. tubekeep moves stale cookies aside by itself and goes on without them (TA
+validates before each reindex and aborts it instead).
+
+## Caption requests (2026-12-20)
+
+Each caption track is one request to YouTube's timedtext service, and machine-translated automatic captions are
+refused first (HTTP 429). With six languages wanted, an English video without written subtitles cost six caption
+requests at the download and six more at every refresh. Now a download fetches the written tracks and the
+original-language automatic track only; the translations come with the refresh's "missing" group, a few videos a
+night, and a refresh no longer fetches a stored translation again (it follows the original). See REFRESH.md.
+

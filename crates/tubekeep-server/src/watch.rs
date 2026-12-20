@@ -14,7 +14,7 @@ use std::sync::Arc;
 use tubekeep_files::player::{self, ChatMessage, Comment, Timeline};
 
 /// `<channel dir>/<stem><suffix>` of a video in the index, as an absolute path inside the library.
-async fn sidecar(app: &Arc<App>, id: &str, suffix: String) -> Result<PathBuf, ApiError> {
+pub(crate) async fn sidecar(app: &Arc<App>, id: &str, suffix: String) -> Result<PathBuf, ApiError> {
     let id = crate::api::parse_video(id)?;
     let rel = app
         .db(move |s| Ok(s.video(&id)?.map(|d| format!("{}/{}{suffix}", d.channel_dir, d.stem))))
@@ -24,7 +24,7 @@ async fn sidecar(app: &Arc<App>, id: &str, suffix: String) -> Result<PathBuf, Ap
 }
 
 /// Reads and decompresses a sidecar off the async threads; `None` when it does not exist.
-async fn read(path: PathBuf) -> Result<Option<Vec<u8>>, ApiError> {
+pub(crate) async fn read(path: PathBuf) -> Result<Option<Vec<u8>>, ApiError> {
     tokio::task::spawn_blocking(move || player::read_zst(&path))
         .await
         .map_err(|e| ApiError::internal(format!("file task: {e}")))?
@@ -63,7 +63,7 @@ pub async fn live_chat(State(app): State<Arc<App>>, _: User, Path(id): Path<Stri
 }
 
 /// `en.vtt`, `pt-BR.auto.vtt`: a language tag, optionally `.auto`, then `.vtt`. Nothing else reaches the disk.
-fn subtitle_label(file: &str) -> Option<&str> {
+pub(crate) fn subtitle_label(file: &str) -> Option<&str> {
     let label = file.strip_suffix(".vtt")?;
     let lang = label.strip_suffix(".auto").unwrap_or(label);
     let ok = !lang.is_empty() && lang.len() <= 35 && lang.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');

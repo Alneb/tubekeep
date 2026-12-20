@@ -29,7 +29,7 @@ mod scan;
 mod transcripts;
 pub use collections::{CollectionsReport, refresh_collections};
 pub use control::{Jitter, LockError, RunLock, Stop};
-pub use refresh::{Reason, Schedule, due, refresh};
+pub use refresh::{Groups, Reason, RefreshReport, Schedule, due, refresh};
 pub use scan::{Found, Resolved, playlist_url, resolve, scan, tab_url};
 pub use transcripts::{TranscriptReport, index_transcripts};
 
@@ -138,6 +138,12 @@ impl Config {
     }
 
     /// The library's download settings applied: they also carry the pause between requests.
+    /// The refresh's pace from Settings → Schedule.
+    pub fn with_schedule(mut self, s: &tubekeep_core::ScheduleSettings) -> Config {
+        self.refresh = Schedule::from_limits(&s.refresh);
+        self
+    }
+
     pub fn with_settings(mut self, settings: DownloadSettings) -> Config {
         self.pause = Duration::from_secs(settings.pause_seconds.into());
         self.settings = settings;
@@ -263,6 +269,10 @@ pub enum Event {
         added: u32,
         error: Option<String>,
     },
+    /// A refresh's numbers so far (after each video) and at its end ([`refresh::RefreshReport::end`] set).
+    RefreshReport {
+        report: refresh::RefreshReport,
+    },
     /// For a scan, `done` counts the videos queued and `failed` the subscriptions that could not be listed.
     RunFinished {
         end: RunEnd,
@@ -273,7 +283,7 @@ pub enum Event {
 }
 
 /// Why a run ended.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum RunEnd {
     /// Nothing left to do now (items still waiting for their retry time may remain).
@@ -512,7 +522,23 @@ fn one(
         let until = unix_now() + i64::try_from(config.live_wait.as_secs()).unwrap_or(0);
         return Ok(Err((Verdict::Later { until }, "live, upcoming or still processing; looked at again later".into())));
     }
+    // Only the media file of a kept video, downloaded again smaller (Statistics → Big files).
+    if let Some(height) = item.replace_height
+        && let Some((dir, stem)) = store.location(id)?
+    {
+        return replace_one(store, library, sources, config, stop, item, &probe, height, (&dir, &stem), emit);
+    }
     let mut plan = DownloadPlan::new(info, config.settings.clone());
+    // Machine-translated captions are what YouTube refuses first (HTTP 429), and they only follow the original
+    // track: the download takes the original, the refresh's "missing" group brings the translations a few a night.
+    let wanted = plan.wanted_tracks();
+    if !plan.translated_langs.is_empty() {
+        emit(Event::Note {
+            id: id.clone(),
+            text: format!("machine-translated captions ({}) come with the next nightly refreshes", plan.translated_langs.join(", ")),
+        });
+        plan = plan.without_translations();
+    }
     plan.audio_only = item.audio_only || plan.long_audio;
     // A long video kept smaller says so, with its length, so the choice is never a mystery.
     let long = info.duration_seconds.map(|d| format!("long video ({}:{:02} h)", d / 3600, d % 3600 / 60)).unwrap_or_default();
@@ -559,47 +585,7 @@ fn one(
         plan.info_json = Some(saved.clone());
     }
     stage(emit, Stage::Download, format!("into {}", work.display()));
-    let mut last = std::time::Instant::now() - Duration::from_secs(1);
-    let mut on_progress = |p: Progress| {
-        if let Some(step) = p.step_text() {
-            if p.status == "started" {
-                emit(Event::Stage { id: id.clone(), stage: Stage::Files, detail: format!("{step}…") });
-            }
-            return;
-        }
-        if last.elapsed() >= Duration::from_millis(250) || p.status == "finished" {
-            last = std::time::Instant::now();
-            emit(Event::Progress {
-                id: id.clone(),
-                fraction: p.fraction(),
-                downloaded_bytes: p.downloaded_bytes,
-                total_bytes: p.total_bytes,
-                part: p.part(),
-                stream: p.stream.clone(),
-                speed: p.speed,
-                eta_seconds: p.eta_seconds,
-            });
-        }
-    };
-    // A caption file refused (YouTube rate-limits those first): keep the video, without subtitles; the refresh
-    // adds the missing tracks later (it fetches every track the settings want and the video lacks).
-    let mut skipped = None;
-    let done = loop {
-        match sources.download(&plan, &work, &|| stop.requested(), &mut on_progress) {
-            Err(YtError::Subtitles(why)) if skipped.is_none() && !(plan.manual_langs.is_empty() && plan.auto_langs.is_empty()) => {
-                skipped = Some(why);
-                plan.manual_langs.clear();
-                plan.auto_langs.clear();
-            }
-            r => break r,
-        }
-    };
-    if let Some(why) = skipped {
-        emit(Event::Note {
-            id: id.clone(),
-            text: format!("subtitles skipped for now ({why}); the video was downloaded without them and a later refresh adds them"),
-        });
-    }
+    let done = fetch_media(sources, &mut plan, &work, stop, id, emit);
     if let Err(e) = done {
         return Ok(Err(yt_fail(e)));
     }
@@ -647,6 +633,11 @@ fn one(
     stage(emit, Stage::Index, path.clone());
     store.upsert(&entry)?;
     store.queue_remove(id)?;
+    // What the file holds, into the index now (the watch page's File panel then needs no ffprobe). A failure is
+    // only logged: the index pass reads what is missing again.
+    if let Err(e) = media_info(store, &library.root, id, &path) {
+        eprintln!("[download] {id}: file details not read: {e}");
+    }
 
     if after && !stop.requested() {
         stage(emit, Stage::Index, format!("reading up to {} comments", s.comments.max));
@@ -677,7 +668,282 @@ fn one(
             emit(Event::Note { id: id.clone(), text });
         }
     }
+    // A new download's gaps (refused tracks, translations that come later) wait in the soon lane.
+    record_missing(store, &entry, &wanted, &s.comments, tubekeep_store::Turn::Keep, tubekeep_store::Lane::Soon)?;
     Ok(Ok(path))
+}
+
+/// Runs the download of `plan` into `work`, reporting progress. A caption file refused (YouTube rate-limits those
+/// first): the video is fetched without subtitles, and the refresh adds the missing tracks later.
+fn fetch_media(
+    sources: &dyn Sources,
+    plan: &mut DownloadPlan,
+    work: &std::path::Path,
+    stop: &Stop,
+    id: &VideoId,
+    emit: &mut dyn FnMut(Event),
+) -> Result<(), YtError> {
+    let mut skipped = None;
+    let done = {
+        let mut last = std::time::Instant::now() - Duration::from_secs(1);
+        let mut on_progress = |p: Progress| {
+            if let Some(step) = p.step_text() {
+                if p.status == "started" {
+                    emit(Event::Stage { id: id.clone(), stage: Stage::Files, detail: format!("{step}…") });
+                }
+                return;
+            }
+            if last.elapsed() >= Duration::from_millis(250) || p.status == "finished" {
+                last = std::time::Instant::now();
+                emit(Event::Progress {
+                    id: id.clone(),
+                    fraction: p.fraction(),
+                    downloaded_bytes: p.downloaded_bytes,
+                    total_bytes: p.total_bytes,
+                    part: p.part(),
+                    stream: p.stream.clone(),
+                    speed: p.speed,
+                    eta_seconds: p.eta_seconds,
+                });
+            }
+        };
+        loop {
+            match sources.download(plan, work, &|| stop.requested(), &mut on_progress) {
+                Err(YtError::Subtitles(why)) if skipped.is_none() && !(plan.manual_langs.is_empty() && plan.auto_langs.is_empty()) => {
+                    skipped = Some(why);
+                    plan.manual_langs.clear();
+                    plan.auto_langs.clear();
+                }
+                r => break r,
+            }
+        }
+    };
+    if let Some(why) = skipped {
+        emit(Event::Note {
+            id: id.clone(),
+            text: format!("subtitles skipped for now ({why}); the video was downloaded without them and a later refresh adds them"),
+        });
+    }
+    done
+}
+
+/// A queued replacement ([`QueueItem::replace_height`]): the kept video's media file downloaded again, at most
+/// `height` (the smaller side), and swapped in; every sidecar stays. No subtitles, comments or community data
+/// are asked for: the video has them already.
+#[allow(clippy::too_many_arguments)] // the run's parts, as for `one`
+fn replace_one(
+    store: &Store,
+    library: &Library,
+    sources: &dyn Sources,
+    config: &Config,
+    stop: &Stop,
+    item: &QueueItem,
+    probe: &tubekeep_ytdlp::Probe,
+    height: u32,
+    (dir, stem): (&str, &str),
+    emit: &mut dyn FnMut(Event),
+) -> Result<Result<String, (Verdict, String)>, JobError> {
+    let id = &item.id;
+    let entry = match library.read_one(dir, stem) {
+        Ok((e, _)) => e,
+        Err(e) => return Ok(Err((files_verdict(&e), e.to_string()))),
+    };
+    let before = entry.media_rel_path().and_then(|rel| media_info(store, &library.root, id, &rel).ok());
+    let mut plan = DownloadPlan::new(&probe.info, config.settings.clone()).capped_at(height);
+    plan.manual_langs.clear();
+    plan.auto_langs.clear();
+    plan.translated_langs.clear();
+    plan.settings.comments.max = 0;
+    let work = config.work_root.join(id.as_str());
+    let saved = work.join(format!("{id}.{}", tubekeep_files::PROBE_JSON));
+    if std::fs::create_dir_all(&work).and_then(|()| std::fs::write(&saved, serde_json::to_vec(&probe.json).unwrap_or_default())).is_ok() {
+        plan.info_json = Some(saved);
+    }
+    emit(Event::Stage { id: id.clone(), stage: Stage::Download, detail: format!("a new file at most {height}p, into {}", work.display()) });
+    if let Err(e) = fetch_media(sources, &mut plan, &work, stop, id, emit) {
+        return Ok(Err((decide(&e, item.attempts, unix_now(), config.max_attempts), e.to_string())));
+    }
+    emit(Event::Stage { id: id.clone(), stage: Stage::Files, detail: "putting the new file in place of the old one".into() });
+    let next = match library.replace_media(&entry, &work) {
+        Ok(e) => e,
+        Err(e) => return Ok(Err((files_verdict(&e), e.to_string()))),
+    };
+    if config.settings.embed_subtitles
+        && let Err(e) = library.embed_subtitles(&next)
+    {
+        emit(Event::Note { id: id.clone(), text: format!("subtitles not embedded: {e}") });
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    let path = next.media_rel_path().unwrap_or_default();
+    emit(Event::Stage { id: id.clone(), stage: Stage::Index, detail: path.clone() });
+    store.upsert(&next)?;
+    store.queue_remove(id)?;
+    let after = media_info(store, &library.root, id, &path);
+    let size = |json: &str| serde_json::from_str::<serde_json::Value>(json).ok().map(|m| file_words(&m));
+    emit(Event::Note {
+        id: id.clone(),
+        text: format!(
+            "file replaced: {} → {}",
+            before.as_deref().and_then(size).unwrap_or_else(|| "the old file".into()),
+            after.as_deref().ok().and_then(size).unwrap_or_else(|| "the new file".into())
+        ),
+    });
+    Ok(Ok(path))
+}
+
+/// "1440p AV1, 3.1 GiB" for a note, from a stored file reading.
+fn file_words(m: &serde_json::Value) -> String {
+    let n = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let v = m.pointer("/video/0").map_or(String::new(), |v| {
+        let codec = v.get("codec").and_then(serde_json::Value::as_str).unwrap_or("").to_uppercase();
+        format!("{}p {codec}, ", n(v, "width").min(n(v, "height")))
+    });
+    format!("{v}{:.1} GiB", n(m, "size_bytes") as f64 / f64::from(1u32 << 30))
+}
+
+/// The settings the "missing" gaps depend on, as one string: when it changes (a language added), every video's
+/// gap is worked out again ([`reconcile_missing`]).
+pub fn missing_fingerprint(s: &tubekeep_core::DownloadSettings) -> String {
+    format!(
+        "subs={:?};auto={:?};orig={};comments={}",
+        s.subtitle_langs,
+        s.auto_caption_langs,
+        s.auto_captions_original_language,
+        s.comments.max > 0
+    )
+}
+
+/// What each video in the library lacks of what the settings want, worked out from its saved info.json (the tracks
+/// YouTube offered when it was downloaded or last refreshed) by the same rule as a download: the "missing" group
+/// then covers videos from before it existed, and every video after a settings change. Reads files only, never
+/// YouTube. `progress(done, total)` now and then. Returns (videos read, videos with a gap).
+/// Videos downloaded within this many days whose gap the library-wide pass finds lost a fetch lately (tubekeep
+/// asked and YouTube refused): their gaps go in the soon lane, older videos' in the slow one.
+const RECENT_DAYS: i64 = 30;
+
+pub fn reconcile_missing(
+    store: &Store,
+    library: &Library,
+    settings: &tubekeep_core::DownloadSettings,
+    progress: &dyn Fn(usize, usize),
+) -> Result<(usize, usize), JobError> {
+    let candidates = store.refresh_candidates()?;
+    let ids: Vec<(VideoId, tubekeep_store::Lane)> = candidates
+        .into_iter()
+        .map(|c| {
+            let added = c.added_at.parse::<jiff::Timestamp>().map(|t| t.as_second()).unwrap_or(0);
+            let recent = unix_now() - added < RECENT_DAYS * 86_400;
+            (c.id, if recent { tubekeep_store::Lane::Soon } else { tubekeep_store::Lane::Slow })
+        })
+        .collect();
+    let (mut read, mut gaps) = (0, 0);
+    for (i, (id, lane)) in ids.iter().enumerate() {
+        if let Some((dir, stem)) = store.location(id)?
+            && let Ok((entry, _)) = library.read_one(&dir, &stem)
+        {
+            let wanted = DownloadPlan::new(&entry.info, settings.clone()).wanted_tracks();
+            let m = record_missing(store, &entry, &wanted, &settings.comments, tubekeep_store::Turn::Keep, *lane)?;
+            gaps += usize::from(!m.is_empty());
+            read += 1;
+        }
+        if (i + 1) % 100 == 0 || i + 1 == ids.len() {
+            progress(i + 1, ids.len());
+        }
+    }
+    Ok((read, gaps))
+}
+
+/// Records what `entry` lacks of the `wanted` subtitle tracks (stored labels) and of its comments, for the
+/// refresh's "missing" group; an entry that lacks nothing leaves that group. `turn`: see [`tubekeep_store::Turn`].
+pub(crate) fn record_missing(
+    store: &Store,
+    entry: &Entry,
+    wanted: &[String],
+    limits: &tubekeep_core::CommentLimits,
+    turn: tubekeep_store::Turn,
+    lane: tubekeep_store::Lane,
+) -> Result<tubekeep_store::Missing, JobError> {
+    let m = missing_of(entry, wanted, limits);
+    store.missing_set(&entry.info.id, &m, unix_now(), turn, lane)?;
+    Ok(m)
+}
+
+/// What `entry` lacks: wanted tracks not stored, and comments when the settings want some, YouTube shows some and
+/// none are kept. A video gone from YouTube lacks nothing it could still get.
+fn missing_of(entry: &Entry, wanted: &[String], limits: &tubekeep_core::CommentLimits) -> tubekeep_store::Missing {
+    if entry.availability().is_gone() {
+        return tubekeep_store::Missing::default();
+    }
+    let stored: Vec<String> = entry.subtitles.iter().map(tubekeep_files::SubtitleFile::label).collect();
+    tubekeep_store::Missing {
+        tracks: wanted.iter().filter(|w| !stored.contains(w)).cloned().collect(),
+        comments: limits.max > 0 && entry.info.comment_count.unwrap_or(0) > 0 && !entry.has_comments,
+    }
+}
+
+/// What the media file of `id` (at `rel` under `root`) holds, from the index when it was read from this very file
+/// (same path, same size), else read with ffprobe and kept. The JSON of [`tubekeep_files::mediainfo::MediaInfo`].
+pub fn media_info(store: &Store, root: &std::path::Path, id: &VideoId, rel: &str) -> Result<String, String> {
+    let size = media_size(root, rel)?;
+    if let Some(json) = media_info_kept(store, id, rel, size) {
+        return Ok(json);
+    }
+    let (row, sum) = media_info_read(root, rel, size)?;
+    store.media_info_put(id, &row, &sum, &now_rfc3339()).map_err(|e| e.to_string())?;
+    Ok(row.info)
+}
+
+/// The media file's size: what says whether a kept reading is of this very file.
+pub fn media_size(root: &std::path::Path, rel: &str) -> Result<u64, String> {
+    let path = root.join(rel);
+    Ok(std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.len())
+}
+
+/// The kept reading, when it is of this file (same path, same size).
+pub fn media_info_kept(store: &Store, id: &VideoId, rel: &str, size: u64) -> Option<String> {
+    store.media_info(id).ok().flatten().filter(|row| row.rel == rel && row.size_bytes == size).map(|row| row.info)
+}
+
+/// ffprobe on the file, as a row to keep: no index needed (a caller with a connection pool reads it first and
+/// keeps it after, so no connection waits on ffprobe).
+pub fn media_info_read(
+    root: &std::path::Path,
+    rel: &str,
+    size: u64,
+) -> Result<(tubekeep_store::MediaInfoRow, tubekeep_store::MediaSummary), String> {
+    let info = tubekeep_files::mediainfo::read(&root.join(rel))?;
+    let json = serde_json::to_string(&info).map_err(|e| e.to_string())?;
+    let sum = tubekeep_store::MediaSummary {
+        container: info.container.clone(),
+        vcodec: info.video.first().map(|v| v.codec.clone()),
+        height: info.video.first().map(|v| v.height),
+        acodec: info.audio.first().map(|a| a.codec.clone()),
+    };
+    Ok((tubekeep_store::MediaInfoRow { rel: rel.to_owned(), size_bytes: size, info: json }, sum))
+}
+
+/// Reads the details of every media file the index has none of (or only of an older file), newest first, one
+/// file at a time; `progress(done, total)` after each. Returns how many were read and the files that failed.
+pub fn backfill_media_info(
+    store: &Store,
+    root: &std::path::Path,
+    stop: &dyn Fn() -> bool,
+    progress: &dyn Fn(usize, usize),
+) -> Result<(usize, Vec<String>), String> {
+    let missing = store.media_info_missing().map_err(|e| e.to_string())?;
+    let (mut read, mut failed) = (0, Vec::new());
+    for (i, (id, rel)) in missing.iter().enumerate() {
+        if stop() {
+            break;
+        }
+        let Ok(vid) = id.parse::<VideoId>() else { continue };
+        match media_info(store, root, &vid, rel) {
+            Ok(_) => read += 1,
+            Err(e) => failed.push(format!("{rel}: {e}")),
+        }
+        progress(i + 1, missing.len());
+    }
+    Ok((read, failed))
 }
 
 /// The segments as the history compares them.

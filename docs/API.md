@@ -93,6 +93,7 @@ Progress and watched state are **per user** (TubeArchivist keeps watched globall
 | GET | `/api/v1/settings/cookies` | admin | the cookies file yt-dlp uses: `{present, bytes, modified, youtube_cookies}` |
 | PUT | `/api/v1/settings/cookies` (body: the file) | admin | replaces it (Netscape format with youtube.com cookies, else 400); written with mode 0600 |
 | DELETE | `/api/v1/settings/cookies` | admin | removes it (204); tubekeep's own short-lived session takes over |
+| POST | `/api/v1/settings/cookies/check` | admin | one request to YouTube (the Liked videos playlist, which answers only a signed-in account, as TA checks): `{signed_in, message}`; stale cookies are set aside on the way; 503 while YouTube's hold-off lasts |
 | GET | `/api/v1/pot` | admin | the PO-token broker: `{browser_ready, browser_seen_at, browser_user, minted, last_minted_at, last_error {at, message}, fresh_seconds}`; 404 when the server runs without tubekeep's yt-dlp plugin |
 | GET | `/api/v1/pot/next[?wait=false]` | admin | a browser's long poll (~25 s): `{id, content_binding, binding_type, context, client, video_id}` to mint, or 204; asking marks the browser as standing by for 90 s |
 | POST | `/api/v1/pot/{id}` `{po_token}` or `{error}` | admin | the browser's answer (204; 404 when yt-dlp stopped waiting) |
@@ -105,6 +106,14 @@ Progress and watched state are **per user** (TubeArchivist keeps watched globall
 | PATCH | `/api/v1/subscriptions/{id}` `{limits?, active?}` | admin | changes one; answers it |
 | DELETE | `/api/v1/subscriptions/{id}` | admin | unsubscribes (204); its videos stay |
 | POST | `/api/v1/subscriptions/scan` `{ids?}` | admin | scans these, or every active one (202) |
+| GET | `/api/v1/schedule` | user | what runs next and how the refresh goes: `{upcoming: {scan_at, refresh_at, backup_at}` (unix, null = off)`, last_refresh, due_now: {recheck, still_gone, ladder, missing, oldest, asked}, missing: {videos, tracks, videos_without_comments}, subtitles_per_night, comment_passes_per_night}`; `last_refresh` is the running refresh's report or the last one (docs/REFRESH.md "The report"); `due_now` also has `slow` and `queued`, `missing` has `slow`, and `slow_per_night` comes with the limits |
+| GET | `/api/v1/stats/library` | user | the Statistics page: `{videos, seconds, bytes, files_read, without_file, video_codecs, audio_codecs, resolutions, containers, years: [{key, videos, bytes, seconds}], channels: [{id, name, videos, bytes, seconds}], with_subtitles, with_manual_subtitles, subtitle_tracks, languages: [{lang, manual, auto}], with_comments, with_live_chat, missing}`; sizes cover the `files_read` files |
+| GET | `/api/v1/files/big?above=1080&min_gib=2&min_minutes=0` | admin | kept files whose smaller side is above `above`, bigger and at least that long, biggest first: `{above, files: [{id, title, channel_name, bytes, res, seconds, queued}], bytes, unread}` |
+| POST | `/api/v1/files/big?…` (same query) | admin | queues each (not already queued) for a replacement at most `above` high: `{queued, above}` (docs/LAYOUT.md "Replacing a file") |
+| PUT | `/api/v1/videos/<id>/refresh` `{queued}` | admin | into (or out of) the next nightly refresh's queue (docs/REFRESH.md "The queue"); 204, 404 when not in the library |
+| GET | `/api/v1/shares` | admin | the share links: `[{token, kind, target, label, created_by, created_at, expires_at, views, path, working}]` |
+| POST | `/api/v1/shares` `{target, expires_days?}` | admin | a share link to a video, channel or playlist (id or YouTube link) in the library: 201 with the link; docs/SHARING.md |
+| DELETE | `/api/v1/shares/<token>` | admin | removes it (204) |
 | GET | `/api/v1/stats` | user | counts: videos, channels, shorts, live, gone, seconds, queue_pending, queue_failed |
 | GET | `/api/v1/videos?channel=&kind=&gone=&watched=&sort=&page=&size=` | user | the library as a page of cards; `watched=true\|false` narrows to what you did (not) watch; `sort` is newest (default), oldest, added, title, longest or shortest |
 | GET | `/api/v1/videos/{id}` | user | one video in full (below) |
@@ -130,7 +139,7 @@ Progress and watched state are **per user** (TubeArchivist keeps watched globall
 | GET | `/api/v1/channels?page=&size=` | user | channels by name, with video counts |
 | GET | `/api/v1/channels/{id}` | user | one channel |
 | GET | `/api/v1/queue` | user | the download queue |
-| GET | `/api/v1/videos/{id}/file` | user | what the media file holds, read by ffprobe when asked: `{container, size_bytes, duration_s, bit_rate, video[{codec, profile, width, height, fps, bit_rate, hdr}], audio[{codec, channels, sample_rate, bit_rate, language, default}], subtitles[{codec, language}], cover, attachments[], chapters}` |
+| GET | `/api/v1/videos/{id}/file` | user | what the media file holds, as ffprobe read it (kept in the index while the file's path and size are the same, else read now): `{container, size_bytes, duration_s, bit_rate, video[{codec, profile, width, height, fps, bit_rate, hdr}], audio[{codec, channels, sample_rate, bit_rate, language, default}], subtitles[{codec, language}], cover, attachments[], chapters}` |
 | POST | `/api/v1/queue` `{targets, later?, priority?, audio_only?, run?}` | user | queues URLs or ids; starts the runner unless `run: false`. `later`: also on the asking user's Watch later list (it shows there once downloaded; the answer says `later`); the old `keep: "watch-later"` means the same, and every download is kept. `audio_only`: download only the best audio stream (an `.m4a` or `.opus` file; no video fetched, nothing merged). Queue items say `audio_only`; a subscription's `limits.audio_only` queues what it finds that way |
 | DELETE | `/api/v1/queue/{id}` | admin | removes an item (204) |
 | POST | `/api/v1/queue/{id}/retry` | admin | a failed or ignored item back to pending, attempts reset |
@@ -260,3 +269,11 @@ sign-in proxy):
 
 Comment avatars and chat emoji images are left out of the answers on purpose: they live on Google's servers, and
 drawing them would tell Google who watches what. The UI draws a local avatar from the name instead.
+
+## Public pages
+
+`/s/…` (docs/SHARING.md) is HTML, not API: no sign-in, no `Remote-User`, a strict CSP, one "not found" for every
+refusal. A video's answer (`GET /api/v1/videos/<id>`) also carries `counts: {views, likes, comments}` (YouTube's, from
+the saved info.json) and `refresh: {checked_at, queued}`; a queue item carries `replace_height`. Problems
+(`GET /api/v1/problems`) are kept in `.tubekeep/problems.json` and survive a restart.
+

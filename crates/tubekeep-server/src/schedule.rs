@@ -52,6 +52,55 @@ pub fn due(s: &Settings, now: &Now, scan_at: Option<i64>, refresh_day: Option<&s
     }
 }
 
+/// When each scheduled task runs next, in unix seconds (`None`: off, or nothing to scan).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+pub struct Upcoming {
+    pub scan_at: Option<i64>,
+    pub refresh_at: Option<i64>,
+    pub backup_at: Option<i64>,
+}
+
+/// The same rules as [`due`], read forward: what runs next and when. A task already due says "now" (the
+/// scheduler looks once a minute).
+pub fn upcoming(
+    s: &Settings,
+    now: &jiff::Zoned,
+    scan_at: Option<i64>,
+    refresh_day: Option<&str>,
+    backup_day: Option<&str>,
+    active_subs: bool,
+) -> Upcoming {
+    let unix = now.timestamp().as_second();
+    let today = now.date();
+    let at = |d: jiff::civil::Date, h: u8| {
+        d.at(i8::try_from(h).unwrap_or(0), 0, 0, 0).to_zoned(now.time_zone().clone()).map(|z| z.timestamp().as_second()).ok()
+    };
+    let daily = |h: Option<u8>, last: Option<&str>| {
+        let h = h?;
+        if last == Some(today.to_string().as_str()) {
+            at(today.tomorrow().ok()?, h)
+        } else if u8::try_from(now.hour()).unwrap_or(0) >= h {
+            Some(unix)
+        } else {
+            at(today, h)
+        }
+    };
+    let every = i64::from(s.schedule.scan_every_hours) * 3600;
+    Upcoming {
+        scan_at: (every > 0 && active_subs).then(|| scan_at.map_or(unix, |t| (t + every).max(unix))),
+        refresh_at: daily(s.schedule.refresh_at_hour, refresh_day),
+        backup_at: if s.backups.keep > 0 { daily(s.schedule.backup_at_hour, backup_day) } else { None },
+    }
+}
+
+/// [`upcoming`] from the stored last runs.
+pub fn upcoming_now(store: &Store, settings: &Settings) -> Result<Upcoming, tubekeep_store::StoreError> {
+    let scan_at = store.meta_get(SCAN_AT)?.and_then(|v| v.parse().ok());
+    let active = store.sub_list()?.iter().any(|s| s.active);
+    let (refresh_day, backup_day) = (store.meta_get(REFRESH_DAY)?, store.meta_get(BACKUP_DAY)?);
+    Ok(upcoming(settings, &jiff::Zoned::now(), scan_at, refresh_day.as_deref(), backup_day.as_deref(), active))
+}
+
 pub fn start(app: Weak<App>, library: Library, db: PathBuf) -> Result<(), String> {
     let store = Store::open(&db).map_err(|e| format!("{}: {e}", db.display()))?;
     std::thread::Builder::new()
@@ -137,6 +186,22 @@ mod tests {
 
     fn at(unix: i64, day: &str, hour: u8) -> Now {
         Now { unix, day: day.into(), hour }
+    }
+
+    #[test]
+    fn what_runs_next_and_when() {
+        let s = Settings::default(); // scan every 8 h, refresh at 3, backup at 4
+        let tz = jiff::tz::TimeZone::fixed(jiff::tz::offset(1)); // Madrid in winter
+        let z = |t: &str| t.parse::<jiff::civil::DateTime>().expect("dt").to_zoned(tz.clone()).expect("zoned");
+        let unix = |t: &str| z(t).timestamp().as_second();
+        let now = z("2026-12-20T14:30:00");
+        let u = upcoming(&s, &now, Some(unix("2026-12-20T10:00:00")), Some("2026-12-20"), None, true);
+        assert_eq!(u.scan_at, Some(unix("2026-12-20T18:00:00")), "8 h after the last scan");
+        assert_eq!(u.refresh_at, Some(unix("2026-12-21T03:00:00")), "today's refresh ran: tomorrow at 3");
+        assert_eq!(u.backup_at, Some(now.timestamp().as_second()), "past 4 and not made today: now");
+        let early = z("2026-12-20T01:00:00");
+        let u = upcoming(&s, &early, None, Some("2026-12-19"), Some("2026-12-19"), false);
+        assert_eq!((u.scan_at, u.refresh_at), (None, Some(unix("2026-12-20T03:00:00"))), "no subscriptions: no scan");
     }
 
     #[test]

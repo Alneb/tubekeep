@@ -28,6 +28,12 @@ pub struct RefreshCandidate {
     pub suspect: Option<Suspect>,
     /// What the index believes now: a gone video is looked at more often, to catch a mistaken verdict.
     pub availability: Availability,
+    /// Unix seconds since the video lacks subtitle tracks or comments the settings want (`wanted_missing`).
+    pub missing_since: Option<i64>,
+    /// The gap waits in the slow lane ([`crate::Lane::Slow`]).
+    pub missing_slow: bool,
+    /// Unix seconds: someone asked for it to be looked at again (`refresh_asked`).
+    pub asked_at: Option<i64>,
 }
 
 impl Store {
@@ -58,8 +64,10 @@ impl Store {
     /// Every video in the index with what the schedule needs, in id order.
     pub fn refresh_candidates(&self) -> Result<Vec<RefreshCandidate>, StoreError> {
         let mut st = self.db.prepare(
-            "SELECT v.id, v.upload_date, v.added_at, r.checked_at, r.suspect, r.suspect_since, v.availability
-             FROM videos v LEFT JOIN refresh r ON r.video_id = v.id ORDER BY v.id",
+            "SELECT v.id, v.upload_date, v.added_at, r.checked_at, r.suspect, r.suspect_since, v.availability, m.since, a.at, coalesce(m.slow, 0)
+             FROM videos v LEFT JOIN refresh r ON r.video_id = v.id LEFT JOIN wanted_missing m ON m.video_id = v.id
+               LEFT JOIN refresh_asked a ON a.video_id = v.id
+             ORDER BY v.id",
         )?;
         let raw = st.query_map([], |r| {
             Ok((
@@ -70,10 +78,13 @@ impl Store {
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, Option<i64>>(5)?,
                 r.get::<_, String>(6)?,
+                r.get::<_, Option<i64>>(7)?,
+                r.get::<_, Option<i64>>(8)?,
+                r.get::<_, bool>(9)?,
             ))
         })?;
         raw.map(|row| {
-            let (id, upload_date, added_at, checked_at, suspect, since, availability) = row?;
+            let (id, upload_date, added_at, checked_at, suspect, since, availability, missing_since, asked_at, missing_slow) = row?;
             let availability =
                 Availability::parse(&availability).ok_or(StoreError::Corrupt { column: "videos.availability", value: availability })?;
             let suspect = match (suspect, since) {
@@ -90,19 +101,44 @@ impl Store {
                 checked_at,
                 suspect,
                 availability,
+                missing_since,
+                missing_slow,
+                asked_at,
             })
         })
         .collect()
     }
 
     /// A refresh got a definite answer: record the check, forget any suspicion.
+    /// Puts `id` in the next refresh (`true`), or takes it out. Asking twice keeps the first time.
+    pub fn refresh_ask(&self, id: &VideoId, asked: bool, now: i64) -> Result<(), StoreError> {
+        if asked {
+            self.db.execute("INSERT OR IGNORE INTO refresh_asked (video_id, at) VALUES (?1, ?2)", params![id.as_str(), now])?;
+        } else {
+            self.db.execute("DELETE FROM refresh_asked WHERE video_id = ?1", [id.as_str()])?;
+        }
+        Ok(())
+    }
+
+    /// What the watch page says about the refresh of `id`: when it was last looked at (unix seconds; `None`: not
+    /// since the download), and whether it waits in the next refresh.
+    pub fn refresh_state(&self, id: &VideoId) -> Result<(Option<i64>, bool), StoreError> {
+        let checked = self
+            .db
+            .query_row("SELECT checked_at FROM refresh WHERE video_id = ?1", [id.as_str()], |r| r.get::<_, Option<i64>>(0))
+            .optional()?
+            .flatten();
+        let asked = self.db.query_row("SELECT count(*) FROM refresh_asked WHERE video_id = ?1", [id.as_str()], |r| r.get::<_, i64>(0))? > 0;
+        Ok((checked, asked))
+    }
+
     pub fn refresh_checked(&self, id: &VideoId, now: i64) -> Result<(), StoreError> {
         self.db.execute(
             "INSERT INTO refresh (video_id, checked_at, suspect, suspect_since) VALUES (?1, ?2, NULL, NULL)
              ON CONFLICT(video_id) DO UPDATE SET checked_at = excluded.checked_at, suspect = NULL, suspect_since = NULL",
             params![id.as_str(), now],
         )?;
-        Ok(())
+        self.refresh_ask(id, false, now) // looked at: out of the queue
     }
 
     /// A first "gone" answer: remember it for the confirming second look. Keeps the original `since` when
@@ -115,7 +151,7 @@ impl Store {
                 suspect = excluded.suspect",
             params![id.as_str(), s.availability.as_str(), s.since],
         )?;
-        Ok(())
+        self.refresh_ask(id, false, s.since) // an answer, even a doubtful one: out of the queue
     }
 
     /// A video's history, oldest first (from `<stem>.history.jsonl`, via the index).

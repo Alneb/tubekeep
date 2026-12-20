@@ -34,9 +34,10 @@ mod playlists;
 pub mod pot;
 mod schedule;
 mod settings;
+mod share;
 mod subs;
 mod tokens;
-mod transcripts;
+mod upkeep;
 mod watch;
 mod web;
 pub mod worker;
@@ -76,7 +77,7 @@ pub struct App {
     /// The index file, for tasks that open a connection of their own (the Jellyfin sync).
     db_path: PathBuf,
     /// The transcript index's thread (`full:` search).
-    transcripts: Arc<transcripts::Indexer>,
+    upkeep: Arc<upkeep::Upkeep>,
     /// yt-dlp asks a browser for PO tokens through this ([`pot`]).
     pot: Option<Arc<pot::Broker>>,
 }
@@ -120,22 +121,10 @@ pub fn build(cfg: &ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Res
     let stores = (0..CONNECTIONS)
         .map(|_| Store::open(&db).map(Mutex::new).map_err(|e| format!("{}: {e}", db.display())))
         .collect::<Result<Vec<_>, _>>()?;
-    let transcripts = Arc::new(transcripts::Indexer::start(cfg.library.clone(), db.clone()));
+    let upkeep = Arc::new(upkeep::Upkeep::start(cfg.library.clone(), db.clone()));
     files_job::start(cfg.library.clone(), db.clone());
-    let nfo_root = cfg.library.clone();
-    std::thread::spawn(move || {
-        let n = Library::new(nfo_root).drop_episode_numbers();
-        if n > 0 {
-            eprintln!("[files] took the old episode numbers out of {n} .nfo files (Jellyfin orders episodes by date)");
-        }
-    });
-    let worker = Worker::start(
-        Library::new(&cfg.library),
-        db.clone(),
-        Arc::clone(&sources),
-        Config::new(library.work_dir()),
-        Arc::clone(&transcripts),
-    )?;
+    let worker =
+        Worker::start(Library::new(&cfg.library), db.clone(), Arc::clone(&sources), Config::new(library.work_dir()), Arc::clone(&upkeep))?;
     let cookies = cfg.cookies.clone().unwrap_or_else(|| library.cookies_path());
     let app = Arc::new(App {
         stores,
@@ -147,7 +136,7 @@ pub fn build(cfg: &ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Res
         sources,
         cookies,
         db_path: db.clone(),
-        transcripts,
+        upkeep,
         pot: cfg.pot.clone().map(|l| Arc::new(pot::Broker::new(l))),
     });
     schedule::start(Arc::downgrade(&app), Library::new(&cfg.library), db)?;
@@ -163,9 +152,12 @@ pub fn build(cfg: &ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Res
                 .merge(subs::routes())
                 .merge(playlists::routes())
                 .merge(jellyfin::routes())
-                .merge(pot::routes()),
+                .merge(pot::routes())
+                .merge(share::api_routes()),
         )
         .merge(pot::plugin_routes())
+        // The public pages: no sign-in (docs/SHARING.md).
+        .merge(share::routes())
         .route("/media/{id}", get(media::media))
         .route("/thumb/{id}", get(media::thumb))
         .route("/cover/{id}", get(media::queue_cover))
@@ -190,31 +182,55 @@ pub fn build(cfg: &ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Res
 
 /// Serves until Ctrl-C / SIGTERM; a running download is stopped cleanly (it resumes next time).
 pub fn serve(cfg: ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Result<(), String> {
+    // What went wrong before a restart stays on the Problems page.
+    tubekeep_core::problems::keep_in(&Library::new(&cfg.library).state_dir().join("problems.json"));
     let (router, app) = build(&cfg, sources)?;
     let rt = tokio::runtime::Runtime::new().map_err(|e| format!("tokio: {e}"))?;
     rt.block_on(async move {
         let listener = tokio::net::TcpListener::bind(cfg.listen).await.map_err(|e| format!("{}: {e}", cfg.listen))?;
-        eprintln!("[serve] listening on http://{} · library {}", cfg.listen, cfg.library.display());
+        eprintln!("[serve] tubekeep {} listening on http://{} · library {}", env!("CARGO_PKG_VERSION"), cfg.listen, cfg.library.display());
         eprintln!("[serve] {}", app.auth.describe());
         // Catches up on subtitles added or changed while the server was off (the first time: all of them).
-        app.transcripts.poke();
+        app.upkeep.poke();
         if let Some(line) = app.library.load_settings().ok().and_then(|s| jellyfin::describe(&s.jellyfin, jellyfin::has_token())) {
             eprintln!("[jellyfin] {line}");
         }
         if matches!(app.auth, Auth::Login) && app.db(|s| s.users()).await.map(|u| u.is_empty()).unwrap_or(false) {
             eprintln!("[serve] WARNING: no accounts yet, nobody can sign in. Create one: tubekeep user add <name> --admin");
         }
-        // The peer's address is what `--trusted-proxy` checks.
-        axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
-            .with_graceful_shutdown(async move {
-                shutdown_signal().await;
-                eprintln!("[serve] shutting down; stopping the runner");
-                app.worker.stop();
-            })
-            .await
-            .map_err(|e| format!("server: {e}"))
-    })
+        // The peer's address is what `--trusted-proxy` checks. On SIGTERM the runner is told to stop, and the
+        // process ends once it has (at most STOP_WAIT): not when every connection closed, since each open page
+        // holds its live-events stream, so podman's 10 s ran out and the stop ended in SIGKILL every time.
+        let stopping = Arc::new(tokio::sync::Notify::new());
+        let told = Arc::clone(&stopping);
+        let worker = Arc::clone(&app);
+        let server = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            eprintln!("[serve] shutting down; stopping the runner");
+            app.worker.stop();
+            told.notify_one();
+        });
+        tokio::select! {
+            r = std::future::IntoFuture::into_future(server) => r.map_err(|e| format!("server: {e}")),
+            () = async {
+                stopping.notified().await;
+                let since = std::time::Instant::now();
+                while worker.worker.status().running.is_some() && since.elapsed() < STOP_WAIT {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            } => {
+                eprintln!("[serve] stopped");
+                Ok(())
+            }
+        }
+    })?;
+    // The blocking pool may hold a long ffprobe/ffmpeg wait; the process ends anyway.
+    rt.shutdown_timeout(std::time::Duration::from_millis(500));
+    Ok(())
 }
+
+/// How long a stop waits for the runner to end its current step (podman kills after 10 s).
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(7);
 
 async fn shutdown_signal() {
     let ctrl_c = async {

@@ -91,6 +91,20 @@
       .catch(() => flash(`Captions ${subName(s)} could not be loaded`));
   });
 
+  // Picture-in-picture shows only the video element, never what we draw over it: while it is open, the same cues go
+  // into a native track, which the browser draws in its small window (Firefox/Zen and Chrome do).
+  let pip = $state(false);
+  let pipTrack = null;
+  $effect(() => {
+    const show = pip && capLabel && cues.length;
+    if (!video || (!show && !pipTrack)) return;
+    pipTrack ??= video.addTextTrack("captions", "Captions", "");
+    pipTrack.mode = "hidden"; // cues can only be changed on a track that is not disabled
+    for (const c of [...(pipTrack.cues ?? [])]) pipTrack.removeCue(c);
+    if (show) for (const c of cues) pipTrack.addCue(new VTTCue(c.start, c.end, c.text));
+    pipTrack.mode = show ? "showing" : "disabled";
+  });
+
   // Choosing here is remembered: captions on or off for the next videos, and the chosen language first.
   function setCaptions(l) {
     capLabel = l;
@@ -432,11 +446,11 @@
     onplaying={waitingOff} oncanplay={waitingOff} onseeking={() => started && waitingOn()} onprogress={progressed} onseeked={() => { waitingOff(); tick(); }}
     onplay={() => { playing = true; started = true; wake(); mediaState("playing"); }} onpause={() => { playing = false; idle = false; save(true); mediaState("paused"); }}
     onended={() => { playing = false; idle = false; save(true); mediaState("none"); onended?.(); }}
-    onerror={failed}></video>
+    onerror={failed} onenterpictureinpicture={() => (pip = true)} onleavepictureinpicture={() => (pip = false)}></video>
 
   <div class="tk-pl-surface" role="presentation" onpointerup={surfaceUp} ondblclick={(e) => e.pointerType !== "touch" && toggleFull()}></div>
 
-  {#if capText}
+  {#if capText && !pip}
     <div class="tk-pl-cap" data-bg={settings.captionBg}>{#each capText.split("\n").filter((l) => l.trim()) as line}<span>{line}</span>{/each}</div>
   {/if}
 

@@ -137,6 +137,24 @@
     if (!watched) v.me.position_s = 0;
   });
 
+  // The next nightly refresh takes queued videos first (administrators: it asks YouTube).
+  const toggleQueued = safe(async function () {
+    const queued = !v.refresh.queued;
+    await put(`/videos/${v.id}/refresh`, { queued });
+    v.refresh.queued = queued;
+  });
+
+  // A share link (administrators): a public page of this video only, no sign-in (Settings → Sharing).
+  let shared = $state(null);
+  const share = safe(async function () {
+    const days = prompt("Share link: a public page of this video, no sign-in needed.\nDays until it stops working (empty: until you remove it):", "30");
+    if (days === null) return;
+    const l = await post("/shares", { target: v.id, expires_days: days.trim() ? +days : null });
+    shared = location.origin + l.path;
+    await navigator.clipboard?.writeText(shared).catch(() => {});
+    if (!l.working) alert("The link is made, but public pages are off (or this video is never public): turn them on in Settings → Sharing.");
+  });
+
   const toggleLater = safe(async function () {
     const later = !v.later;
     await put(`/videos/${v.id}/later`, { later });
@@ -199,13 +217,19 @@
           </div>
           {#if v.media_url}<a class="tk-btn" href={v.media_url} download><Icon name="download" size={16} />File</a>{/if}
           <a class="tk-btn" href={`https://www.youtube.com/watch?v=${v.id}`} target="_blank" rel="noreferrer">YouTube</a>
+          {#if session.me?.admin}<button class="tk-btn" class:on={v.refresh.queued} onclick={toggleQueued}
+            title={v.refresh.queued ? "Waits for the next nightly refresh; click to take it out" : "Look at it again on YouTube with the next nightly refresh (metadata, thumbnail, subtitles, comments)"}><Icon name="refresh" size={16} />{v.refresh.queued ? "In refresh queue" : "Refresh"}</button>{/if}
+          {#if session.me?.admin}<button class="tk-btn" onclick={share} title="A public link to this video (no sign-in)"><Icon name="cast" size={16} />Share</button>{/if}
           {#if session.me?.admin}<button class="tk-btn" onclick={() => (confirming = true)}><Icon name="trash" size={16} />Delete</button>{/if}
         </div>
       </div>
 
+      {#if shared}<p class="tk-ok">Copied: <a href={shared} target="_blank" rel="noreferrer">{shared}</a> (Settings → Sharing lists and removes links)</p>{/if}
       <div class="tk-desc" class:open>
         <div class="tk-sub">
-          {v.upload_date ?? ""} ({ago(v.upload_date)}) · {duration(v.duration_s)} · downloaded {ago(v.added_at)}
+          {#if v.counts.views != null}{`${v.counts.views.toLocaleString()} views · `}{/if}{v.upload_date ?? ""} ({ago(v.upload_date)}) · {duration(v.duration_s)} · downloaded {ago(v.added_at)}
+          · {v.refresh.checked_at ? `checked on YouTube ${ago(new Date(v.refresh.checked_at * 1000).toISOString())}` : "not checked since the download"}
+          {#if v.counts.comments != null} · {v.counts.comments.toLocaleString()} comments on YouTube{/if}
           {#if v.votes} · {v.votes.likes.toLocaleString()} likes · {v.votes.dislikes.toLocaleString()} dislikes{/if}
           {#if file && !file.error} · <span data-testid="file-summary">{fileSummary(file)}</span>{/if}
         </div>

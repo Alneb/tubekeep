@@ -1,5 +1,5 @@
 // The player in a real browser, against the real binary: keys, SponsorBlock (skip + undo, mute, ask, the
-// highlight), captions, progress saved and auto-watched, transcript, comments, theater, double-tap on a touch
+// highlight), captions (and in picture-in-picture), progress saved and auto-watched, transcript, comments, theater, double-tap on a touch
 // screen, and the message shown when the browser cannot play a file.
 //
 // The library's test video ("Me at the zoo", 19 s) has chapters and a heatmap but no SponsorBlock segments, so
@@ -161,6 +161,18 @@ await step("captions: c turns them on, drawn by the player from the WebVTT file"
   if (!/here we are/i.test(cap)) throw new Error(`caption at 1.6 s: ${cap}`);
   await p.locator(".tk-pl").hover();
   await p.screenshot({ path: `${out}/player-captions-1440.png` });
+});
+
+await step("picture-in-picture: the captions go into a native track (the small window shows no overlay)", async () => {
+  const fire = (name) => p.evaluate((n) => document.querySelector(".tk-pl video").dispatchEvent(new Event(n)), name);
+  await fire("enterpictureinpicture");
+  await p.waitForSelector(".tk-pl-cap", { state: "detached", timeout: 2000 });
+  const t = await p.evaluate(() => [...document.querySelector(".tk-pl video").textTracks].map((x) => [x.mode, x.cues?.length ?? 0]));
+  if (!t.some(([m, n]) => m === "showing" && n > 0)) throw new Error(`text tracks in PiP: ${JSON.stringify(t)}`);
+  await fire("leavepictureinpicture");
+  await p.waitForSelector(".tk-pl-cap", { timeout: 2000 });
+  const after = await p.evaluate(() => [...document.querySelector(".tk-pl video").textTracks].map((x) => x.mode));
+  if (after.includes("showing")) throw new Error(`a native track still shows after PiP: ${after}`);
 });
 
 await step("progress is saved on pause, and past half of a short video it counts as watched", async () => {

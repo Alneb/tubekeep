@@ -9,6 +9,20 @@
   import { count } from "../lib/format.js";
 
   let { id } = $props();
+  // A public link to all of the channel's videos (administrators; Settings → Sharing).
+  let shared = $state("");
+  async function share() {
+    const days = prompt("Share link: a public page of this channel's videos, no sign-in needed.\nDays until it stops working (empty: until you remove it):", "30");
+    if (days === null) return;
+    try {
+      const l = await post("/shares", { target: id, expires_days: days.trim() ? +days : null });
+      shared = location.origin + l.path;
+      await navigator.clipboard?.writeText(shared).catch(() => {});
+      if (!l.working) shared += " (public pages are off: Settings → Sharing)";
+    } catch (e) {
+      shared = `Not made: ${e.message}`;
+    }
+  }
   let ch = $state(null);
   let error = $state(null);
   $effect(() => {
@@ -69,12 +83,14 @@
     </div>
     {#if subscribed !== null && session.me?.admin}
       <button class="tk-btn" class:primary={!subscribed} onclick={toggle}><Icon name={subscribed ? "check" : "subs"} size={16} />{subscribed ? "Subscribed" : "Subscribe"}</button>
+      <button class="tk-btn" onclick={share} title="A public link to this channel's videos (no sign-in)"><Icon name="cast" size={16} />Share</button>
       <button class="tk-btn" onclick={downloadOlder} title="Subscribing downloads only what comes out next; this queues all its videos once"><Icon name="download" size={16} />Download older videos</button>
     {:else if subscribed}
       <span class="tk-sub">Subscribed</span>
     {/if}
   </header>
   {#if older}<p class="tk-sub">{older}</p>{/if}
+  {#if shared}<p class="tk-sub">Link copied: {shared}</p>{/if}
   {#if subError}<p class="tk-error">{subError}</p>{/if}
   <div class="tk-chips">
     {#each kinds as [k, label]}

@@ -268,6 +268,10 @@ pub struct DownloadPlan {
     /// Automatic-caption languages to keep: the video's own language and the extra languages of the settings,
     /// each only where no manual track exists in that language (yt-dlp writes one file per language).
     pub auto_langs: Vec<String>,
+    /// Those of `auto_langs` that are YouTube's machine translations of the video's own automatic captions (a
+    /// language the video is not in): the requests YouTube rate-limits first, and derived from the original track,
+    /// so they can wait (see [`DownloadPlan::without_translations`]).
+    pub translated_langs: Vec<String>,
     /// Dubs to keep next to the original audio (yt-dlp `language` codes), as the settings choose them.
     pub dub_langs: Vec<String>,
     /// The probe's JSON saved to a file: the download loads it (`--load-info-json`) instead of asking YouTube
@@ -335,6 +339,7 @@ impl DownloadPlan {
         let manual_langs: Vec<String> = info.manual_subs.iter().map(|t| t.lang.clone()).filter(|l| keep(l)).collect();
         let has_manual = |l: &str| manual_langs.iter().any(|m| base_lang(m) == base_lang(l));
         let mut auto_langs: Vec<String> = Vec::new();
+        let mut translated_langs: Vec<String> = Vec::new();
         if settings.auto_captions_original_language {
             auto_langs.extend(info.original_auto_caption_langs().into_iter().filter(|l| !has_manual(l)));
         }
@@ -348,6 +353,9 @@ impl DownloadPlan {
                 info.auto_subs.iter().find(|t| base_lang(&t.lang).eq_ignore_ascii_case(base_lang(want)) && !t.lang.ends_with("-orig"))
             });
             if let Some(t) = track {
+                if !own.iter().any(|o| o.eq_ignore_ascii_case(base_lang(&t.lang))) {
+                    translated_langs.push(t.lang.clone());
+                }
                 auto_langs.push(t.lang.clone());
             }
         }
@@ -356,6 +364,7 @@ impl DownloadPlan {
             video: info.id.clone(),
             manual_langs,
             auto_langs,
+            translated_langs,
             dub_langs,
             info_json: None,
             settings,
@@ -364,6 +373,38 @@ impl DownloadPlan {
             long_cap,
             long_audio: settings_long_audio,
         }
+    }
+
+    /// The plan with its resolution limited to `height` (yt-dlp's `res`: the smaller side), whatever the
+    /// settings and the video's length say: a replacement of a kept file asks for exactly this.
+    pub fn capped_at(mut self, height: u32) -> DownloadPlan {
+        self.settings.format_sort = with_res(&self.settings.format_sort, height);
+        self.long_cap = Some(height);
+        self.long_audio = false;
+        self
+    }
+
+    /// The plan without the machine-translated captions: what a download fetches. The translations come later,
+    /// a few videos a night, with the refresh ([`DownloadPlan::wanted_tracks`] still names them).
+    pub fn without_translations(mut self) -> DownloadPlan {
+        self.auto_langs.retain(|l| !self.translated_langs.contains(l));
+        self
+    }
+
+    /// Every track the settings want of this video, as stored labels: `es` (manual) and `fr.auto` (automatic;
+    /// `fr-orig` is stored as `fr`).
+    /// Live chat is not a track here (it is fetched with the download only).
+    pub fn wanted_tracks(&self) -> Vec<String> {
+        let manual = self.manual_langs.iter().filter(|l| *l != "live_chat").cloned();
+        manual.chain(self.auto_langs.iter().chain(&self.translated_langs).map(|l| format!("{}.auto", l.trim_end_matches("-orig")))).fold(
+            Vec::new(),
+            |mut v, t| {
+                if !v.contains(&t) {
+                    v.push(t);
+                }
+                v
+            },
+        )
     }
 
     /// The `-f` value: the settings' format, with the chosen dubs merged in as extra audio streams when its first
@@ -466,7 +507,7 @@ impl DownloadPlan {
             if !s.format_sort.is_empty() {
                 a.extend(["-S".into(), s.format_sort.clone()]);
             }
-            if !self.dub_langs.is_empty() || s.dubs_wanted() == Dubs::All {
+            if !self.dub_langs.is_empty() || s.dubs == Dubs::All {
                 a.push("--audio-multistreams".into());
                 // The original audio comes first (`ba` prefers it); only it is the default track, or players
                 // pick a dub at random (the merge marks every track default).
@@ -663,7 +704,7 @@ pub fn watch_url(id: &VideoId) -> String {
 /// AI's "dubbed-auto" nor an unlabelled one; `All` keeps every one but audio descriptions. `dub_langs`, when set,
 /// narrows either to those languages.
 fn pick_dubs(info: &VideoInfo, s: &DownloadSettings) -> Vec<String> {
-    let policy = s.dubs_wanted();
+    let policy = s.dubs;
     wanted_dubs(info, s)
         .filter(|d| match policy {
             Dubs::Off => false,
@@ -686,7 +727,7 @@ fn wanted_dubs<'a>(info: &'a VideoInfo, s: &'a DownloadSettings) -> impl Iterato
 /// With "made by people", the wanted dubs YouTube's answer did not label this time (the label is only on some
 /// copies of a track): left out, and worth telling.
 pub fn unlabelled_dubs(info: &VideoInfo, s: &DownloadSettings) -> Vec<String> {
-    if s.dubs_wanted() != Dubs::Human {
+    if s.dubs != Dubs::Human {
         return Vec::new();
     }
     wanted_dubs(info, s).filter(|d| d.auto.is_none()).map(|d| d.lang.clone()).collect()
@@ -1071,8 +1112,6 @@ mod tests {
         let only_fr = DownloadSettings { dubs: Dubs::Human, dub_langs: vec!["fr".into()], ..DownloadSettings::default() };
         assert!(unlabelled_dubs(&info, &only_fr).is_empty(), "a language not asked for is no news");
         assert!(unlabelled_dubs(&info, &all.settings).is_empty(), "\"all\" keeps unlabelled ones anyway");
-        let legacy = plan(DownloadSettings { audio_multistreams: true, ..DownloadSettings::default() });
-        assert_eq!(legacy.dub_langs, ["es-US", "fr-FR", "de", "it", "ja"], "the old switch means every dub");
         let single = plan(DownloadSettings { dubs: Dubs::Human, format: "best".into(), ..DownloadSettings::default() });
         let sa = single.args(Path::new("/w"), None);
         let f = sa.iter().position(|x| x == "-f").map(|i| sa[i + 1].as_str());
@@ -1087,6 +1126,11 @@ mod tests {
             ["fr-orig", "de", "pt"],
             "en has a manual track, fr is the original, pt-BR falls back to pt, xx is not offered"
         );
+        assert_eq!(subs.translated_langs, ["de", "pt"], "machine translations of the original track");
+        assert_eq!(subs.wanted_tracks(), ["en", "fr.auto", "de.auto", "pt.auto"], "stored labels; live chat is no track");
+        let now = subs.clone().without_translations();
+        assert_eq!(now.auto_langs, ["fr-orig"], "a download fetches the original track only");
+        assert_eq!(now.wanted_tracks(), subs.wanted_tracks(), "the translations are still wanted, later");
         let only = DownloadSettings { subtitle_langs: vec!["de".into()], ..DownloadSettings::default() };
         assert_eq!(plan(only.clone()).manual_langs, ["en", "live_chat"], "en is the video's own language: kept");
         let foreign = VideoInfo { original_audio: None, language: None, ..info.clone() };

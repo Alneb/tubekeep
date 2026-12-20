@@ -54,6 +54,8 @@ use tubekeep_ytdlp::{JsRuntime, YtDlp};
 
 /// What to do (parsed from argv once; everything downstream is typed).
 enum Command {
+    /// `--version`: the version, for the log and bug reports.
+    Version,
     Add {
         targets: Vec<Target>,
         keep: Keep,
@@ -195,8 +197,8 @@ const USAGE: &str = "usage:
   tubekeep ta-export --es <url> [--es-user elastic] <dump folder>   TubeArchivist's index, read-only (env TA_ES_PASSWORD)
   tubekeep ta-import <dump folder> --media <dir> [--cache <dir>] [--copy] [--dry-run] [--watched-by <user>]… [--no-settings]
   tubekeep jellyfin users | sync [--dry-run]   watched state both ways (env TUBEKEEP_JELLYFIN_TOKEN; config jellyfin.*)
-options: --library DIR (env TUBEKEEP_LIBRARY) --db FILE --cookies FILE
-         env TUBEKEEP_STATE=DIR: the index and the caches on a fast disk (moved there on first start)
+options: --library DIR (env TUBEKEEP_LIBRARY) --db FILE --cookies FILE --version
+         env TUBEKEEP_STATE=DIR: the index and the caches on a fast disk
          --js-runtime quickjs[:path]|deno[:path]|node[:path] --no-fetch-solver";
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Command, Options), String> {
@@ -272,6 +274,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Command, Option
             "--watched-by" => opts.ta.watched_by.push(value("--watched-by")?),
             "--no-settings" => opts.ta.no_settings = true,
             "-h" | "--help" => return Ok((Command::Help, opts)),
+            "-V" | "--version" => return Ok((Command::Version, opts)),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             _ => words.push(a),
         }
@@ -450,7 +453,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if !matches!(cmd, Command::Help)
+    if !matches!(cmd, Command::Help | Command::Version)
         && let Err(e) = check_state(&opts)
     {
         eprintln!("tubekeep: {e}");
@@ -459,6 +462,10 @@ fn main() -> ExitCode {
     let result = match cmd {
         Command::Help => {
             println!("{USAGE}");
+            Ok(true)
+        }
+        Command::Version => {
+            println!("tubekeep {}", env!("CARGO_PKG_VERSION"));
             Ok(true)
         }
         Command::Add { targets, keep, priority, run, audio_only } => add(&opts, &targets, keep, priority, audio_only)
@@ -568,7 +575,7 @@ fn add(opts: &Options, targets: &[Target], keep: Keep, priority: bool, audio_onl
 /// The runner's configuration, with the library's settings file applied.
 fn runner_config(opts: &Options) -> Result<Config, String> {
     let settings = opts.lib().load_settings().map_err(|e| format!("{e} (fix or remove it; `tubekeep config` shows the defaults)"))?;
-    Ok(Config::new(opts.lib().work_dir()).with_settings(settings.downloads))
+    Ok(Config::new(opts.lib().work_dir()).with_schedule(&settings.schedule).with_settings(settings.downloads))
 }
 
 /// `tubekeep config`: show the settings (defaults filled in), or change one key. The new file is checked like
@@ -626,7 +633,9 @@ fn refresh(opts: &Options, ids: &[VideoId]) -> Result<bool, String> {
     let _lock = RunLock::acquire(&opts.lib().run_lock()).map_err(|e| e.to_string())?;
     let store = open_store(opts)?;
     let config = runner_config(opts)?;
-    let ids: Vec<VideoId> = if ids.is_empty() {
+    // Nothing named: what the schedule says is due, then the channels and playlists (as the server does).
+    let scheduled = ids.is_empty();
+    let due: Vec<(VideoId, Reason)> = if scheduled {
         let due = tubekeep_jobs::due(&store.refresh_candidates().map_err(|e| e.to_string())?, tubekeep_jobs::unix_now(), &config.refresh);
         for (id, why) in &due {
             let why = match why {
@@ -634,19 +643,21 @@ fn refresh(opts: &Options, ids: &[VideoId]) -> Result<bool, String> {
                 Reason::Ladder { days } => format!("{days} d after publication"),
                 Reason::Oldest => "least recently checked".to_owned(),
                 Reason::StillGone => "weekly look at a gone video".to_owned(),
+                Reason::Missing => "lacks subtitles or comments the settings want".to_owned(),
+                Reason::Slow => "lacks tracks it never had (slow lane)".to_owned(),
+                Reason::Queued => "in the refresh queue".to_owned(),
+                Reason::Asked => "asked for".to_owned(),
             };
             eprintln!("[due] {id}  {why}");
         }
-        due.into_iter().map(|(id, _)| id).collect()
+        due
     } else {
-        ids.to_vec()
+        ids.iter().map(|id| (id.clone(), Reason::Asked)).collect()
     };
     let sources = Live { ytdlp: opts.ytdlp.clone() };
-    let scheduled = ids.is_empty();
     let library = Library::new(&opts.library);
     let mut end =
-        tubekeep_jobs::refresh(&store, &library, &sources, &config, &Stop::new(), &ids, &mut printer()).map_err(|e| e.to_string())?;
-    // With nothing named, the channels and playlists due come next (as the server's schedule does).
+        tubekeep_jobs::refresh(&store, &library, &sources, &config, &Stop::new(), &due, &mut printer()).map_err(|e| e.to_string())?;
     if scheduled && end == RunEnd::Drained {
         let (e, r) = tubekeep_jobs::refresh_collections(&store, &library, &sources, &config, &Stop::new()).map_err(|e| e.to_string())?;
         eprintln!("[refresh] {} channels and {} playlists looked at again", r.channels, r.playlists);
@@ -1044,6 +1055,21 @@ fn printer() -> impl FnMut(Event) {
             Event::ItemWaiting { until, error, .. } => eprintln!("  [later] {error} — tried again after {}", when(until)),
             Event::ItemFailed { error, .. } => eprintln!("  [failed] {error} — `tubekeep queue` lists it; it waits for a retry"),
             Event::Pause { seconds } => eprintln!("[pause] {seconds:.1} s before the next request to YouTube"),
+            Event::RefreshReport { report } => {
+                if let Some(end) = &report.end {
+                    eprintln!(
+                        "[refresh] {} of {} looked at ({} changed, {} tracks added, {} replaced, {} comment passes, {} gaps filled{}); {end:?}",
+                        report.looked_at.total(),
+                        report.due.total(),
+                        report.changed,
+                        report.tracks_added,
+                        report.tracks_changed,
+                        report.comment_passes,
+                        report.gaps_filled,
+                        if report.subtitles_refused { "; YouTube refused captions, the rest wait" } else { "" }
+                    );
+                }
+            }
             Event::Refreshed { changed, .. } if changed.is_empty() => eprintln!("  [refreshed] nothing new"),
             Event::Refreshed { changed, .. } => eprintln!("  [refreshed] changed: {}", changed.join(", ")),
             Event::Suspect { availability, recheck_after, .. } => eprintln!(

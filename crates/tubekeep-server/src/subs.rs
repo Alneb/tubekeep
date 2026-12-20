@@ -29,6 +29,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/subscriptions/scan", post(scan_now))
         .route("/subscriptions/{id}", axum::routing::patch(change).delete(remove))
         .route("/settings/cookies", get(cookies).put(cookies_put).delete(cookies_delete))
+        .route("/settings/cookies/check", axum::routing::post(cookies_check))
 }
 
 #[derive(Serialize)]
@@ -214,6 +215,40 @@ async fn cookies_put(State(app): State<Arc<App>>, _: Admin, body: String) -> Res
     // New cookies change what YouTube answers: the hold-off from the old answer no longer holds.
     crate::api::lift_holdoff(&app).await?;
     Ok(Json(status))
+}
+
+#[derive(Serialize)]
+struct CookiesCheck {
+    /// YouTube answered as to a signed-in account.
+    signed_in: bool,
+    /// What that means, or what YouTube said.
+    message: String,
+}
+
+/// The "Liked videos" playlist only answers a signed-in account: one listing of it (one entry) tells whether
+/// YouTube accepts the cookies, as TubeArchivist checks them before a reindex. Not while YouTube holds off.
+const SIGNED_IN_PROBE: &str = "https://www.youtube.com/playlist?list=LL";
+
+/// `POST /api/v1/settings/cookies/check`: are the cookies signed in, by one request to YouTube?
+async fn cookies_check(State(app): State<Arc<App>>, _: Admin) -> Result<Json<CookiesCheck>, ApiError> {
+    if !app.cookies.is_file() {
+        return Ok(Json(CookiesCheck { signed_in: false, message: "There is no cookies file.".into() }));
+    }
+    if app.worker.status().blocked_until.is_some_and(|u| u > tubekeep_jobs::unix_now()) {
+        return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "YouTube asked tubekeep to wait; check again after the pause"));
+    }
+    let sources = Arc::clone(&app.sources);
+    let answer =
+        tokio::task::spawn_blocking(move || sources.list(SIGNED_IN_PROBE, Some(1))).await.map_err(|e| ApiError::internal(e.to_string()))?;
+    let set_aside = !app.cookies.is_file(); // yt-dlp found them stale and they were moved aside
+    Ok(Json(match answer {
+        Ok(_) => CookiesCheck { signed_in: true, message: "YouTube accepts these cookies (signed in).".into() },
+        Err(_) if set_aside => CookiesCheck {
+            signed_in: false,
+            message: "YouTube no longer accepts these cookies (rotated by the browser they came from): they were set aside.".into(),
+        },
+        Err(e) => CookiesCheck { signed_in: false, message: format!("YouTube does not treat these cookies as signed in: {e}") },
+    }))
 }
 
 async fn cookies_delete(State(app): State<Arc<App>>, _: Admin) -> Result<StatusCode, ApiError> {

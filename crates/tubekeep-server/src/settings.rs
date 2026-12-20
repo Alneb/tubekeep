@@ -37,9 +37,10 @@ async fn read(State(app): State<Arc<App>>, me: User) -> Result<Json<Settings>, A
 async fn write(State(app): State<Arc<App>>, me: User, Json(s): Json<Settings>) -> Result<Json<Settings>, ApiError> {
     admin(&me)?;
     s.check().map_err(ApiError::bad_request)?;
-    let app = Arc::clone(&app);
+    let saving = Arc::clone(&app);
     let saved = s.clone();
-    blocking(move || app.library.save_settings(&saved).map_err(|e| ApiError::internal(e.to_string()))).await?;
+    blocking(move || saving.library.save_settings(&saved).map_err(|e| ApiError::internal(e.to_string()))).await?;
     crate::files_job::poke(); // the file updates follow the container, the bundling and their own switch
+    app.upkeep.poke(); // its pass works out the missing subtitles again when their languages changed
     Ok(Json(s))
 }

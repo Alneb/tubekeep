@@ -77,7 +77,7 @@ impl Store {
 
     /// Replaces one track's lines. `cues`: `(start in ms, text)`.
     pub fn transcript_put(&self, t: &TranscriptTrack, size: i64, mtime: i64, cues: &[(u64, String)]) -> Result<(), StoreError> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         drop_track(&tx, &t.video_id, &t.label)?;
         tx.execute(
             "INSERT INTO tr.tracks (video_id, label, lang, auto, size, mtime, lines, first_row, last_row)
@@ -106,7 +106,7 @@ impl Store {
     /// Drops every indexed track not in `keep` (the video or the track went away). Returns how many.
     pub fn transcripts_prune(&self, keep: &HashSet<(String, String)>) -> Result<usize, StoreError> {
         let gone: Vec<(String, String)> = self.transcripts_indexed()?.into_keys().filter(|k| !keep.contains(k)).collect();
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         for (v, l) in &gone {
             drop_track(&tx, v, l)?;
         }

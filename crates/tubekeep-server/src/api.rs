@@ -24,11 +24,14 @@ pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/me", get(me))
         .route("/stats", get(stats))
+        .route("/stats/library", get(library_stats))
+        .route("/files/big", get(big_files).post(big_files_queue))
         .route("/videos", get(videos))
         .route("/videos/{id}", get(video).delete(crate::delete::video_delete))
         .route("/videos/{id}/progress", post(progress))
         .route("/videos/{id}/watched", put(watched))
         .route("/videos/{id}/later", put(later))
+        .route("/videos/{id}/refresh", put(refresh_queue))
         .route("/videos/{id}/file", get(crate::media::file_info))
         .route("/videos/{id}/timeline", get(crate::watch::timeline))
         .route("/videos/{id}/comments", get(crate::watch::comments))
@@ -54,6 +57,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/tasks/stop", post(task_stop))
         .route("/tasks/holdoff", axum::routing::delete(task_holdoff_lift))
         .route("/events", get(events))
+        .route("/schedule", get(schedule))
 }
 
 // ---- shapes ----
@@ -156,6 +160,119 @@ struct StatsOut {
     seconds: u64,
     queue_pending: usize,
     queue_failed: usize,
+}
+
+#[derive(serde::Serialize)]
+struct ScheduleOut {
+    upcoming: crate::schedule::Upcoming,
+    /// The refresh running now, or the last one (with its end).
+    last_refresh: Option<tubekeep_jobs::RefreshReport>,
+    /// What a refresh starting now would take, per group.
+    due_now: tubekeep_jobs::Groups,
+    /// Videos lacking subtitle tracks or comments the settings want: the "missing" group's whole size.
+    missing: tubekeep_store::MissingTotals,
+    /// The nightly limits: subtitle fetches and deeper comment passes per refresh.
+    subtitles_per_night: usize,
+    slow_per_night: usize,
+    comment_passes_per_night: u32,
+}
+
+/// `GET /api/v1/schedule`: what runs next and when, and how the refresh is going (or went), in numbers.
+async fn schedule(State(app): State<Arc<App>>, _: User) -> Result<Json<ScheduleOut>, ApiError> {
+    let settings = app.library.load_settings().map_err(|e| ApiError::internal(e.to_string()))?;
+    let plan = tubekeep_jobs::Schedule::from_limits(&settings.schedule.refresh);
+    let deep = settings.downloads.comments.deep_per_night;
+    let (upcoming, candidates, missing) =
+        app.db(move |s| Ok((crate::schedule::upcoming_now(s, &settings)?, s.refresh_candidates()?, s.missing_totals()?))).await?;
+    let mut due_now = tubekeep_jobs::Groups::default();
+    for (_, why) in tubekeep_jobs::due(&candidates, tubekeep_jobs::unix_now(), &plan) {
+        due_now.add(why);
+    }
+    Ok(Json(ScheduleOut {
+        upcoming,
+        last_refresh: app.worker.status().refresh,
+        due_now,
+        missing,
+        subtitles_per_night: plan.subtitles_per_night,
+        slow_per_night: plan.slow_per_night,
+        comment_passes_per_night: deep,
+    }))
+}
+
+#[derive(Serialize)]
+struct LibraryStatsOut {
+    #[serde(flatten)]
+    stats: tubekeep_store::LibraryStats,
+    missing: tubekeep_store::MissingTotals,
+}
+
+/// `GET /api/v1/stats/library`: the Statistics page (docs/UI.md).
+async fn library_stats(State(app): State<Arc<App>>, _: User) -> Result<Json<LibraryStatsOut>, ApiError> {
+    let (stats, missing) = app.db(|s| Ok((s.library_stats()?, s.missing_totals()?))).await?;
+    Ok(Json(LibraryStatsOut { stats, missing }))
+}
+
+#[derive(Deserialize)]
+struct BigQuery {
+    /// Files whose smaller side is above this (default: the long-video limit of the settings, else 1080).
+    above: Option<u32>,
+    min_gib: Option<f64>,
+    min_minutes: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct BigOut {
+    above: u32,
+    files: Vec<tubekeep_store::BigFile>,
+    bytes: u64,
+    /// Videos whose file details are not read yet (they cannot be judged).
+    unread: u64,
+}
+
+async fn big_list(app: &Arc<App>, q: BigQuery) -> Result<BigOut, ApiError> {
+    let settings = app.library.load_settings().map_err(|e| ApiError::internal(e.to_string()))?;
+    let above =
+        q.above.unwrap_or(if settings.downloads.long_video_max_height > 0 { settings.downloads.long_video_max_height } else { 1080 });
+    let min_bytes = (q.min_gib.unwrap_or(2.0).max(0.0) * f64::from(1u32 << 30)) as u64;
+    let min_seconds = q.min_minutes.unwrap_or(0) * 60;
+    let (files, stats) = app.db(move |s| Ok((s.big_files(above, min_bytes, min_seconds)?, s.library_stats()?))).await?;
+    let bytes = files.iter().map(|f| f.bytes).sum();
+    Ok(BigOut { above, files, bytes, unread: (stats.videos - stats.without_file).saturating_sub(stats.files_read) })
+}
+
+/// `GET /api/v1/files/big?above=1080&min_gib=2&min_minutes=0`: kept files bigger than they need to be.
+async fn big_files(State(app): State<Arc<App>>, _: Admin, Q(q): Q<BigQuery>) -> Result<Json<BigOut>, ApiError> {
+    Ok(Json(big_list(&app, q).await?))
+}
+
+/// `POST` with the same query: queues every one of them for a replacement at most `above` high (the media file
+/// only; every sidecar stays). The downloads run as usual, one at a time, at the queue's pace.
+async fn big_files_queue(State(app): State<Arc<App>>, admin: Admin, Q(q): Q<BigQuery>) -> Result<Json<serde_json::Value>, ApiError> {
+    let list = big_list(&app, q).await?;
+    let (above, who) = (list.above, admin.0.name.clone());
+    let ids: Vec<(VideoId, String, String)> =
+        list.files.into_iter().filter(|f| !f.queued).filter_map(|f| Some((f.id.parse().ok()?, f.title, f.channel_name))).collect();
+    let n = app
+        .db(move |s| {
+            let mut n = 0;
+            for (id, title, channel_name) in ids {
+                // A video already waiting in the queue (a download, a retry) is left as it is.
+                if s.queue_get(&id)?.is_some() {
+                    continue;
+                }
+                let keep = s.video(&id)?.map_or(tubekeep_core::Keep::Archive, |d| d.row.keep);
+                let item = QueueItem {
+                    title,
+                    channel_name,
+                    replace_height: Some(above),
+                    ..QueueItem::pending(id, keep, false, now_rfc3339(), Some(who.clone()))
+                };
+                n += usize::from(s.queue_put(&item, true)?);
+            }
+            Ok(n)
+        })
+        .await?;
+    Ok(Json(serde_json::json!({ "queued": n, "above": above })))
 }
 
 async fn stats(State(app): State<Arc<App>>, _: User) -> Result<Json<StatsOut>, ApiError> {
@@ -265,6 +382,32 @@ struct Full {
     sponsorblock: Option<SponsorBlock>,
     votes: Option<VotesOut>,
     history: Vec<HistoryLine>,
+    /// YouTube's counts as of the last download or refresh (the saved info.json).
+    counts: Counts,
+    /// When the refresh last looked at it (unix; null: not since the download), and whether it waits in the queue.
+    refresh: RefreshState,
+}
+
+#[derive(Serialize, Default)]
+struct Counts {
+    views: Option<u64>,
+    likes: Option<u64>,
+    comments: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct RefreshState {
+    checked_at: Option<i64>,
+    queued: bool,
+}
+
+/// The counts in a video's saved info.json; none when it cannot be read.
+fn counts_of(root: &std::path::Path, channel_dir: &str, stem: &str) -> Counts {
+    let path = root.join(channel_dir).join(format!("{stem}.info.json.zst"));
+    let Ok(Some(bytes)) = tubekeep_files::player::read_zst(&path) else { return Counts::default() };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return Counts::default() };
+    let n = |k: &str| v.get(k).and_then(serde_json::Value::as_u64);
+    Counts { views: n("view_count"), likes: n("like_count"), comments: n("comment_count") }
 }
 
 async fn video(State(app): State<Arc<App>>, user: User, Path(id): Path<String>) -> Result<Json<Full>, ApiError> {
@@ -278,12 +421,15 @@ async fn video(State(app): State<Arc<App>>, user: User, Path(id): Path<String>) 
             let sb = s.sponsorblock_get(&id)?;
             let votes = s.votes_get(&id)?;
             let history = s.history(&id)?;
-            Ok(Some((d, mine, later, lists, sb, votes, history)))
+            let refresh = s.refresh_state(&id)?;
+            Ok(Some((d, mine, later, lists, sb, votes, history, refresh)))
         })
         .await?;
-    let Some((d, mine, later, lists, sb, votes, history)) = full else {
+    let Some((d, mine, later, lists, sb, votes, history, (checked_at, queued))) = full else {
         return Err(ApiError::not_found("no such video in the library"));
     };
+    let (root, dir, stem) = (app.library.root.clone(), d.channel_dir.clone(), d.stem.clone());
+    let counts = tokio::task::spawn_blocking(move || counts_of(&root, &dir, &stem)).await.unwrap_or_default();
     let vid = d.row.id.to_string();
     Ok(Json(Full {
         card: Card::from(d.row),
@@ -309,6 +455,8 @@ async fn video(State(app): State<Arc<App>>, user: User, Path(id): Path<String>) 
         }),
         votes: votes.map(|v| VotesOut { fetched_at: v.fetched_at, likes: v.likes, dislikes: v.dislikes, rating: v.rating }),
         history,
+        counts,
+        refresh: RefreshState { checked_at, queued },
     }))
 }
 
@@ -398,6 +546,34 @@ struct LaterIn {
 }
 
 /// `{"later": true|false}`: puts the video on the asking user's Watch later list, or takes it off.
+#[derive(Deserialize)]
+struct QueueIn {
+    queued: bool,
+}
+
+/// Puts the video in the next refresh's queue (or takes it out). Administrators only: a refresh asks YouTube.
+async fn refresh_queue(
+    State(app): State<Arc<App>>,
+    _: Admin,
+    Path(id): Path<String>,
+    Json(b): Json<QueueIn>,
+) -> Result<StatusCode, ApiError> {
+    let id = parse_video(&id)?;
+    let found = app
+        .db(move |s| {
+            if s.location(&id)?.is_none() {
+                return Ok(false);
+            }
+            s.refresh_ask(&id, b.queued, tubekeep_jobs::unix_now())?;
+            Ok(true)
+        })
+        .await?;
+    if !found {
+        return Err(ApiError::not_found("no such video in the library"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn later(State(app): State<Arc<App>>, user: User, Path(id): Path<String>, Json(b): Json<LaterIn>) -> Result<StatusCode, ApiError> {
     let id = parse_video(&id)?;
     app.db(move |s| s.set_later(&user.name, &id, b.later, &now_rfc3339())).await?;
@@ -593,6 +769,8 @@ struct QueueOut {
     retry_at: Option<i64>,
     /// Only the audio will be downloaded.
     audio_only: bool,
+    /// A kept video whose media file is downloaded again, at most this high.
+    replace_height: Option<u32>,
     /// YouTube's picture, fetched once by the server (the browser never asks Google).
     cover_url: String,
 }
@@ -617,6 +795,7 @@ impl From<QueueItem> for QueueOut {
             added_by: i.added_by,
             attempts: i.attempts,
             audio_only: i.audio_only,
+            replace_height: i.replace_height,
         }
     }
 }

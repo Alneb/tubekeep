@@ -45,16 +45,26 @@ pub struct Schedule {
     /// default covers the daily slice of a library of ~4,500 videos, so every video's tracks are looked at again
     /// once per `interval_days`.
     pub subtitles_per_night: usize,
+    /// Videos of the missing group's slow lane per run.
+    pub slow_per_night: usize,
 }
 
 impl Default for Schedule {
     fn default() -> Schedule {
+        Schedule::from_limits(&tubekeep_core::RefreshLimits::default())
+    }
+}
+
+impl Schedule {
+    /// The schedule the settings ask for (Settings → Schedule).
+    pub fn from_limits(l: &tubekeep_core::RefreshLimits) -> Schedule {
         Schedule {
             ladder_days: vec![1, 7, 30],
-            interval_days: 90,
+            interval_days: l.interval_days.max(1),
             recheck: Duration::from_secs(20 * 3600),
-            gone_days: 7,
-            subtitles_per_night: 60,
+            gone_days: l.gone_days.max(1),
+            subtitles_per_night: l.subtitles_per_night as usize,
+            slow_per_night: l.slow_per_night as usize,
         }
     }
 }
@@ -90,16 +100,35 @@ pub enum Reason {
     Oldest,
     /// The weekly look at a video held as gone: is it still?
     StillGone,
+    /// It lacks subtitle tracks or comments the settings want (refused by YouTube, or translations that come
+    /// after the download): fetched a few a night, oldest gap first.
+    Missing,
+    /// Its gap waits in the slow lane (old videos that never had a track the settings now want): `slow_per_night`.
+    Slow,
+    /// Put in the refresh queue by someone (the watch page's or the library's "Refresh" button): the nightly run
+    /// takes them first, at most `subtitles_per_night` a night, longest waiting first.
+    Queued,
+    /// Asked for by name, to run now (the CLI, `POST /api/v1/tasks/refresh` with ids).
+    Asked,
 }
 
-/// The videos due at `now`, in the order they should run: rechecks, the gone, ladder steps, then the oldest slice.
+/// The videos due at `now`, in the order they should run: the queue, rechecks, the gone, ladder steps, the
+/// missing, then the oldest slice.
 pub fn due(candidates: &[RefreshCandidate], now: i64, s: &Schedule) -> Vec<(VideoId, Reason)> {
     let recheck = i64::try_from(s.recheck.as_secs()).unwrap_or(i64::MAX / 2);
     let mut rechecks = Vec::new();
     let mut gone = Vec::new();
     let mut ladder = Vec::new();
+    let mut missing: Vec<(i64, &VideoId)> = Vec::new();
+    let mut slow: Vec<(i64, &VideoId)> = Vec::new();
     let mut oldest: Vec<(i64, &VideoId)> = Vec::new();
+    let mut queued: Vec<(i64, &VideoId)> = Vec::new();
     for c in candidates {
+        // Someone asked for it: first, whatever else holds (a "gone" verdict waiting, a recent check).
+        if let Some(at) = c.asked_at {
+            queued.push((at, &c.id));
+            continue;
+        }
         if let Some(sus) = c.suspect {
             if now >= sus.since + recheck {
                 rechecks.push((c.id.clone(), Reason::Recheck));
@@ -122,18 +151,32 @@ pub fn due(candidates: &[RefreshCandidate], now: i64, s: &Schedule) -> Vec<(Vide
                 now >= at && last < at
             })
         });
-        match step {
-            Some(days) => ladder.push((c.id.clone(), Reason::Ladder { days })),
-            None if now - last >= i64::from(s.interval_days) * DAY => oldest.push((last, &c.id)),
-            None => {}
+        match (step, c.missing_since) {
+            (Some(days), _) => ladder.push((c.id.clone(), Reason::Ladder { days })),
+            (None, Some(since)) if c.missing_slow => slow.push((since, &c.id)),
+            (None, Some(since)) => missing.push((since, &c.id)),
+            (None, None) if now - last >= i64::from(s.interval_days) * DAY => oldest.push((last, &c.id)),
+            (None, None) => {}
         }
     }
+    // The gaps share the night's subtitle budget with the ladder, which comes first: never more caption fetches
+    // than the budget, however many gaps there are.
+    missing.sort();
+    slow.sort();
+    let gaps = s.subtitles_per_night.saturating_sub(ladder.len());
     oldest.sort();
     let slice = slice_size(candidates.len(), s.interval_days);
-    rechecks
+    // The queue goes first, but a whole library put in it at once still comes a night's share at a time.
+    queued.sort();
+    queued
         .into_iter()
+        .take(s.subtitles_per_night)
+        .map(|(_, id)| (id.clone(), Reason::Queued))
+        .chain(rechecks)
         .chain(gone)
         .chain(ladder)
+        .chain(missing.into_iter().take(gaps).map(|(_, id)| (id.clone(), Reason::Missing)))
+        .chain(slow.into_iter().take(s.slow_per_night).map(|(_, id)| (id.clone(), Reason::Slow)))
         .chain(oldest.into_iter().take(slice).map(|(_, id)| (id.clone(), Reason::Oldest)))
         .collect()
 }
@@ -149,11 +192,72 @@ pub(crate) fn day_start(date: &str) -> Option<i64> {
     d.to_zoned(jiff::tz::TimeZone::UTC).ok().map(|z| z.timestamp().as_second())
 }
 
-/// What one refresh decided.
-/// What is left of a run's ration of costly extras.
+/// What is left of a run's ration of costly extras, and its numbers so far.
 struct Budget {
     deep: u32,
     subtitles: usize,
+    report: RefreshReport,
+}
+
+/// How a refresh run is going, or went: sent after every video ([`Event::RefreshReport`]), so the UI can say what
+/// the night is doing and the last one did, in numbers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RefreshReport {
+    /// Unix seconds.
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    /// How many of each group were due when the run began, and how many of each it has looked at.
+    pub due: Groups,
+    pub looked_at: Groups,
+    /// Videos where YouTube had changed something (title, description, thumbnail, counts…).
+    pub changed: u32,
+    /// "Gone" answers waiting for their second look, and videos without an answer this time.
+    pub suspects: u32,
+    pub skipped: u32,
+    /// Subtitle tracks added (were missing) and replaced (YouTube changed them).
+    pub tracks_added: u32,
+    pub tracks_changed: u32,
+    /// Subtitle fetches spent of the night's budget, and whether YouTube refused one (the rest then waits).
+    pub subtitle_fetches: u32,
+    pub subtitles_refused: bool,
+    /// Comment passes (the deeper one, or the first one for a video whose comments were missing).
+    pub comment_passes: u32,
+    /// Videos that lacked tracks or comments and lack nothing now.
+    pub gaps_filled: u32,
+    /// How the run ended: drained, stopped, YouTube's hold-off… (`None` while running).
+    pub end: Option<RunEnd>,
+}
+
+/// A count per [`Reason`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Groups {
+    pub recheck: u32,
+    pub still_gone: u32,
+    pub ladder: u32,
+    pub missing: u32,
+    pub slow: u32,
+    pub oldest: u32,
+    pub queued: u32,
+    pub asked: u32,
+}
+
+impl Groups {
+    pub fn add(&mut self, r: Reason) {
+        match r {
+            Reason::Recheck => self.recheck += 1,
+            Reason::StillGone => self.still_gone += 1,
+            Reason::Ladder { .. } => self.ladder += 1,
+            Reason::Missing => self.missing += 1,
+            Reason::Slow => self.slow += 1,
+            Reason::Oldest => self.oldest += 1,
+            Reason::Queued => self.queued += 1,
+            Reason::Asked => self.asked += 1,
+        }
+    }
+
+    pub fn total(&self) -> u32 {
+        self.recheck + self.still_gone + self.ladder + self.missing + self.slow + self.oldest + self.queued + self.asked
+    }
 }
 
 enum Outcome {
@@ -171,15 +275,23 @@ pub fn refresh(
     sources: &dyn Sources,
     config: &Config,
     stop: &Stop,
-    ids: &[VideoId],
+    ids: &[(VideoId, Reason)],
     emit: &mut dyn FnMut(Event),
 ) -> Result<RunEnd, JobError> {
     let mut jitter = Jitter::from_clock();
     let (mut done, mut failed, mut waiting) = (0, 0, 0);
     emit(Event::RunStarted { pending: ids.len() });
     let mut end = RunEnd::Drained;
-    let mut budget = Budget { deep: config.settings.comments.deep_per_night, subtitles: config.refresh.subtitles_per_night };
-    for (i, id) in ids.iter().enumerate() {
+    let report = RefreshReport { started_at: unix_now(), ..RefreshReport::default() };
+    // The ladder and the soon lane share `subtitles_per_night`; the slow lane and the queue bring their own.
+    let extra = ids.iter().filter(|(_, r)| matches!(r, Reason::Slow | Reason::Queued | Reason::Asked)).count();
+    let subtitles = config.refresh.subtitles_per_night + extra;
+    let mut budget = Budget { deep: config.settings.comments.deep_per_night, subtitles, report };
+    for (_, why) in ids {
+        budget.report.due.add(*why);
+    }
+    emit(Event::RefreshReport { report: budget.report.clone() });
+    for (i, (id, why)) in ids.iter().enumerate() {
         if i > 0 {
             let pause = jitter.pause(config.pause);
             emit(Event::Pause { seconds: pause.as_secs_f64() });
@@ -192,189 +304,329 @@ pub fn refresh(
             end = RunEnd::Stopped;
             break;
         }
-        match one(store, library, sources, config, id, &mut budget, emit)? {
+        // A video counts as changed when its refresh wrote a history line (YouTube had changed something).
+        let mut changed = false;
+        let outcome = {
+            let mut watch = |e: Event| {
+                changed |= matches!(&e, Event::Refreshed { changed, .. } if !changed.is_empty());
+                emit(e);
+            };
+            one(store, library, sources, config, (id, *why), &mut budget, &mut watch)?
+        };
+        budget.report.changed += u32::from(changed);
+        if !matches!(outcome, Outcome::End(_)) {
+            budget.report.looked_at.add(*why);
+        }
+        match outcome {
             Outcome::Done => done += 1,
-            Outcome::Skipped => failed += 1,
-            Outcome::Waiting => waiting += 1,
+            Outcome::Skipped => {
+                failed += 1;
+                budget.report.skipped += 1;
+            }
+            Outcome::Waiting => {
+                waiting += 1;
+                budget.report.suspects += 1;
+            }
             Outcome::End(e) => {
                 end = e;
                 break;
             }
         }
+        emit(Event::RefreshReport { report: budget.report.clone() });
     }
+    budget.report.finished_at = Some(unix_now());
+    budget.report.end = Some(end.clone());
+    emit(Event::RefreshReport { report: budget.report });
     emit(Event::RunFinished { end: end.clone(), done, failed, waiting });
     Ok(end)
 }
 
+/// What one video's refresh works with: the run's collaborators and its clock.
+struct Visit<'a> {
+    store: &'a Store,
+    library: &'a Library,
+    sources: &'a dyn Sources,
+    config: &'a Config,
+    id: &'a VideoId,
+    why: Reason,
+    now: i64,
+}
+
+/// One video: read its files, ask YouTube, then either refresh what it answered ([`answered`]) or weigh a
+/// "gone" answer ([`gone_answer`]).
 fn one(
     store: &Store,
     library: &Library,
     sources: &dyn Sources,
     config: &Config,
-    id: &VideoId,
+    (id, why): (&VideoId, Reason),
     budget: &mut Budget,
     emit: &mut dyn FnMut(Event),
 ) -> Result<Outcome, JobError> {
-    let skip = |emit: &mut dyn FnMut(Event), error: String| {
-        emit(Event::Skipped { id: id.clone(), error });
-        Ok(Outcome::Skipped)
-    };
-    let Some((dir, stem)) = store.location(id)? else {
-        return skip(emit, "not in the index (run `tubekeep rebuild`?)".into());
-    };
-    let entry = match library.read_one(&dir, &stem) {
-        Ok((e, notes)) => {
-            for text in notes {
-                emit(Event::Note { id: id.clone(), text });
-            }
-            e
+    let v = Visit { store, library, sources, config, id, why, now: unix_now() };
+    let entry = match v.load(emit)? {
+        Ok(e) => e,
+        Err(error) => {
+            emit(Event::Skipped { id: id.clone(), error });
+            return Ok(Outcome::Skipped);
         }
-        Err(e) => return skip(emit, format!("its files could not be read: {e}")),
     };
     emit(Event::ItemStarted { id: id.clone(), title: entry.info.title.clone() });
-    let now = unix_now();
-
-    let limits = &config.settings.comments;
-    let deep = deep_comments_due(&entry, limits, now) && budget.deep > 0;
-    if deep {
-        budget.deep -= 1;
+    let gap = store.missing(id)?;
+    let (fetched, deep) = v.metadata(&entry, &gap, budget, emit);
+    match fetched {
+        Ok(probe) => v.answered(&entry, &gap, probe, deep, budget, emit),
+        Err(YtError::Unavailable(a)) => v.gone_answer(&entry, a, emit),
+        // Without cookies an age gate is how YouTube serves the video now: an availability like the others.
+        Err(YtError::NeedsCookies(CookieReason::AgeRestricted)) => v.gone_answer(&entry, Availability::AgeRestricted, emit),
+        Err(e) => Ok(match v.run_end(&e) {
+            Some(end) => Outcome::End(end),
+            // Nothing is written: the video stays due and the next run looks again.
+            None => {
+                emit(Event::Skipped { id: id.clone(), error: e.to_string() });
+                Outcome::Skipped
+            }
+        }),
     }
-    let pass = deep.then_some(CommentPass { limits, cap: limits.deep_max, known: entry.info.comment_count });
-    let mut fetched = sources.metadata(id, pass);
-    let mut deep_done = deep;
-    if deep && let Err(e) = &fetched {
+}
+
+impl Visit<'_> {
+    /// The video's files, as the index places them; `Err(why)` skips it.
+    fn load(&self, emit: &mut dyn FnMut(Event)) -> Result<Result<Entry, String>, JobError> {
+        let Some((dir, stem)) = self.store.location(self.id)? else {
+            return Ok(Err("not in the index (run `tubekeep rebuild`?)".into()));
+        };
+        Ok(match self.library.read_one(&dir, &stem) {
+            Ok((e, notes)) => {
+                for text in notes {
+                    emit(Event::Note { id: self.id.clone(), text });
+                }
+                Ok(e)
+            }
+            Err(e) => Err(format!("its files could not be read: {e}")),
+        })
+    }
+
+    /// How an error ends the whole run, if it does: a stop, a broken setup, a rate limit or no network.
+    fn run_end(&self, e: &YtError) -> Option<RunEnd> {
+        match e.retry() {
+            _ if matches!(e, YtError::Cancelled) => Some(RunEnd::Stopped),
+            Retry::FixSetup => Some(RunEnd::NeedsFix { message: e.to_string() }),
+            Retry::Backoff(d) | Retry::Offline(d) => {
+                Some(RunEnd::BackOff { until: self.now + i64::try_from(d.as_secs()).unwrap_or(0), message: e.to_string() })
+            }
+            Retry::Never | Retry::FixVideo | Retry::After(_) => None,
+        }
+    }
+
+    /// `yt-dlp -J`, with the deeper comment pass when it is due (or the comments are missing) and the night has
+    /// one left. `true` when the answer holds that pass's comments.
+    fn metadata(
+        &self,
+        entry: &Entry,
+        gap: &tubekeep_store::Missing,
+        budget: &mut Budget,
+        emit: &mut dyn FnMut(Event),
+    ) -> (Result<tubekeep_ytdlp::Probe, YtError>, bool) {
+        let limits = &self.config.settings.comments;
+        // A video whose comments are missing (refused at the download) gets the deeper pass now, whatever its age.
+        let deep = (deep_comments_due(entry, limits, self.now) || gap.comments) && budget.deep > 0;
+        if deep {
+            budget.deep -= 1;
+            budget.report.comment_passes += 1;
+        }
+        let pass = deep.then_some(CommentPass { limits, cap: limits.deep_max, known: entry.info.comment_count });
+        let fetched = self.sources.metadata(self.id, pass);
+        let Err(e) = &fetched else { return (fetched, deep) };
         // A comment problem must not cost the refresh: try again without comments, and the deep pass waits for
         // the next refresh. Rate limits, a missing setup, a stop and "gone" answers are not comment problems.
         let stops = matches!(e, YtError::Cancelled | YtError::Unavailable(_) | YtError::NeedsCookies(_))
             || matches!(e.retry(), Retry::FixSetup | Retry::Backoff(_) | Retry::Offline(_));
-        if !stops {
-            emit(Event::Note {
-                id: id.clone(),
-                text: format!("comment pass failed ({e}); metadata fetched without it, comments wait for the next refresh"),
-            });
-            fetched = sources.metadata(id, None);
-            deep_done = false;
+        if !deep || stops {
+            return (fetched, false);
         }
+        emit(Event::Note {
+            id: self.id.clone(),
+            text: format!("comment pass failed ({e}); metadata fetched without it, comments wait for the next refresh"),
+        });
+        (self.sources.metadata(self.id, None), false)
     }
-    let gone = match fetched {
-        Ok(mut probe) => {
-            let comments = probe.json.as_object_mut().and_then(|o| o.remove("comments"));
-            let thumbnail = match fetch_thumbnail(sources, &probe.json) {
-                Ok(t) => t,
-                Err(e) => {
-                    emit(Event::Note { id: id.clone(), text: format!("thumbnail not checked: {e}") });
-                    None
-                }
-            };
-            let fresh = Fresh::Metadata { json: &probe.json, thumbnail };
-            let mut refreshed = commit(store, library, &entry, fresh, now, emit)?;
-            if deep_done {
-                let fetched = tubekeep_files::comments::from_info(comments);
-                match library.merge_comments(&refreshed, fetched, now, &now_rfc3339()) {
-                    Ok((next, m)) => {
-                        store.upsert(&next)?;
-                        refreshed = next;
-                        emit(Event::Note {
-                            id: id.clone(),
-                            text: format!(
-                                "comments: deep pass brought {} ({} new, {} edited); {} kept from before were not reached this time; {} now kept",
-                                m.fetched,
-                                m.added,
-                                m.edited,
-                                m.unseen,
-                                m.before + m.added
-                            ),
-                        });
-                    }
-                    Err(e) => emit(Event::Note { id: id.clone(), text: format!("comments not merged: {e}") }),
-                }
-            }
-            let subtitles = if budget.subtitles > 0 {
-                budget.subtitles -= 1;
-                fetch_subtitles(store, library, sources, config, &refreshed, &probe)
-            } else {
-                Ok(None)
-            };
-            match subtitles {
-                Ok(Some((next, replaced))) => {
-                    if !replaced.is_empty() {
-                        emit(Event::Note {
-                            id: id.clone(),
-                            text: format!("subtitles changed on YouTube: {} (the old versions are kept)", replaced.join(", ")),
-                        });
-                    }
-                    refreshed = next;
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    let stop = e.retry();
-                    emit(Event::Note { id: id.clone(), text: format!("subtitles not fetched: {e}") });
-                    // YouTube refusing caption files (HTTP 429) refuses the next ones too: no more this run.
-                    if matches!(e, YtError::Subtitles(_)) {
-                        budget.subtitles = 0;
-                    }
-                    // A rate limit or a broken setup ends the run like any other call would.
-                    match stop {
-                        Retry::FixSetup => return Ok(Outcome::End(RunEnd::NeedsFix { message: e.to_string() })),
-                        Retry::Backoff(d) | Retry::Offline(d) => {
-                            let until = now + i64::try_from(d.as_secs()).unwrap_or(0);
-                            return Ok(Outcome::End(RunEnd::BackOff { until, message: e.to_string() }));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            if let Some(text) = refreshed_subtitles_note(&entry, &refreshed) {
+
+    /// YouTube served the video: metadata and thumbnail, then the deep comments, subtitles, SponsorBlock and RYD,
+    /// and what it still lacks.
+    fn answered(
+        &self,
+        entry: &Entry,
+        gap: &tubekeep_store::Missing,
+        mut probe: tubekeep_ytdlp::Probe,
+        deep: bool,
+        budget: &mut Budget,
+        emit: &mut dyn FnMut(Event),
+    ) -> Result<Outcome, JobError> {
+        let id = self.id;
+        let comments = probe.json.as_object_mut().and_then(|o| o.remove("comments"));
+        let thumbnail = fetch_thumbnail(self.sources, &probe.json).unwrap_or_else(|e| {
+            emit(Event::Note { id: id.clone(), text: format!("thumbnail not checked: {e}") });
+            None
+        });
+        let fresh = Fresh::Metadata { json: &probe.json, thumbnail };
+        let mut refreshed = commit(self.store, self.library, entry, fresh, self.now, emit)?;
+        if deep {
+            refreshed = self.merge_comments(refreshed, comments, emit)?;
+        }
+        let plan = DownloadPlan::new(&probe.info, self.config.settings.clone());
+        let wanted = plan.wanted_tracks();
+        let tried = match self.subtitles(&mut refreshed, &probe, plan, budget, emit) {
+            Ok(tried) => tried,
+            Err(end) => return Ok(Outcome::End(end)),
+        };
+        let before: Vec<String> = entry.subtitles.iter().map(tubekeep_files::SubtitleFile::label).collect();
+        budget.report.tracks_added +=
+            u32::try_from(refreshed.subtitles.iter().filter(|t| !before.contains(&t.label())).count()).unwrap_or(u32::MAX);
+        if let Some(text) = refreshed_subtitles_note(entry, &refreshed) {
+            emit(Event::Note { id: id.clone(), text });
+        }
+        if self.config.community {
+            for text in community(self.store, self.library, self.sources, &refreshed)? {
                 emit(Event::Note { id: id.clone(), text });
             }
-            if config.community {
-                for text in community(store, library, sources, &refreshed)? {
-                    emit(Event::Note { id: id.clone(), text });
+        }
+        // A gap this visit tried to fill goes to the back of its lane; one YouTube just refused is a failure,
+        // so it waits in the soon lane; anything else keeps its lane (a new one: slow).
+        let turn = if tried.asked || deep { tubekeep_store::Turn::Back } else { tubekeep_store::Turn::Keep };
+        let lane = if tried.refused { tubekeep_store::Lane::Soon } else { tubekeep_store::Lane::Slow };
+        let left = crate::record_missing(self.store, &refreshed, &wanted, &self.config.settings.comments, turn, lane)?;
+        if !gap.is_empty() && left.is_empty() {
+            budget.report.gaps_filled += 1;
+            emit(Event::Note { id: id.clone(), text: "nothing missing any more (subtitles and comments as the settings want)".into() });
+        }
+        Ok(Outcome::Done)
+    }
+
+    /// The deep pass's comments, merged into what was kept.
+    fn merge_comments(&self, entry: Entry, comments: Option<serde_json::Value>, emit: &mut dyn FnMut(Event)) -> Result<Entry, JobError> {
+        let fetched = tubekeep_files::comments::from_info(comments);
+        match self.library.merge_comments(&entry, fetched, self.now, &now_rfc3339()) {
+            Ok((next, m)) => {
+                self.store.upsert(&next)?;
+                emit(Event::Note {
+                    id: self.id.clone(),
+                    text: format!(
+                        "comments: deep pass brought {} ({} new, {} edited); {} kept from before were not reached this time; {} now kept",
+                        m.fetched,
+                        m.added,
+                        m.edited,
+                        m.unseen,
+                        m.before + m.added
+                    ),
+                });
+                Ok(next)
+            }
+            Err(e) => {
+                emit(Event::Note { id: self.id.clone(), text: format!("comments not merged: {e}") });
+                Ok(entry)
+            }
+        }
+    }
+
+    /// The subtitle step: asks YouTube only for tracks worth asking ([`subtitle_plan`]) and only while the night
+    /// has fetches left. Machine translations not stored yet are asked for only when the video is here for its
+    /// gap or because someone asked; otherwise they wait for their lane. `Err` ends the run.
+    fn subtitles(
+        &self,
+        entry: &mut Entry,
+        probe: &tubekeep_ytdlp::Probe,
+        plan: DownloadPlan,
+        budget: &mut Budget,
+        emit: &mut dyn FnMut(Event),
+    ) -> Result<Tried, RunEnd> {
+        let translations = matches!(self.why, Reason::Missing | Reason::Slow | Reason::Queued | Reason::Asked);
+        let Some(plan) = subtitle_plan(plan, entry, translations) else { return Ok(Tried::default()) };
+        if budget.subtitles == 0 {
+            return Ok(Tried::default());
+        }
+        budget.subtitles -= 1;
+        budget.report.subtitle_fetches += 1;
+        match fetch_subtitles(self.store, self.library, self.sources, self.config, entry, probe, plan) {
+            Ok(Some((next, replaced))) => {
+                budget.report.tracks_changed += u32::try_from(replaced.len()).unwrap_or(u32::MAX);
+                if !replaced.is_empty() {
+                    emit(Event::Note {
+                        id: self.id.clone(),
+                        text: format!("subtitles changed on YouTube: {} (the old versions are kept)", replaced.join(", ")),
+                    });
+                }
+                *entry = next;
+                Ok(Tried { asked: true, refused: false })
+            }
+            Ok(None) => Ok(Tried { asked: true, refused: false }),
+            Err(e) => {
+                emit(Event::Note { id: self.id.clone(), text: format!("subtitles not fetched: {e}") });
+                // YouTube refusing caption files (HTTP 429) refuses the next ones too: no more this run.
+                let refused = matches!(e, YtError::Subtitles(_));
+                if refused {
+                    budget.subtitles = 0;
+                    budget.report.subtitles_refused = true;
+                }
+                // A rate limit or a broken setup ends the run like any other call would.
+                match self.run_end(&e) {
+                    Some(end) if !matches!(e, YtError::Cancelled) => Err(end),
+                    _ => Ok(Tried { asked: true, refused }),
                 }
             }
+        }
+    }
+
+    /// YouTube says the video is gone: the same answer as the index's is a check; a new one waits a day for its
+    /// second look before it is believed.
+    fn gone_answer(&self, entry: &Entry, gone: Availability, emit: &mut dyn FnMut(Event)) -> Result<Outcome, JobError> {
+        let (store, id, now) = (self.store, self.id, self.now);
+        if gone == entry.availability() {
+            store.refresh_checked(id, now)?;
+            emit(Event::Refreshed { id: id.clone(), changed: Vec::new() });
             return Ok(Outcome::Done);
         }
-        Err(YtError::Unavailable(a)) => a,
-        // Without cookies an age gate is how YouTube serves the video now: an availability like the others.
-        Err(YtError::NeedsCookies(CookieReason::AgeRestricted)) => Availability::AgeRestricted,
-        Err(e) => {
-            return match e.retry() {
-                _ if matches!(e, YtError::Cancelled) => Ok(Outcome::End(RunEnd::Stopped)),
-                Retry::FixSetup => Ok(Outcome::End(RunEnd::NeedsFix { message: e.to_string() })),
-                Retry::Backoff(d) | Retry::Offline(d) => {
-                    let until = now + i64::try_from(d.as_secs()).unwrap_or(0);
-                    Ok(Outcome::End(RunEnd::BackOff { until, message: e.to_string() }))
-                }
-                // Nothing is written: the video stays due and the next run looks again.
-                Retry::Never | Retry::FixVideo | Retry::After(_) => skip(emit, e.to_string()),
-            };
+        let recheck = i64::try_from(self.config.refresh.recheck.as_secs()).unwrap_or(0);
+        let confirmed = store
+            .refresh_candidates()?
+            .into_iter()
+            .find(|c| &c.id == id)
+            .and_then(|c| c.suspect)
+            .is_some_and(|s| s.availability == gone && now >= s.since + recheck);
+        if !confirmed {
+            store.refresh_suspect(id, Suspect { availability: gone, since: now })?;
+            emit(Event::Suspect { id: id.clone(), availability: gone, recheck_after: now + recheck });
+            return Ok(Outcome::Waiting);
         }
-    };
-
-    if gone == entry.availability() {
-        store.refresh_checked(id, now)?;
-        emit(Event::Refreshed { id: id.clone(), changed: Vec::new() });
-        return Ok(Outcome::Done);
+        commit(store, self.library, entry, Fresh::Gone(gone), now, emit)?;
+        Ok(Outcome::Done)
     }
-    let recheck = i64::try_from(config.refresh.recheck.as_secs()).unwrap_or(0);
-    let confirmed = store
-        .refresh_candidates()?
-        .into_iter()
-        .find(|c| &c.id == id)
-        .and_then(|c| c.suspect)
-        .is_some_and(|s| s.availability == gone && now >= s.since + recheck);
-    if !confirmed {
-        store.refresh_suspect(id, Suspect { availability: gone, since: now })?;
-        emit(Event::Suspect { id: id.clone(), availability: gone, recheck_after: now + recheck });
-        return Ok(Outcome::Waiting);
-    }
-    commit(store, library, &entry, Fresh::Gone(gone), now, emit)?;
-    Ok(Outcome::Done)
 }
 
-/// Every subtitle track the settings want that YouTube serves for the video, fetched from the refresh's own
-/// JSON (no second page load): tracks the video lacks are added, tracks YouTube changed replace the stored
-/// ones, whose old versions are kept. `Some((entry, replaced labels))` when anything was written.
+/// What the subtitle step did with YouTube.
+#[derive(Default)]
+struct Tried {
+    /// It asked for tracks.
+    asked: bool,
+    /// YouTube refused the caption files.
+    refused: bool,
+}
+
+/// The tracks of `plan` worth asking YouTube for at a refresh, `None` when there are none: every track written by
+/// people and every automatic track, except machine translations already stored (they follow the original
+/// automatic track, which is asked for), machine translations not stored unless `translations`, and live chat
+/// (fetched with the download only).
+fn subtitle_plan(mut plan: DownloadPlan, entry: &Entry, translations: bool) -> Option<DownloadPlan> {
+    plan.manual_langs.retain(|l| l != "live_chat");
+    let stored: Vec<String> = entry.subtitles.iter().map(tubekeep_files::SubtitleFile::label).collect();
+    let translated = std::mem::take(&mut plan.translated_langs);
+    plan.auto_langs.retain(|l| !translated.contains(l) || (translations && !stored.contains(&format!("{l}.auto"))));
+    (!plan.manual_langs.is_empty() || !plan.auto_langs.is_empty()).then_some(plan)
+}
+
+/// `plan`'s tracks ([`subtitle_plan`]), fetched from the refresh's own JSON (no second page load): tracks the video
+/// lacks are added, tracks YouTube changed replace the stored ones, whose old versions are kept.
+/// `Some((entry, replaced labels))` when anything was written.
 fn fetch_subtitles(
     store: &Store,
     library: &Library,
@@ -382,12 +634,8 @@ fn fetch_subtitles(
     config: &Config,
     entry: &Entry,
     probe: &tubekeep_ytdlp::Probe,
+    mut plan: DownloadPlan,
 ) -> Result<Option<(Entry, Vec<String>)>, YtError> {
-    let mut plan = DownloadPlan::new(&probe.info, config.settings.clone());
-    plan.manual_langs.retain(|l| l != "live_chat");
-    if plan.manual_langs.is_empty() && plan.auto_langs.is_empty() {
-        return Ok(None);
-    }
     let work = config.work_root.join(probe.info.id.as_str());
     let saved = work.join(format!("{}.{}", probe.info.id, tubekeep_files::PROBE_JSON));
     std::fs::create_dir_all(&work)
@@ -479,6 +727,9 @@ mod tests {
             checked_at: checked,
             suspect: None,
             availability: Availability::Public,
+            missing_since: None,
+            missing_slow: false,
+            asked_at: None,
         }
     }
 
@@ -521,6 +772,33 @@ mod tests {
         c[3].suspect = Some(Suspect { availability: Availability::Private, since: now });
         assert!(!due(&c, now + 3600, &s).iter().any(|(i, _)| i.as_str() == "ddddddddddd"));
         assert_eq!(due(&c, now + 21 * 3600, &s)[0], ("ddddddddddd".parse().expect("id"), Reason::Recheck));
+    }
+
+    #[test]
+    fn gaps_come_after_the_ladder_oldest_first_within_the_subtitle_budget() {
+        let s = Schedule { subtitles_per_night: 3, ..Schedule::default() };
+        let now = at("2027-01-10T12:00:00Z");
+        let quiet = |id: &str, since: Option<i64>| {
+            let mut c = cand(id, "2010-01-01", "2026-12-01T00:00:00Z", Some(now - 10 * DAY));
+            c.missing_since = since;
+            c
+        };
+        let cands = vec![
+            cand("lllllllllll", "2027-01-09", "2027-01-09T20:00:00Z", None), // ladder +1 d: one of the 3
+            quiet("mmmmmmmmmm2", Some(now - DAY)),
+            quiet("mmmmmmmmmm1", Some(now - 5 * DAY)),
+            quiet("mmmmmmmmmm3", Some(now - 3600)), // beyond the budget: tomorrow
+            quiet("nnnnnnnnnnn", None),             // nothing missing, checked lately: not due
+        ];
+        let ids: Vec<(String, Reason)> = due(&cands, now, &s).into_iter().map(|(i, r)| (i.to_string(), r)).collect();
+        assert_eq!(
+            ids,
+            [
+                ("lllllllllll".to_owned(), Reason::Ladder { days: 1 }),
+                ("mmmmmmmmmm1".to_owned(), Reason::Missing),
+                ("mmmmmmmmmm2".to_owned(), Reason::Missing),
+            ]
+        );
     }
 
     #[test]

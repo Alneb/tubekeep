@@ -75,7 +75,7 @@ fn put_items(tx: &Transaction<'_>, id: &str, items: &[(String, String, Option<St
 impl Store {
     /// Indexes a YouTube playlist file (replacing what the index had for it).
     pub fn playlist_put_youtube(&self, p: &Playlist) -> Result<(), StoreError> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         tx.execute(
             "INSERT INTO playlists (id, kind, owner, title, description, channel_id, channel_name, updated_at)
              VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7)
@@ -184,7 +184,7 @@ impl Store {
         if !self.own(user, id)? {
             return Ok(false);
         }
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         tx.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [id])?;
         tx.execute("DELETE FROM playlists WHERE id = ?1", [id])?;
         tx.commit()?;
@@ -202,7 +202,7 @@ impl Store {
             let d = self.video(v)?.ok_or_else(|| StoreError::NoSuchVideo(v.to_string()))?;
             items.push((v.to_string(), d.row.title, Some(d.row.channel_name)));
         }
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         put_items(&tx, id, &items)?;
         tx.execute("UPDATE playlists SET updated_at = ?2 WHERE id = ?1", params![id, now])?;
         tx.commit()?;
@@ -252,7 +252,7 @@ impl Store {
                     ))
                 })
                 .collect();
-            let tx = self.db.unchecked_transaction()?;
+            let tx = self.write_tx()?;
             tx.execute(
                 "INSERT INTO playlists (id, kind, owner, title, description, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![id, USER, owner, title, f("description").unwrap_or(""), at],

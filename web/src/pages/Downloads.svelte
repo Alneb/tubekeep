@@ -1,6 +1,7 @@
 <script>
   // Add videos, watch the runner, and work the queue. Everyone may add and look; administrators run, retry and remove.
   import { del, get, post } from "../lib/api.js";
+  import Schedule from "../lib/Schedule.svelte";
   import { session } from "../lib/session.svelte.js";
   import { tasks, trouble } from "../lib/tasks.svelte.js";
   import { route } from "../lib/router.svelte.js";
@@ -155,6 +156,7 @@
   {:else}
     <div class="tk-sub">Nothing is running.{st?.blocked_until ? ` YouTube asked us to slow down: paused until ${new Date(st.blocked_until * 1000).toLocaleTimeString()}.` : ""}{st?.run && st?.last_end_task === "download" ? ` ${runText(st.run, false)}.` : ""}
       {#if admin && st?.blocked_until}<button class="tk-btn" title="End the pause now: the next run asks YouTube again (a new refusal starts a new pause). New cookies end it too." onclick={() => act(() => del("/tasks/holdoff"))}>Try now anyway</button>{/if}</div>
+    <Schedule compact />
   {/if}
   {#if st?.recent?.length}
     <details class="tk-recent" open={!st?.current}>
@@ -225,6 +227,7 @@
       <div class="what">
         <div class="tk-title" title={q.title || q.id}>{q.title || q.id}</div>
         {#if q.channel_name}<div class="tk-sub">{q.channel_name}</div>{/if}
+        {#if q.replace_height}<div class="tk-sub">kept already: only its file is downloaded again, at most {q.replace_height}p (everything else stays)</div>{/if}
         <div class="tk-sub">added {ago(q.added_at)}{q.added_by ? ` by ${q.added_by}` : ""}{q.attempts ? ` · ${q.attempts} attempts` : ""}</div>
         {#if q.message}<div class="tk-sub msg" title={q.message}>{q.message}</div>{/if}
       </div>
@@ -232,7 +235,7 @@
         <div class="acts">
           {#if current?.id !== q.id}<button class="tk-btn" title="Download this one now: first in line, any wait cleared, the runner started (a run already going takes it next)" onclick={() => act(async () => { const r = await post(`/queue/${q.id}/now`); if (r?.run_refused) throw new Error(`First in line, but not started: ${r.run_refused}`); })}><Icon name="download" size={14} />Now</button>{/if}
           {#if q.state === "failed" || q.state === "ignored"}<button class="tk-btn" onclick={() => act(() => post(`/queue/${q.id}/retry`))}>Retry</button>{/if}
-          {#if q.state === "pending" || q.state === "priority"}<button class="tk-btn" title="Never download it (a scan does not queue it again)" onclick={() => act(() => post(`/queue/${q.id}/ignore`))}>Ignore</button>{/if}
+          {#if (q.state === "pending" || q.state === "priority") && !q.replace_height}<button class="tk-btn" title="Never download it (a scan does not queue it again)" onclick={() => act(() => post(`/queue/${q.id}/ignore`))}>Ignore</button>{/if}
           <button class="tk-icon-btn" aria-label="Remove from the queue" title="Remove from the queue" onclick={() => act(() => del(`/queue/${q.id}`))}><Icon name="trash" size={16} /></button>
         </div>
       {/if}

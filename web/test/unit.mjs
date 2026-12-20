@@ -248,3 +248,41 @@ test("a comment's spoiler gap hides what follows; short gaps shrink to one line"
   assert.deepEqual(spoiler("\n\n\n\n\nonly after"), { shown: "only after", hidden: "" }, "nothing above: nothing to hide");
   assert.deepEqual(spoiler(""), { shown: "", hidden: "" });
 });
+
+test("the refresh in words: groups, how it ended, when the next runs", async () => {
+  const { doneText, endText, groupsText, groupTotal, whenText } = await import("../src/lib/refresh.js");
+  const g = { recheck: 0, still_gone: 0, ladder: 3, missing: 40, oldest: 0, asked: 0 };
+  assert.equal(groupTotal(g), 43);
+  assert.equal(groupsText(g), "3 young videos (1, 7, 30 days after publication) · 40 videos lacking subtitles or comments");
+  assert.equal(groupsText({}), "nothing");
+  assert.equal(endText({ reason: "drained" }, true), "finished; YouTube refused caption files, so the rest of tonight's subtitles wait for tomorrow");
+  assert.equal(endText({ reason: "needs_fix", message: "add cookies" }, false), "stopped: add cookies");
+  assert.equal(endText(null, false), "running");
+  const r = { due: g, looked_at: { ...g, missing: 10 }, changed: 2, tracks_added: 25, tracks_changed: 0, comment_passes: 1, gaps_filled: 9, suspects: 0, skipped: 1 };
+  assert.equal(doneText(r), "13 of 43 looked at · 2 changed on YouTube · 25 subtitle tracks added · 1 comment passes · 9 videos complete now · 1 without an answer");
+  const now = new Date(2026, 11, 20, 14, 30).getTime();
+  assert.equal(whenText(now / 1000 + 30, now), "now");
+  assert.equal(whenText(now / 1000 + 25 * 60, now), "in 25 min");
+  assert.match(whenText(new Date(2026, 11, 21, 3, 0).getTime() / 1000, now), /^tomorrow 03:00$/);
+  assert.equal(whenText(null, now), null);
+});
+
+test("a refresh report event updates the status live", async () => {
+  const { apply } = await import("../src/lib/progress.js");
+  const st = { current: null };
+  assert.equal(apply(st, { event: "refresh_report", report: { started_at: 1, due: { ladder: 2, asked: 0 } } }), true);
+  assert.equal(st.refresh.started_at, 1);
+  apply(st, { event: "refresh_report", report: { started_at: 2, due: { asked: 1 } } });
+  assert.equal(st.refresh.started_at, 1, "a refresh asked for by hand keeps the scheduled one's numbers");
+});
+
+test("a background job's time left comes from its pace since its run began", async () => {
+  const { etaText } = await import("../src/lib/refresh.js");
+  const now = Date.parse("2026-12-20T12:00:00Z");
+  const job = { state: "resting", started_at: "2026-12-20T10:00:00Z", done: 100, total: 400 };
+  assert.equal(etaText(job, now), "about 6 h left at this pace");
+  assert.equal(etaText({ ...job, started_at: "2026-12-20T11:59:30Z" }, now), null, "too early to tell");
+  assert.equal(etaText({ ...job, state: "idle" }, now), null);
+  assert.equal(etaText({ ...job, done: 400 }, now), null, "done");
+  assert.equal(etaText({ ...job, done: 390 }, now), "about 3 min left at this pace");
+});

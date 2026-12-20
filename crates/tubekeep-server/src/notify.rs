@@ -60,16 +60,23 @@ pub fn after_task(n: &NotifySettings, kind: TaskKind, end: Option<&RunEnd>, coun
     }
 }
 
-/// Runs `apprise -t <title> -b <body> <url>…` on a thread of its own.
+/// Runs `apprise -v -t <title> -b <body> <url>…` on a thread of its own; a failure is tried once more a minute
+/// later (the apprise server restarting, a timeout upstream), then reported with what apprise said (`-v`: without
+/// it apprise prints nothing on a failure, and the log only had the exit status).
 pub fn send(urls: Vec<String>, title: String, body: String) {
     let spawned = std::thread::Builder::new().name("tubekeep-notify".into()).spawn(move || {
-        let out = Command::new("apprise").arg("-t").arg(&title).arg("-b").arg(&body).args(&urls).stdin(Stdio::null()).output();
+        let run = || Command::new("apprise").arg("-v").arg("-t").arg(&title).arg("-b").arg(&body).args(&urls).stdin(Stdio::null()).output();
+        let mut out = run();
+        if matches!(&out, Ok(o) if !o.status.success()) {
+            std::thread::sleep(RETRY_AFTER);
+            out = run();
+        }
         match out {
             Ok(o) if o.status.success() => eprintln!("[notify] sent: {title}"),
             Ok(o) => tubekeep_core::problems::report(
                 "notify",
-                format!("apprise failed ({}) sending {title:?}", o.status),
-                String::from_utf8_lossy(&o.stderr).lines().map(str::to_owned).collect(),
+                format!("apprise failed twice ({}) sending {title:?}", o.status),
+                said(&o.stdout, &o.stderr),
             ),
             Err(e) => tubekeep_core::problems::report(
                 "notify",
@@ -83,9 +90,31 @@ pub fn send(urls: Vec<String>, title: String, body: String) {
     }
 }
 
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// What apprise printed: the last 10 lines (the reason comes at the end).
+fn said(stdout: &[u8], stderr: &[u8]) -> Vec<String> {
+    let text = format!("{}\n{}", String::from_utf8_lossy(stderr), String::from_utf8_lossy(stdout));
+    let lines: Vec<String> = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
+    let from = lines.len().saturating_sub(10);
+    let mut kept = lines[from..].to_vec();
+    if kept.is_empty() {
+        kept.push("apprise printed nothing".into());
+    }
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_apprise_said_is_kept_short() {
+        let err: String = (1..=15).map(|i| format!("line {i}\n")).collect();
+        let kept = said(b"", err.as_bytes());
+        assert_eq!((kept.len(), kept[0].as_str(), kept[9].as_str()), (10, "line 6", "line 15"));
+        assert_eq!(said(b"", b"  \n"), ["apprise printed nothing"]);
+    }
 
     #[test]
     fn messages_follow_the_settings() {

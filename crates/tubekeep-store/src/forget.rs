@@ -11,7 +11,7 @@ impl Store {
     /// back as ignored, so adding the video again is refused until someone retries it. `false` when the
     /// video was not in the library (nothing is changed then).
     pub fn video_delete(&self, id: &VideoId, ignore: Option<&QueueItem>) -> Result<bool, StoreError> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let n = tx.execute("DELETE FROM videos WHERE id = ?1", [id.as_str()])?;
         if n == 0 {
             return Ok(false);
@@ -25,6 +25,10 @@ impl Store {
             "later WHERE video_id",
             "jellyfin_sync WHERE video_id",
             "queue WHERE video_id",
+            "media_info WHERE video_id",
+            "file_conform WHERE video_id",
+            "wanted_missing WHERE video_id",
+            "refresh_asked WHERE video_id",
         ] {
             tx.execute(&format!("DELETE FROM {table} = ?1"), [id.as_str()])?;
         }

@@ -62,7 +62,7 @@ impl Store {
 
     /// Replaces the password and signs the account out everywhere; `false` when there is no such account.
     pub fn user_set_password(&self, name: &str, password_hash: &str) -> Result<bool, StoreError> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let n = tx.execute("UPDATE users SET password = ?2 WHERE name = ?1", params![name, password_hash])?;
         tx.execute("DELETE FROM sessions WHERE user = ?1", [name])?;
         tx.commit()?;
@@ -75,7 +75,7 @@ impl Store {
 
     /// Deletes an account, its sessions and its API tokens (watch progress stays: it is keyed by name).
     pub fn user_remove(&self, name: &str) -> Result<bool, StoreError> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         let n = tx.execute("DELETE FROM users WHERE name = ?1", [name])?;
         tx.execute("DELETE FROM api_tokens WHERE user = ?1", [name])?;
         tx.commit()?;

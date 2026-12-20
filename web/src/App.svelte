@@ -25,6 +25,7 @@
   import Share from "./pages/Share.svelte";
   import Problems from "./pages/Problems.svelte";
   import Background from "./pages/Background.svelte";
+  import Statistics from "./pages/Statistics.svelte";
 
   loadSession();
   const signedIn = $derived(session.ready && session.me && !session.signedOut);
@@ -86,6 +87,7 @@
     if (p === "/share") return [Share, {}];
     if (p === "/problems") return [Problems, {}];
     if (p === "/background") return [Background, {}];
+    if (p === "/statistics") return [Statistics, {}];
     return [null, {}];
   });
 
@@ -100,6 +102,7 @@
     ["gone", "Gone from YouTube", "/gone", stats?.gone || null, "Gone"],
     ["download", "Downloads", "/downloads", stats ? stats.queue_pending + stats.queue_failed || null : null],
     ["tasks", "Background", "/background", null, "Jobs"],
+    ["sliders", "Statistics", "/statistics", null, "Stats"],
     ["settings", "Settings", "/settings", null],
   ]);
   const here = (href) => (href === "/" ? route.path === "/" : route.path.startsWith(href));

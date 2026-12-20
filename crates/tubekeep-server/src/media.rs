@@ -66,27 +66,38 @@ pub async fn media(State(app): State<Arc<App>>, _: User, Path(id): Path<String>,
     send(inside(&app, &rel)?, req).await
 }
 
-/// `GET /api/v1/videos/<id>/file`: what the media file holds (container, size, codecs, what is bundled), read by
-/// ffprobe from the file itself when asked (the watch page's "File" panel), so it is true after a rewrite too.
-pub async fn file_info(
-    State(app): State<Arc<App>>,
-    _: User,
-    Path(id): Path<String>,
-) -> Result<axum::Json<tubekeep_files::mediainfo::MediaInfo>, ApiError> {
+/// `GET /api/v1/videos/<id>/file`: what the media file holds (container, size, codecs, what is bundled): the
+/// reading kept in the index when it is of this very file (path and size), else ffprobe now (and kept), so it is
+/// true after a rewrite too.
+pub async fn file_info(State(app): State<Arc<App>>, _: User, Path(id): Path<String>) -> Result<Response, ApiError> {
     let id = video_id(&id)?;
+    let key = id.clone();
     let rel = app
-        .db(move |s| Ok(s.video(&id)?.and_then(|d| d.row.media)))
+        .db(move |s| Ok(s.video(&key)?.and_then(|d| d.row.media)))
         .await?
         .ok_or_else(|| ApiError::not_found("no media for this video"))?;
     let path = inside(&app, &rel)?;
     if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
         return Err(ApiError::not_found("the file is missing from the library"));
     }
-    tokio::task::spawn_blocking(move || tubekeep_files::mediainfo::read(&path))
-        .await
-        .map_err(|e| ApiError::internal(format!("file task: {e}")))?
-        .map(axum::Json)
-        .map_err(ApiError::internal)
+    // The kept reading when it is of this file; else ffprobe without holding a connection, then kept.
+    let root = app.library.root.clone();
+    let size = tubekeep_jobs::media_size(&root, &rel).map_err(ApiError::internal)?;
+    let (key, at) = (id.clone(), rel.clone());
+    let kept = app.db(move |s| Ok(tubekeep_jobs::media_info_kept(s, &key, &at, size))).await?;
+    let json = match kept {
+        Some(json) => json,
+        None => {
+            let (row, sum) = tokio::task::spawn_blocking(move || tubekeep_jobs::media_info_read(&root, &rel, size))
+                .await
+                .map_err(|e| ApiError::internal(format!("file task: {e}")))?
+                .map_err(ApiError::internal)?;
+            let json = row.info.clone();
+            app.db(move |s| s.media_info_put(&id, &row, &sum, &tubekeep_files::now_rfc3339())).await?;
+            json
+        }
+    };
+    Ok(([(axum::http::header::CONTENT_TYPE, "application/json")], json).into_response())
 }
 
 #[derive(serde::Deserialize)]
@@ -122,7 +133,13 @@ pub async fn thumb(
     req: Request,
 ) -> Result<Response, ApiError> {
     let id = video_id(&id)?;
-    let width = q.w.map(Width::parse).transpose()?;
+    let path = thumb_file(&app, id, q.w).await?;
+    send(path, req).await.map(cached)
+}
+
+/// The thumbnail of `id`: the file yt-dlp wrote, or its small copy `w` pixels wide (made now if missing).
+pub(crate) async fn thumb_file(app: &Arc<App>, id: tubekeep_core::VideoId, w: Option<u32>) -> Result<PathBuf, ApiError> {
+    let width = w.map(Width::parse).transpose()?;
     let key = id.clone();
     // One small query (where the files are), not the whole video: a grid asks for dozens of these at once.
     let rel = app
@@ -130,8 +147,8 @@ pub async fn thumb(
         .await?
         .map(|(dir, stem)| format!("{dir}/{stem}{}", tubekeep_files::names::THUMB_SUFFIX))
         .ok_or_else(|| ApiError::not_found("no such video"))?;
-    let original = inside(&app, &rel)?;
-    let path = match width {
+    let original = inside(app, &rel)?;
+    Ok(match width {
         None => original,
         Some(w) => {
             let copy = thumb_copy(&app.library, id.as_str(), w);
@@ -139,8 +156,7 @@ pub async fn thumb(
                 .await
                 .map_err(|e| ApiError::internal(format!("thumbnail task: {e}")))?
         }
-    };
-    send(path, req).await.map(cached)
+    })
 }
 
 /// Where the small copy of a video's thumbnail is kept.

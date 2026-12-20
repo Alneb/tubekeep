@@ -58,6 +58,17 @@ struct Fake {
     spanish: bool,
     /// The subtitle languages each download asked for, in order.
     download_langs: RefCell<Vec<Vec<String>>>,
+    /// The `-S` order of each download.
+    download_sorts: RefCell<Vec<String>>,
+    /// The probe says the video is in English with automatic captions: `en-orig` and YouTube's German translation.
+    captions: bool,
+}
+
+/// The JSON of an English video whose automatic captions are the original and a German machine translation.
+fn with_captions(mut json: serde_json::Value) -> serde_json::Value {
+    json["language"] = serde_json::json!("en");
+    json["automatic_captions"] = serde_json::json!({"en-orig": [{"ext": "json3"}], "de": [{"ext": "json3"}]});
+    json
 }
 
 impl Fake {
@@ -97,6 +108,9 @@ impl Sources for Fake {
         }
         let live = if self.live.iter().any(|l| l == id.as_str()) { "is_upcoming" } else { "not_live" };
         let mut json = info_json(id.as_str(), live);
+        if self.captions {
+            json = with_captions(json);
+        }
         if self.spanish {
             json["subtitles"] = serde_json::json!({"es": [{"ext": "json3", "url": "https://www.youtube.com/api/timedtext?lang=es"}]});
         }
@@ -116,6 +130,7 @@ impl Sources for Fake {
         assert!(saved.is_file() && saved.starts_with(work), "{}", saved.display());
         self.downloads.borrow_mut().push(id.clone());
         self.download_langs.borrow_mut().push(plan.manual_langs.iter().chain(&plan.auto_langs).cloned().collect());
+        self.download_sorts.borrow_mut().push(plan.settings.format_sort.clone());
         std::fs::create_dir_all(work).map_err(|e| YtError::Io(e.to_string()))?;
         let w = |name: &str, body: &[u8]| std::fs::write(work.join(format!("{id}.{name}")), body).map_err(|e| YtError::Io(e.to_string()));
         w("f137.mp4.part", b"half")?;
@@ -142,7 +157,8 @@ impl Sources for Fake {
         });
         std::fs::remove_file(work.join(format!("{id}.f137.mp4.part"))).map_err(|e| YtError::Io(e.to_string()))?;
         w("mkv", b"video")?;
-        w("info.json", info_json(&id, "not_live").to_string().as_bytes())?;
+        let saved = if self.captions { with_captions(info_json(&id, "not_live")) } else { info_json(&id, "not_live") };
+        w("info.json", saved.to_string().as_bytes())?;
         w("jpg", b"jpeg")?;
         on_progress(Progress {
             status: "finished".into(),
@@ -254,8 +270,12 @@ impl World {
     }
 
     fn refresh(&self, fake: &Fake, ids: &[&str]) -> (RunEnd, Vec<Event>) {
+        self.refresh_as(fake, ids, Reason::Asked)
+    }
+
+    fn refresh_as(&self, fake: &Fake, ids: &[&str], why: Reason) -> (RunEnd, Vec<Event>) {
         let mut events = Vec::new();
-        let ids: Vec<VideoId> = ids.iter().map(|i| vid(i)).collect();
+        let ids: Vec<(VideoId, Reason)> = ids.iter().map(|i| (vid(i), why)).collect();
         let end = refresh(&self.store(), &Library::new(&self.root), fake, &self.config, &Stop::new(), &ids, &mut |e| events.push(e))
             .expect("refresh");
         (end, events)
@@ -614,19 +634,20 @@ fn a_refresh_fetches_the_subtitles_again_and_keeps_the_old_versions() {
     assert!(w.root.join(&dir).join(format!("{stem}.en.srt")).is_file() && w.root.join(&dir).join(format!("{stem}.de.auto.vtt")).is_file());
     assert!(!w.config.work_root.join(A).exists(), "the scratch goes");
 
-    // All there now: the next refresh asks again, and the same tracks change nothing.
+    // All there now: the next refresh asks again for the tracks that change (not the stored machine
+    // translation: it follows the original track), and the same tracks change nothing.
     let fake = Fake::default().answer(A, answer());
     w.refresh(&fake, &[A]);
-    assert_eq!(fake.sub_calls.borrow().len(), 1, "asked again");
+    assert_eq!(*fake.sub_calls.borrow(), [(vec!["en".to_owned()], vec![])], "en asked again, de.auto not");
     assert!(w.store().history(&vid(A)).expect("history").iter().all(|h| h.changes.subtitles.is_none()));
 
     // YouTube edited them: the new versions replace the stored ones, the old ones are kept and named.
     let fake = Fake { sub_text: Some("hello, edited"), ..Fake::default() }.answer(A, answer());
     let (_, events) = w.refresh(&fake, &[A]);
     assert!(
-        events.iter().any(
-            |e| matches!(e, Event::Note { text, .. } if text == "subtitles changed on YouTube: de.auto, en (the old versions are kept)")
-        ),
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Note { text, .. } if text == "subtitles changed on YouTube: en (the old versions are kept)")),
         "{events:?}"
     );
     let dir = w.root.join(&dir);
@@ -635,7 +656,7 @@ fn a_refresh_fetches_the_subtitles_again_and_keeps_the_old_versions() {
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .filter(|n| n.contains(".was-") && n.ends_with(".json3.zst"))
         .collect();
-    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert_eq!(kept.len(), 1, "{kept:?}");
     assert!(std::fs::read_to_string(dir.join(format!("{stem}.en.srt"))).expect("srt").contains("hello, edited"));
     let (entry, _) = Library::new(&w.root).read_one(&dir.file_name().expect("name").to_string_lossy(), &stem).expect("entry");
     assert_eq!(entry.subtitles.len(), 2, "the kept versions are not tracks: {:?}", entry.subtitles);
@@ -662,8 +683,8 @@ fn a_refresh_rations_subtitles_and_deep_comment_passes() {
         Ok(j)
     };
     let fake = Fake::default().answer(A, answer(A)).answer(B, answer(B));
-    w.refresh(&fake, &[A, B]);
-    assert_eq!(fake.sub_calls.borrow().len(), 1, "one subtitle fetch per night");
+    w.refresh_as(&fake, &[A, B], Reason::Oldest);
+    assert_eq!(fake.sub_calls.borrow().len(), 1, "one subtitle fetch per night (videos asked for by hand bring their own)");
     let deep = fake.comment_caps.borrow().iter().filter(|c| c.is_some()).count();
     assert_eq!(deep, 1, "one deep pass per night: {:?}", fake.comment_caps.borrow());
 }
@@ -1161,4 +1182,187 @@ fn a_routine_scan_asks_for_one_page_and_goes_deeper_only_when_all_of_it_is_new()
     // A whole page of new videos: there may be more, so the listing is asked again to the full size.
     assert_eq!(w.scan(&fake).1, 35, "the page and the five beyond it");
     assert_eq!(fake.listed.borrow().clone(), vec![(videos.clone(), Some(crate::scan::FIRST_PAGE)), (videos, Some(50))]);
+}
+
+#[test]
+fn file_details_come_from_the_index_while_the_file_is_the_same() {
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::create_dir(dir.path().join("c")).expect("mkdir");
+    std::fs::write(dir.path().join("c/v.mkv"), b"12345").expect("write");
+    let store = Store::open_in_memory().expect("store");
+    let id = vid(A);
+    let row = tubekeep_store::MediaInfoRow { rel: "c/v.mkv".into(), size_bytes: 5, info: r#"{"kept":true}"#.into() };
+    store.media_info_put(&id, &row, &tubekeep_store::MediaSummary::default(), "2026-12-20T00:00:00Z").expect("put");
+    // Same path and size: no ffprobe (it would fail on these five bytes).
+    assert_eq!(media_info(&store, dir.path(), &id, "c/v.mkv").as_deref(), Ok(r#"{"kept":true}"#));
+    // The file changed size: it is read again, and these bytes are no media file.
+    std::fs::write(dir.path().join("c/v.mkv"), b"123456").expect("write");
+    assert!(media_info(&store, dir.path(), &id, "c/v.mkv").is_err());
+}
+
+#[test]
+fn machine_translations_wait_for_the_refresh_which_records_and_fills_the_gap() {
+    let mut w = World::new(&[(A, false)]);
+    w.config.settings.auto_caption_langs = vec!["de".into()];
+    let fake = Fake { captions: true, ..Fake::default() };
+    let (end, events) = w.run(&fake, &Stop::new());
+    assert_eq!(end, RunEnd::Drained);
+    assert_eq!(*fake.download_langs.borrow(), [vec!["en-orig".to_owned()]], "the download leaves the German translation out");
+    assert!(
+        events.iter().any(|e| matches!(e, Event::Note { text, .. } if text.starts_with("machine-translated captions (de)"))),
+        "{events:?}"
+    );
+    // The fake download writes no caption files, so both tracks are missing; the translation on purpose.
+    let gap = w.store().missing(&vid(A)).expect("gap");
+    assert_eq!((gap.tracks.as_slice(), gap.comments), (["en.auto".to_owned(), "de.auto".to_owned()].as_slice(), false));
+    let due = crate::due(&w.store().refresh_candidates().expect("candidates"), crate::unix_now(), &w.config.refresh);
+    assert_eq!(due, [(vid(A), Reason::Missing)], "the missing group picks it up");
+
+    let fake = Fake::default().answer(A, Ok(with_captions(info_json(A, "not_live"))));
+    let (end, events) = w.refresh(&fake, &[A]);
+    assert_eq!(end, RunEnd::Drained);
+    assert_eq!(*fake.sub_calls.borrow(), [(vec![], vec!["en-orig".to_owned(), "de".to_owned()])]);
+    assert_eq!(w.store().missing(&vid(A)).expect("gap"), tubekeep_store::Missing::default(), "nothing missing now");
+    let last = events
+        .iter()
+        .rev()
+        .find_map(|e| if let Event::RefreshReport { report } = e { Some(report.clone()) } else { None })
+        .expect("a report");
+    assert_eq!((last.due.asked, last.looked_at.asked, last.tracks_added, last.gaps_filled), (1, 1, 2, 1), "{last:?}");
+    assert_eq!((last.subtitle_fetches, last.subtitles_refused, last.end.clone()), (1, false, Some(RunEnd::Drained)));
+}
+
+#[test]
+fn comments_count_as_missing_only_when_wanted_shown_and_not_kept() {
+    let fake = Fake::default();
+    let w = World::new(&[(A, false)]);
+    w.run(&fake, &Stop::new());
+    let (dir, stem) = w.store().location(&vid(A)).expect("loc").expect("there");
+    let (mut entry, _) = Library::new(&w.root).read_one(&dir, &stem).expect("entry");
+    let mut limits = tubekeep_core::CommentLimits { max: 100, ..tubekeep_core::CommentLimits::default() };
+    entry.has_comments = false;
+    entry.info.comment_count = Some(12);
+    assert!(super::missing_of(&entry, &[], &limits).comments, "wanted, shown on YouTube, none kept");
+    entry.info.comment_count = Some(0);
+    assert!(!super::missing_of(&entry, &[], &limits).comments, "YouTube shows none");
+    entry.info.comment_count = Some(12);
+    limits.max = 0;
+    assert!(!super::missing_of(&entry, &[], &limits).comments, "the settings want none");
+}
+
+#[test]
+fn the_gaps_of_videos_already_kept_are_worked_out_from_their_saved_info() {
+    let mut w = World::new(&[(A, false)]);
+    w.config.settings.auto_caption_langs = vec!["de".into()];
+    w.run(&Fake { captions: true, ..Fake::default() }, &Stop::new());
+    let store = w.store();
+    let none = tubekeep_store::Missing::default();
+    store.missing_set(&vid(A), &none, 0, tubekeep_store::Turn::Back, tubekeep_store::Lane::Soon).expect("forget"); // as for a video kept before the missing group existed
+    let lib = Library::new(&w.root);
+    let seen = std::cell::Cell::new(0);
+    let (read, gaps) = crate::reconcile_missing(&store, &lib, &w.config.settings, &|d, _| seen.set(d)).expect("reconcile");
+    assert_eq!((read, gaps, seen.get()), (1, 1, 1));
+    assert_eq!(store.missing(&vid(A)).expect("gap").tracks, ["en.auto", "de.auto"], "from the saved info.json, no YouTube call");
+    // The settings no longer want the German translation: worked out again, it is no longer missing.
+    let mut fewer = w.config.settings.clone();
+    fewer.auto_caption_langs.clear();
+    assert_ne!(crate::missing_fingerprint(&fewer), crate::missing_fingerprint(&w.config.settings), "a change is seen");
+    crate::reconcile_missing(&store, &lib, &fewer, &|_, _| {}).expect("reconcile");
+    assert_eq!(store.missing(&vid(A)).expect("gap").tracks, ["en.auto"]);
+}
+
+#[test]
+fn a_refresh_with_no_track_to_ask_for_spends_no_subtitle_fetch() {
+    let w = World::new(&[(A, false)]);
+    w.run(&Fake::default(), &Stop::new());
+    let fake = Fake::default();
+    let (_, events) = w.refresh(&fake, &[A]);
+    assert!(fake.sub_calls.borrow().is_empty());
+    let last = events.iter().rev().find_map(|e| if let Event::RefreshReport { report } = e { Some(report.clone()) } else { None });
+    assert_eq!(last.map(|r| r.subtitle_fetches), Some(0), "the night's budget is for requests made");
+}
+
+#[test]
+fn a_video_gone_from_youtube_lacks_nothing_it_could_get() {
+    let mut w = World::new(&[(A, false)]);
+    w.config.settings.auto_caption_langs = vec!["de".into()];
+    w.run(&Fake { captions: true, ..Fake::default() }, &Stop::new());
+    let (dir, stem) = w.store().location(&vid(A)).expect("loc").expect("there");
+    let (mut entry, _) = Library::new(&w.root).read_one(&dir, &stem).expect("entry");
+    let wanted = vec!["de.auto".to_owned()];
+    assert!(!super::missing_of(&entry, &wanted, &w.config.settings.comments).is_empty());
+    entry.info.availability = tubekeep_core::Availability::Deleted;
+    assert!(super::missing_of(&entry, &wanted, &w.config.settings.comments).is_empty());
+}
+
+#[test]
+fn a_slice_refresh_leaves_missing_translations_to_their_lane() {
+    let mut w = World::new(&[(A, false)]);
+    w.config.settings.auto_caption_langs = vec!["de".into()];
+    w.run(&Fake { captions: true, ..Fake::default() }, &Stop::new());
+    let fake = Fake::default().answer(A, Ok(with_captions(info_json(A, "not_live"))));
+    w.refresh_as(&fake, &[A], Reason::Oldest);
+    assert_eq!(*fake.sub_calls.borrow(), [(vec![], vec!["en-orig".to_owned()])], "the original track only");
+    let gap = w.store().missing(&vid(A)).expect("gap");
+    assert_eq!(gap.tracks, ["de.auto"], "the translation still waits");
+    let c = w.store().refresh_candidates().expect("candidates");
+    assert!(!c[0].missing_slow, "a new download's gap stays in the soon lane");
+}
+
+#[test]
+fn old_videos_gaps_go_slowly_and_the_queue_goes_first() {
+    let w = World::new(&[(A, false), (B, false)]);
+    w.run(&Fake::default(), &Stop::new());
+    let store = w.store();
+    let gap = tubekeep_store::Missing { tracks: vec!["de.auto".into()], comments: false };
+    let (soon, slow) = (tubekeep_store::Lane::Soon, tubekeep_store::Lane::Slow);
+    store.missing_set(&vid(A), &gap, 10, tubekeep_store::Turn::Keep, slow).expect("slow");
+    store.missing_set(&vid(B), &gap, 20, tubekeep_store::Turn::Keep, soon).expect("soon");
+    let s = Schedule { slow_per_night: 0, ..Schedule::default() };
+    let due = |s: &Schedule| crate::due(&store.refresh_candidates().expect("candidates"), crate::unix_now(), s);
+    assert_eq!(due(&s), [(vid(B), Reason::Missing)], "no slow lane tonight");
+    let s = Schedule { slow_per_night: 1, ..s };
+    assert_eq!(due(&s), [(vid(B), Reason::Missing), (vid(A), Reason::Slow)]);
+    store.refresh_ask(&vid(A), true, 5).expect("ask");
+    assert_eq!(due(&s), [(vid(A), Reason::Queued), (vid(B), Reason::Missing)], "the queue first, once");
+    store.refresh_checked(&vid(A), 30).expect("looked at");
+    assert!(!store.refresh_state(&vid(A)).expect("state").1, "out of the queue once looked at");
+}
+
+#[test]
+fn a_big_file_is_replaced_by_a_smaller_download_and_everything_else_stays() {
+    let w = World::new(&[(A, false)]);
+    w.run(&Fake { captions: true, ..Fake::default() }, &Stop::new());
+    let store = w.store();
+    let (dir, stem) = store.location(&vid(A)).expect("loc").expect("kept");
+    let folder = w.root.join(&dir);
+    let media = folder.join(format!("{stem}.mkv"));
+    std::fs::write(&media, b"the old, much bigger file").expect("old file");
+    let sidecars = |folder: &std::path::Path| {
+        let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(folder)
+            .expect("dir")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.ends_with(".mkv"))
+            .map(|n| (n.clone(), std::fs::read(folder.join(&n)).expect("read")))
+            .collect();
+        v.sort();
+        v
+    };
+    let before = sidecars(&folder);
+    let item = tubekeep_store::QueueItem {
+        replace_height: Some(1080),
+        ..tubekeep_store::QueueItem::pending(vid(A), Keep::Archive, false, now_rfc3339(), None)
+    };
+    assert!(store.queue_put(&item, true).expect("queue"), "a kept video can be queued for a replacement");
+    let fake = Fake::default();
+    let (end, events) = w.run(&fake, &Stop::new());
+    assert_eq!(end, RunEnd::Drained);
+    assert_eq!(std::fs::read(&media).expect("media"), b"video", "the new file is in place");
+    assert!(fake.download_sorts.borrow()[0].ends_with("res:1080"), "{:?}", fake.download_sorts.borrow());
+    assert_eq!(*fake.download_langs.borrow(), [Vec::<String>::new()], "no subtitles asked for: the video has them");
+    assert_eq!(sidecars(&folder), before, "every sidecar exactly as it was");
+    assert!(store.queue_get(&vid(A)).expect("get").is_none(), "out of the queue");
+    assert_eq!(store.list().expect("list").len(), 1);
+    assert!(events.iter().any(|e| matches!(e, Event::Note { text, .. } if text.starts_with("file replaced"))), "{events:?}");
 }

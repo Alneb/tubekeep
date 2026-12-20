@@ -14,9 +14,13 @@ mod conform;
 mod export;
 mod forget;
 mod jellyfin;
+mod library_stats;
+mod media;
+mod missing;
 mod playlists;
 mod queue;
 mod refresh;
+mod shares;
 mod subs;
 mod transcripts;
 mod user;
@@ -26,9 +30,13 @@ pub use community::StoredVotes;
 pub use conform::{ConformRow, ConformSource};
 pub use export::{Imported, StateFileError};
 pub use jellyfin::SyncState;
+pub use library_stats::{BigFile, ChannelShare, LangShare, LibraryStats, Share};
+pub use media::{MediaInfoRow, MediaSummary};
+pub use missing::{Lane, Missing, MissingTotals, Turn};
 pub use playlists::{PlaylistItem, PlaylistRow};
 pub use queue::{Added, QueueItem, Waiting};
 pub use refresh::{RefreshCandidate, Suspect};
+pub use shares::ShareLink;
 pub use subs::{SubKind, Subscription, partial_path};
 pub use transcripts::{CueFilter, CueHit, TranscriptTrack};
 pub use user::UserVideo;
@@ -279,6 +287,51 @@ const MIGRATIONS: &[&str] = &[
         failures INTEGER NOT NULL DEFAULT 0,
         retry_after TEXT
     ) STRICT, WITHOUT ROWID;",
+    // 18: what each media file holds (ffprobe, the watch page's File panel), kept so a visit does not run ffprobe;
+    // `rel` and `size_bytes` say which file it was read from, so a rewritten or replaced file is read again. The
+    // main fields have columns for library-wide questions (how much is AV1, what is over 1080p); `info` is all of it.
+    "CREATE TABLE media_info (
+        video_id TEXT PRIMARY KEY,
+        rel TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        container TEXT NOT NULL,
+        vcodec TEXT,
+        height INTEGER,
+        acodec TEXT,
+        info TEXT NOT NULL,
+        read_at TEXT NOT NULL
+    ) STRICT, WITHOUT ROWID;",
+    // 19: what a video still lacks of what the settings want: subtitle tracks YouTube refused (HTTP 429) or that
+    // wait on purpose (machine-translated captions come after the download), and comments that could not be read.
+    // The refresh's "missing" group takes them a few a night; the row goes when nothing is missing any more.
+    // `tracks` are stored labels (`es`, `fr.auto`), comma-separated; `since` is unix seconds.
+    "CREATE TABLE wanted_missing (
+        video_id TEXT PRIMARY KEY,
+        tracks TEXT NOT NULL,
+        comments INTEGER NOT NULL,
+        since INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID;",
+    // 20: videos someone asked to be looked at again (the watch page's and the library's "Refresh" button): the
+    // next refresh takes them first, within its usual pacing, and the row goes once it has. `at` is unix seconds.
+    "CREATE TABLE refresh_asked (
+        video_id TEXT PRIMARY KEY,
+        at INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID;",
+    // 21: the missing group's slow lane (missing.rs `Lane`): old videos that never had a track the settings want.
+    "ALTER TABLE wanted_missing ADD COLUMN slow INTEGER NOT NULL DEFAULT 0;",
+    // 22: a queued download that only replaces a kept video's media file, at most this high (queue.rs).
+    "ALTER TABLE queue ADD COLUMN replace_height INTEGER;",
+    // 23: share links for the public pages (shares.rs). Not tied to `videos`: a link outlives a rebuild.
+    "CREATE TABLE share_links (
+        token TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        target TEXT NOT NULL,
+        label TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER,
+        views INTEGER NOT NULL DEFAULT 0
+    ) STRICT, WITHOUT ROWID;",
 ];
 
 /// The transcript index's schema steps, in its own file (attached as `tr`, [`transcripts_path`]). One row per
@@ -314,13 +367,39 @@ pub fn transcripts_path(db: &Path) -> std::path::PathBuf {
 const COMPACT_AT_BYTES: i64 = 64 << 20;
 
 /// Runs the steps of `steps` that `schema` has not run yet (its `user_version` counts them). `true` when any ran.
+/// Puts `schema` in WAL mode, once per file. The switch takes a lock that SQLite does not wait for (no busy
+/// handler there): connections that open a new file together are refused at once, so it is tried again for a
+/// while; a file already in WAL mode needs nothing.
+fn wal(db: &Connection, schema: &str) -> Result<(), StoreError> {
+    let started = std::time::Instant::now();
+    loop {
+        let mode: String = db.pragma_query_value(Some(schema), "journal_mode", |r| r.get(0))?;
+        if mode.eq_ignore_ascii_case("wal") {
+            return Ok(());
+        }
+        match db.pragma_update(Some(schema), "journal_mode", "WAL") {
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::DatabaseBusy && started.elapsed() < std::time::Duration::from_secs(30) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            r => return r.map_err(StoreError::from),
+        }
+    }
+}
+
 fn migrate(db: &Connection, schema: &str, steps: &[&str]) -> Result<bool, StoreError> {
     let version: i64 = db.pragma_query_value(Some(schema), "user_version", |r| r.get(0))?;
     let todo = usize::try_from(version).unwrap_or(0);
     for (i, step) in (0_i64..).zip(steps).skip(todo) {
-        let tx = db.unchecked_transaction()?;
-        tx.execute_batch(step)?;
-        tx.pragma_update(Some(schema), "user_version", i + 1)?;
+        // Under the write lock, the version read again: the server opens several connections at once, and
+        // another one may have run this step while this one waited.
+        let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+        let now: i64 = tx.pragma_query_value(Some(schema), "user_version", |r| r.get(0))?;
+        if now <= i {
+            tx.execute_batch(step)?;
+            tx.pragma_update(Some(schema), "user_version", i + 1)?;
+        }
         tx.commit()?;
     }
     Ok(todo < steps.len())
@@ -368,6 +447,13 @@ impl StoreError {
 }
 
 impl Store {
+    /// A write transaction that takes the write lock at BEGIN (IMMEDIATE). A deferred one that reads first and
+    /// writes later fails at once with "database is locked" when another connection wrote in between, whatever
+    /// the busy timeout; this one waits for the lock instead (the server has several connections).
+    pub(crate) fn write_tx(&self) -> Result<rusqlite::Transaction<'_>, rusqlite::Error> {
+        rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate)
+    }
+
     /// Opens the index at `path` with its transcript index beside it ([`transcripts_path`]).
     pub fn open(path: &Path) -> Result<Store, StoreError> {
         Self::init(Connection::open(path)?, &transcripts_path(path).to_string_lossy())
@@ -382,16 +468,17 @@ impl Store {
         // transaction that reads first and writes later fails at once with "database is locked" when another
         // connection wrote in between, busy timeout or not; taking the write lock at BEGIN waits instead.
         db.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
-        db.pragma_update(None, "journal_mode", "WAL")?;
-        db.pragma_update(None, "foreign_keys", "ON")?;
         // Long enough to outwait the transcript index's writes and a checkpoint on a busy spinning disk (a backup
-        // reading the same disk): 5 s was not, and pages answered "database is locked".
+        // reading the same disk): 5 s was not, and pages answered "database is locked". Set first: switching a
+        // new file to WAL takes a lock too, and connections opened together wait for each other there.
         db.busy_timeout(std::time::Duration::from_secs(30))?;
+        wal(&db, "main")?;
+        db.pragma_update(None, "foreign_keys", "ON")?;
         if migrate(&db, "main", MIGRATIONS)? {
             compact(&db, COMPACT_AT_BYTES)?;
         }
         db.execute("ATTACH DATABASE ?1 AS tr", [transcripts])?;
-        db.pragma_update(Some("tr"), "journal_mode", "WAL")?;
+        wal(&db, "tr")?;
         migrate(&db, "tr", TRANSCRIPT_MIGRATIONS)?;
         Ok(Store { db })
     }
@@ -402,7 +489,7 @@ impl Store {
 
     /// Inserts or replaces one video (and its channel, subtitles and search text), atomically.
     pub fn upsert(&self, e: &Entry) -> Result<(), StoreError> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         upsert_in(&tx, e)?;
         tx.commit()?;
         Ok(())
@@ -410,11 +497,17 @@ impl Store {
 
     /// Replaces the whole index with `entries` (from a library scan), in one transaction.
     pub fn rebuild(&self, entries: &[Entry]) -> Result<(), StoreError> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = self.write_tx()?;
         tx.execute_batch("DELETE FROM video_fts; DELETE FROM history; DELETE FROM subtitles; DELETE FROM videos; DELETE FROM channels;")?;
         for e in entries {
             upsert_in(&tx, e)?;
         }
+        // Readings and gaps of videos the library no longer has (the rest stay: they are of the same files).
+        tx.execute_batch(
+            "DELETE FROM media_info WHERE video_id NOT IN (SELECT id FROM videos);
+             DELETE FROM wanted_missing WHERE video_id NOT IN (SELECT id FROM videos);
+             DELETE FROM refresh_asked WHERE video_id NOT IN (SELECT id FROM videos);",
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -617,6 +710,45 @@ pub(crate) mod tests {
         let p = dir.path().join("t.db");
         Store::open(&p).expect("first").upsert(&entry("jNQXAC9IVRw", "x", "20050424")).expect("upsert");
         assert_eq!(Store::open(&p).expect("reopen").list().expect("list").len(), 1);
+    }
+
+    #[test]
+    fn a_write_transaction_waits_for_another_writer_instead_of_failing() {
+        // A deferred transaction that read before another connection committed fails its first write at once
+        // ("database is locked", whatever the busy timeout): seen on the server. write_tx takes the lock first.
+        let dir = tempfile::tempdir().expect("dir");
+        let p = dir.path().join("t.db");
+        let s = Store::open(&p).expect("open");
+        let other = std::thread::spawn({
+            let p = p.clone();
+            move || {
+                let o = Store::open(&p).expect("open other");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                o.upsert(&entry("aaaaaaaaaaa", "a", "20240101")).expect("the other writer waits its turn");
+            }
+        });
+        let tx = s.write_tx().expect("begin");
+        let n: i64 = tx.query_row("SELECT count(*) FROM videos", [], |r| r.get(0)).expect("read");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        tx.execute("UPDATE videos SET title = title WHERE ?1 >= 0", [n]).expect("write after the read");
+        tx.commit().expect("commit");
+        other.join().expect("other");
+        assert_eq!(s.list().expect("list").len(), 1);
+    }
+
+    #[test]
+    fn connections_opened_together_run_each_schema_step_once() {
+        let dir = tempfile::tempdir().expect("dir");
+        let p = dir.path().join("t.db");
+        let opened: Vec<_> = (0..6)
+            .map(|_| {
+                let p = p.clone();
+                std::thread::spawn(move || Store::open(&p).map(|_| ()).map_err(|e| e.to_string()))
+            })
+            .collect();
+        for t in opened {
+            t.join().expect("thread").expect("every connection opens");
+        }
     }
 
     #[test]

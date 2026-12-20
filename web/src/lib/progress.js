@@ -81,6 +81,10 @@ export function apply(st, e) {
       if (c?.id !== e.id) return false;
       c.notes = [...(c.notes ?? []), e.text];
       return true;
+    case "refresh_report":
+      // The scheduled refresh's numbers, live; one asked for by hand does not replace them (worker.rs does the same).
+      if (!e.report.due?.asked) st.refresh = e.report;
+      return true;
     default:
       return false;
   }

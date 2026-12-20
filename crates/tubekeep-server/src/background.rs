@@ -38,6 +38,9 @@ pub struct Job {
     /// How many items are waiting for a retry after failing.
     pub failed: u64,
     pub updated_at: String,
+    /// When its current run began (RFC 3339; rests and waits included): with `done` and `total`, the page
+    /// estimates when it will be done.
+    pub started_at: Option<String>,
 }
 
 static JOBS: Mutex<BTreeMap<&'static str, Job>> = Mutex::new(BTreeMap::new());
@@ -46,8 +49,14 @@ static JOBS: Mutex<BTreeMap<&'static str, Job>> = Mutex::new(BTreeMap::new());
 pub fn update(id: &'static str, name: &'static str, f: impl FnOnce(&mut Job)) {
     let mut jobs = JOBS.lock().unwrap_or_else(PoisonError::into_inner);
     let job = jobs.entry(id).or_insert_with(|| Job { id, name, ..Job::default() });
+    // A run begins when the job leaves idle (or off); its rests and waits belong to the same run.
+    let was_idle = matches!(job.state, State::Idle | State::Off);
     f(job);
-    job.updated_at = jiff::Timestamp::now().to_string();
+    let now = jiff::Timestamp::now().to_string();
+    if job.state == State::Running && was_idle {
+        job.started_at = Some(now.clone());
+    }
+    job.updated_at = now;
 }
 
 /// Every job, in a fixed order.

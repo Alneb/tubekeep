@@ -33,6 +33,9 @@
   let cookies = $state(null); // the cookies file's status (administrators)
   let cookieText = $state("");
   let urlsText = $state(""); // notification URLs, one per line
+  let allowText = $state(""); // sharing: public, one per line
+  let denyText = $state(""); // sharing: never public
+  let links = $state([]); // share links
   let jf = $state(null); // the Jellyfin sync's status (administrators)
   let pot = $state(null); // the PO-token broker: is a browser lending its YouTube session (administrators)
   let jfNames = $state([]); // Jellyfin's user names, once it answered
@@ -61,6 +64,8 @@
   const saveLib = (area) => (e) => {
     e.preventDefault();
     lib.notifications.urls = urlsText.split(/\s+/).filter(Boolean);
+    lib.sharing.allow = allowText.split("\n").map((l) => l.trim()).filter(Boolean);
+    lib.sharing.deny = denyText.split("\n").map((l) => l.trim()).filter(Boolean);
     for (const k of ["videos", "shorts", "streams", "playlist"]) {
       const v = String(lib.subscriptions[k]).trim();
       lib.subscriptions[k] = /^\d+$/.test(v) ? +v : v;
@@ -79,8 +84,23 @@
       const r = await fetch("/api/v1/settings/cookies", { method: "PUT", credentials: "same-origin", body: cookieText });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `${r.status}`);
       cookieText = "";
-    }, "Saved: yt-dlp uses it from the next request on.");
+    }, "Saved: yt-dlp uses it from the next request on.").then(checkCookies);
   };
+  // One request to YouTube (the Liked videos playlist answers only a signed-in account), as TubeArchivist checks.
+  let checking = $state(false);
+  async function checkCookies() {
+    if (!cookies?.present) return;
+    checking = true;
+    try {
+      const r = await post("/settings/cookies/check");
+      say("cookies", r.message, !r.signed_in);
+      await load();
+    } catch (e) {
+      say("cookies", e.message, true);
+    } finally {
+      checking = false;
+    }
+  }
 
   function say(area, text, bad = false) {
     msg = { ...msg, [area]: { text, bad } };
@@ -99,9 +119,14 @@
     if (login && session.me?.admin) users = await soft("/users", "Accounts", []);
     if (session.me?.admin) {
       lib = await soft("/settings", "The library's settings", null);
-      if (lib) urlsText = lib.notifications.urls.join("\n");
+      if (lib) {
+        urlsText = lib.notifications.urls.join("\n");
+        allowText = lib.sharing.allow.join("\n");
+        denyText = lib.sharing.deny.join("\n");
+      }
+      links = await soft("/shares", "Share links", []);
       cookies = await soft("/settings/cookies", "The cookies file", null);
-      pot = await get("/pot").catch(() => null); // an older server has no broker: nothing to say
+      pot = await get("/pot").catch(() => null); // unreadable: the card says nothing
       jf = await soft("/jellyfin", "Jellyfin", null);
       // Not awaited: a Jellyfin that does not answer must not hold up the page (the request waits up to a minute).
       if (jf?.token && lib?.jellyfin.url && !jfNames.length)
@@ -162,7 +187,7 @@
     ["Server", isAdmin ? [
       ...(login ? [["accounts", "Accounts"]] : []),
       // In the page's order, so the marked entry moves down the list as the page scrolls.
-      ["comments", "Comments"], ["subscriptions", "Subscriptions"], ["schedule", "Schedule"], ["notifications", "Notifications"],
+      ["comments", "Comments"], ["subscriptions", "Subscriptions"], ["schedule", "Schedule"], ["notifications", "Notifications"], ["sharing", "Sharing"],
       ["jellyfin", "Jellyfin"], ["downloads", "Downloads"], ["files", "Existing files"], ["cookies", "Cookies, PO tokens"], ["library", "Library"],
     ] : []],
   ]);
@@ -405,6 +430,16 @@
     <div class="tk-setting"><span>Refresh what is due, daily at</span>
       <select class="tk-input" value={lib.schedule.refresh_at_hour ?? ""} onchange={(e) => (lib.schedule.refresh_at_hour = e.currentTarget.value === "" ? null : +e.currentTarget.value)}>
         <option value="">only by hand</option>{#each hourOptions as h}<option value={h}>{hourText(h)}</option>{/each}</select></div>
+    <h4>How much a refresh does</h4>
+    <p class="tk-sub">Every number here is requests to YouTube in one night; the defaults follow TubeArchivist's pace. What each group is: the Background page's Refresh card.</p>
+    <div class="tk-setting"><span>Look at every video again every<span class="tk-sub">Days (TubeArchivist: 90); young videos are looked at 1, 7 and 30 days after publication too</span></span>
+      <input class="tk-input tk-num" type="number" min="1" max="3650" bind:value={lib.schedule.refresh.interval_days} /></div>
+    <div class="tk-setting"><span>Look at gone videos again every<span class="tk-sub">Days: a video that comes back is believed</span></span>
+      <input class="tk-input tk-num" type="number" min="1" max="365" bind:value={lib.schedule.refresh.gone_days} /></div>
+    <div class="tk-setting"><span>Subtitle fetches a night<span class="tk-sub">Young videos first, then videos whose tracks or comments YouTube refused lately</span></span>
+      <input class="tk-input tk-num" type="number" min="0" max="1000" bind:value={lib.schedule.refresh.subtitles_per_night} /></div>
+    <div class="tk-setting"><span>Slow lane, videos a night<span class="tk-sub">Older videos that never had a track the settings now want (a language added later, machine translations)</span></span>
+      <input class="tk-input tk-num" type="number" min="0" max="1000" bind:value={lib.schedule.refresh.slow_per_night} /></div>
     <div class="tk-setting"><span>Back up the index, daily at</span>
       <select class="tk-input" value={lib.schedule.backup_at_hour ?? ""} onchange={(e) => (lib.schedule.backup_at_hour = e.currentTarget.value === "" ? null : +e.currentTarget.value)}>
         <option value="">never</option>{#each hourOptions as h}<option value={h}>{hourText(h)}</option>{/each}</select></div>
@@ -412,6 +447,35 @@
       <input class="tk-input tk-num" type="number" min="0" max="365" bind:value={lib.backups.keep} /></div>
     <div class="tk-setting"><span></span><button class="tk-btn primary">Save</button></div>
     {#if msg.sched}<p class={msg.sched.bad ? "tk-error" : "tk-ok"}>{msg.sched.text}</p>{/if}
+  </form>
+
+  <form class="tk-card-box tk-settings" id="sharing" onsubmit={saveLib("sharing")}>
+    <h3>Sharing</h3>
+    <p class="tk-sub">Public pages under <code>{location.origin}/s/</code>: read only, no sign-in, no script. Nothing is public until it is listed here or has a share link,
+      and “Never public” always wins. Anything not allowed answers “not found”, the same as what does not exist.</p>
+    <div class="tk-setting"><span>Public pages<span class="tk-sub">Off: every page under /s/ is “not found”, share links included</span></span><input type="checkbox" bind:checked={lib.sharing.enabled} aria-label="Public pages" /></div>
+    <div class="tk-setting"><span>Public list at /s/<span class="tk-sub">Everything on the “Public” list, newest first. Off: only direct pages and share links</span></span><input type="checkbox" bind:checked={lib.sharing.catalogue} aria-label="Public list" /></div>
+    <div class="tk-setting"><span>The list's title</span><input class="tk-input" maxlength="120" bind:value={lib.sharing.title} /></div>
+    <div class="tk-setting"><span>A shared video shows<span class="tk-sub">Always: the video, its title, channel and date</span></span>
+      <span class="tk-inline">
+        <label class="tk-check"><input type="checkbox" bind:checked={lib.sharing.show_description} /> description</label>
+        <label class="tk-check"><input type="checkbox" bind:checked={lib.sharing.show_subtitles} /> subtitles</label>
+        <label class="tk-check"><input type="checkbox" bind:checked={lib.sharing.show_comments} /> comments</label></span></div>
+    <div class="tk-setting tk-tall"><span>Public<span class="tk-sub">One per line: a video, channel or playlist (its id or YouTube link). A channel or playlist makes all its videos public</span></span>
+      <textarea class="tk-input" rows="4" bind:value={allowText} placeholder="https://www.youtube.com/channel/UC…"></textarea></div>
+    <div class="tk-setting tk-tall"><span>Never public<span class="tk-sub">The same kinds of lines; beats “Public” and every link</span></span>
+      <textarea class="tk-input" rows="3" bind:value={denyText} placeholder="a video of that channel to keep private"></textarea></div>
+    <div class="tk-setting"><span></span><button class="tk-btn primary">Save</button></div>
+    {#if msg.sharing}<p class={msg.sharing.bad ? "tk-error" : "tk-ok"}>{msg.sharing.text}</p>{/if}
+    <h4>Share links</h4>
+    {#if !links.length}<p class="tk-sub">None yet: a video's page has a Share button (administrators).</p>{/if}
+    <ul class="tk-links">
+      {#each links as l (l.token)}
+        <li><a href={l.path} target="_blank" rel="noreferrer">{l.label}</a> <span class="tk-sub">{l.kind} · by {l.created_by} {ago(new Date(l.created_at * 1000).toISOString())} · {l.views.toLocaleString()} views{l.expires_at ? ` · until ${new Date(l.expires_at * 1000).toLocaleDateString()}` : ""}{l.working ? "" : " · not working now (sharing off, or never public)"}</span>
+          <button type="button" class="tk-btn" onclick={() => navigator.clipboard?.writeText(location.origin + l.path)}>Copy</button>
+          <button type="button" class="tk-btn" onclick={async () => { if (!confirm("Remove this link? Whoever has it can no longer open it.")) return; await del(`/shares/${l.token}`); links = links.filter((x) => x.token !== l.token); }}>Remove</button></li>
+      {/each}
+    </ul>
   </form>
 
   <form class="tk-card-box tk-settings" id="notifications" onsubmit={saveLib("notify")}>
@@ -571,13 +635,20 @@
       yt-dlp needs one; with them yt-dlp also gets every format, AV1 and VP9 included) and <b>Send my YouTube cookies</b>.
       Or upload a <code>cookies.txt</code> (Netscape format) here, exported from a private window signed in to a spare account.
       Cookies alone make YouTube give fewer formats; without any, tubekeep keeps a short-lived session of its own.</p>
+    <p class="tk-sub"><b>Why cookies stop working:</b> a browser you keep using renews its YouTube cookies every few minutes,
+      and Google then treats any other copy as replaced (“rotated as a security measure”). Cookies from your everyday
+      browser therefore go stale on the server soon; tubekeep then sets them aside by itself and goes on without them.
+      Cookies that last: open a private window, sign in, export them, then close that window without visiting YouTube
+      again. Nothing renews that session but tubekeep, which keeps the copy current.</p>
     {#if pot}
       <div class="tk-setting"><span>PO tokens from a browser: {#if pot.browser_ready}<b>a browser is standing by</b> ({pot.browser_user}){:else}no browser standing by{pot.browser_seen_at ? `, last seen ${ago(new Date(pot.browser_seen_at * 1000).toISOString())}` : ""}{/if}.
         {pot.minted} made since the server started{pot.last_minted_at ? `, the last ${ago(new Date(pot.last_minted_at * 1000).toISOString())}` : ""}.
         {#if pot.last_error}<br /><span class="tk-error">Last problem, {ago(new Date(pot.last_error.at * 1000).toISOString())}: {pot.last_error.message}</span>{/if}</span></div>
     {/if}
     <div class="tk-setting"><span>{#if cookies.present}A cookies file is in use: {cookies.youtube_cookies} YouTube cookies, changed {ago(cookies.modified)}.{:else}No cookies file.{/if}</span>
-      {#if cookies.present}<button type="button" class="tk-btn" onclick={() => confirm("Remove the cookies file?") && try_("cookies", () => del("/settings/cookies"), "Removed.")}>Remove</button>{/if}</div>
+      {#if cookies.present}<span class="tk-inline">
+        <button type="button" class="tk-btn" disabled={checking} onclick={checkCookies} title="One request to YouTube: does it treat them as signed in?">{checking ? "Checking…" : "Check"}</button>
+        <button type="button" class="tk-btn" onclick={() => confirm("Remove the cookies file?") && try_("cookies", () => del("/settings/cookies"), "Removed.")}>Remove</button></span>{/if}</div>
     <div class="tk-setting"><span>New file</span>
       <div class="tk-inline"><input type="file" accept=".txt,text/plain" onchange={uploadCookies} />
         <button class="tk-btn primary" disabled={!cookieText}>Save</button></div></div>
