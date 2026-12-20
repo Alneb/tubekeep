@@ -180,9 +180,8 @@ fetch, outside the ladder's budget.
 Settings → Schedule: `interval_days` (90), `gone_days` (7), `subtitles_per_night` (60), `slow_per_night` (10)
 (`schedule.refresh` in settings.json). The ladder (1, 7, 30 days) and the 20-hour recheck stay fixed.
 
-## Not yet
-
-- Showing the history in the UI: a timeline on the watch page, and **Gone** as a filter (UI.md).
+In the UI, the watch page lists a video's history (what changed, when), and the **Gone** page lists what YouTube
+no longer serves (UI.md).
 
 
 Comments: the first refresh at least 7 days after publication also runs the deeper comment pass, merged into what was kept — see [COMMENTS.md](COMMENTS.md).

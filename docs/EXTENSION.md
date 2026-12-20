@@ -17,8 +17,8 @@ Both offer the same two buttons, **Watch later** (download it and put it on your
     turns it into a followed one);
   - every click answers: a spinner while it is sent, then the new state in colour (blue ✓ kept, amber 🕒 queued,
     red on an error), a short pulse and a note under the button saying what happened. *Watch later* shows whether
-    the video is on your list (a tick, blue) and a second click takes it off. Until 0.2.3 a queued video still looked
-    absent for up to a minute (the extension's copy of the queue was not updated) and *Watch later* never changed;
+    the video is on your list (a tick, blue) and a second click takes it off. Both change at once: the extension updates
+    its copy of the queue with every click;
   - on any video card the pointer rests on: ⬇ (✓ kept, opens it; 🕒 queued) and *Watch later*, as two small
     buttons under the card's title and details. They used to float over the thumbnail, where YouTube's hover
     preview covered them as soon as it started playing; the text block is never covered. It is one element that
