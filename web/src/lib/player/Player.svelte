@@ -512,7 +512,7 @@
       <div class="tk-pl-chips">
         {#each CAPTION_BGS as [c, name]}<button class:on={settings.captionBg === c} onclick={() => setSetting("captionBg", c)}>{name}</button>{/each}
       </div>
-      <a class="tk-pl-menu-link" href="/settings#playback">SponsorBlock and more…</a>
+      {#if !location.pathname.startsWith("/s/")}<a class="tk-pl-menu-link" href="/settings#playback">SponsorBlock and more…</a>{/if}
     </div>
   {/if}
 

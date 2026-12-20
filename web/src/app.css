@@ -131,6 +131,7 @@ button { font: inherit; color: inherit; }
 
 /* ---------------------------------------------------------------- shell: top bar, nav, content */
 .tk-app { display: grid; grid-template-rows: 52px 1fr; grid-template-columns: 224px 1fr; height: 100dvh; }
+.tk-shared { display: grid; grid-template-rows: 52px 1fr; height: 100dvh; }
 .tk-app.collapsed { grid-template-columns: 64px 1fr; }
 .tk-top { grid-column: 1 / -1; display: flex; align-items: center; gap: .8rem; padding: 0 1rem;
   background: var(--bg-app); border-bottom: 1px solid var(--line); }
@@ -445,7 +446,8 @@ textarea.tk-input { height: auto; padding: .5rem .7rem; resize: vertical; width:
 
 /* settings */
 .tk-settings-layout { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 1.4rem; align-items: start; }
-.tk-settings-nav { position: sticky; top: 1rem; display: flex; flex-direction: column; gap: 1px; }
+.tk-settings-nav { position: sticky; top: 1rem; display: flex; flex-direction: column; gap: 1px; max-height: calc(100dvh - 52px - 2rem); overflow-y: auto; overscroll-behavior: contain; }
+.tk-settings-end { height: 1px; }
 .tk-settings-nav h6 { margin: .8rem .6rem .3rem; font-size: .68rem; letter-spacing: .06em; text-transform: uppercase; color: var(--txt-faint); font-weight: 600; }
 .tk-settings-nav h6:first-child { margin-top: 0; }
 .tk-settings-nav a { padding: .38rem .6rem; border-radius: var(--radius-sm); color: var(--txt-dim); font-size: .86rem; }
@@ -458,6 +460,8 @@ textarea.tk-input { height: auto; padding: .5rem .7rem; resize: vertical; width:
   .tk-settings-nav { position: sticky; top: 0; z-index: 3; flex-direction: row; overflow-x: auto; background: var(--bg-pane, var(--bg-app)); padding: .3rem 0; }
   .tk-settings-nav h6 { display: none; }
   .tk-settings-nav a { white-space: nowrap; }
+  .tk-settings-nav { max-height: none; overflow-y: hidden; }
+  .tk-settings-body > * { scroll-margin-top: 3.2rem; } /* below the sticky row of sections */
 }
 .tk-settings-body { max-width: 50rem; }
 .tk-settings.tk-card-box { padding: 1.1rem 1.3rem 1rem; }

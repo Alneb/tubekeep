@@ -31,7 +31,7 @@ pub use history::{Change, Changes, Fresh, HistoryLine, SegmentsChange, Span};
 pub const PROBE_JSON: &str = "probe.json";
 /// What yt-dlp writes subtitles as (`--sub-format json3/srv3/vtt/best`).
 const SUB_EXTS: &[&str] = &["json3", "srv1", "srv2", "srv3", "vtt", "ttml", "srt", "ass"];
-const MEDIA_EXTS: &[&str] = &["mkv", "mp4", "webm", "m4a", "mka", "opus", "mov", "ogg", "mp3", "aac", "flac", "wav"];
+pub const MEDIA_EXTS: &[&str] = &["mkv", "mp4", "webm", "m4a", "mka", "opus", "mov", "ogg", "mp3", "aac", "flac", "wav"];
 /// Media files that are sound only (audio-only downloads).
 pub const AUDIO_EXTS: &[&str] = &["m4a", "mka", "opus", "ogg", "mp3", "aac", "flac", "wav"];
 const THUMB_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp"];
@@ -708,7 +708,7 @@ impl Library {
         let mut c = std::process::Command::new("ffmpeg");
         c.args(["-nostdin", "-loglevel", "error", "-y", "-i"]).arg(&media);
         for (_, p) in &tracks {
-            c.arg("-i").arg(p);
+            sub_input(&mut c, p);
         }
         // Everything of the original but its old subtitles, then the new ones; streams copied, not re-encoded.
         c.args(["-map", "0", "-map", "-0:s"]);
@@ -731,6 +731,15 @@ impl Library {
         fs::rename(&tmp, &media).map_err(|e| format!("{}: {e}", media.display()))?;
         Ok(tracks.len())
     }
+}
+
+/// `-i <subtitle file>` for ffmpeg, which refuses a text track that is not UTF-8 ("Invalid UTF-8 in decoded
+/// subtitles text"): such a file (an old import, a hand-made one) is read as Windows-1252, which takes any byte.
+pub(crate) fn sub_input(c: &mut std::process::Command, p: &std::path::Path) {
+    if fs::read(p).is_ok_and(|b| std::str::from_utf8(&b).is_err()) {
+        c.args(["-sub_charenc", "CP1252"]);
+    }
+    c.arg("-i").arg(p);
 }
 
 /// A channel's pictures under Jellyfin's names in its folder: the avatar is `poster.jpg`, the banner `banner.jpg`.

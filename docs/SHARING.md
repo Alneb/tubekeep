@@ -11,10 +11,12 @@ Read-only pages anyone can open without signing in, for videos you choose to sha
 - **`/s/l/<token>`**, a share link: one video's page, or the list of a channel's or playlist's videos, with each
   video under `/s/l/<token>/v/<id>`.
 
-A video's page always shows the video (the browser's own player, with seeking), its title, channel, date and length.
-Each setting adds one more thing: the **description**, the **subtitles** (as tracks of the player; the first one written
-by people is on by default), and the **comments** (the first 300, as yt-dlp ordered them: top comments first,
-replies indented). Comments name other people, so they are off by default.
+A video's page is the web app's own watch page, read-only: tubekeep's player (SponsorBlock, chapters, the "most
+replayed" heatmap, captions, keys), the title, channel, date and length, File and YouTube buttons, and the
+transcript. Nothing is saved (no progress, no lists) and nothing else of the library is reachable from it: no
+channel page, no "more from", no search. Each setting adds one more thing: the **description**, the **subtitles**
+(captions and transcript), and the **comments** (with a stream's live chat). Comments name other people, so they
+are off by default. Lists (a channel's or a playlist's link, the public list) are plain pages made by the server.
 
 ## The rules (tubekeep-core `sharing.rs`, tested there)
 
@@ -39,11 +41,15 @@ removed or expired link is "not found". A link stays in the index when the libra
 
 ## Why it is safe to open to the world
 
-- **No script, nothing inline, nothing from outside `/s/`.** The pages are HTML made by the server; the only things they
-  load are the stylesheet (`/s/style.css`), thumbnails, the video and its subtitles, all under `/s/`. The
-  Content-Security-Policy says so: `default-src 'none'; img-src 'self'; media-src 'self'; style-src 'self';
-  base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. Even text that got past the escaping could not run.
-  Any other address under `/s/` is the same "not found" page, never the web app (whose files live outside `/s/`).
+- **Nothing from outside `/s/`.** A video's page loads the web app's built files from `/s/app/` (only built files:
+  scripts, styles, icons) and reads JSON from `/s/api/videos/<id>` (or `/s/l/<token>/api/…`): the video as the app
+  knows it, for nobody (no one's progress, lists or history), with its file, thumbnail and subtitles under the same
+  `/s/` paths, and only what the settings show; comments and the live chat only when comments are shown. Its
+  Content-Security-Policy runs the app's own script and nothing else: `default-src 'none'; script-src 'self';
+  style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self';
+  base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. The list pages are HTML made by the server, with
+  no script at all (`default-src 'none'; img-src 'self'; media-src 'self'; style-src 'self'; …`). Any other
+  address under `/s/` is the same "not found" page. Behind a sign-in proxy only `/s/` needs to be open.
 - **Every text is escaped** (`& < > " '`): titles, descriptions, comments, channel names.
 - **Read-only.** Every `/s/` route answers GET and HEAD only; POST, PUT, PATCH, DELETE and OPTIONS get 405, on
   every path, shown or not (tested). The one thing a visit writes is a share link's view count. Making and removing

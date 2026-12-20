@@ -179,7 +179,11 @@ struct ScheduleOut {
 
 /// `GET /api/v1/schedule`: what runs next and when, and how the refresh is going (or went), in numbers.
 async fn schedule(State(app): State<Arc<App>>, _: User) -> Result<Json<ScheduleOut>, ApiError> {
-    let settings = app.library.load_settings().map_err(|e| ApiError::internal(e.to_string()))?;
+    let lib = Arc::clone(&app);
+    let settings = tokio::task::spawn_blocking(move || lib.library.load_settings())
+        .await
+        .map_err(|e| ApiError::internal(format!("settings task: {e}")))?
+        .map_err(|e| ApiError::internal(e.to_string()))?;
     let plan = tubekeep_jobs::Schedule::from_limits(&settings.schedule.refresh);
     let deep = settings.downloads.comments.deep_per_night;
     let (upcoming, candidates, missing) =
@@ -230,14 +234,19 @@ struct BigOut {
 }
 
 async fn big_list(app: &Arc<App>, q: BigQuery) -> Result<BigOut, ApiError> {
-    let settings = app.library.load_settings().map_err(|e| ApiError::internal(e.to_string()))?;
+    let lib = Arc::clone(app);
+    let settings = tokio::task::spawn_blocking(move || lib.library.load_settings())
+        .await
+        .map_err(|e| ApiError::internal(format!("settings task: {e}")))?
+        .map_err(|e| ApiError::internal(e.to_string()))?;
     let above =
         q.above.unwrap_or(if settings.downloads.long_video_max_height > 0 { settings.downloads.long_video_max_height } else { 1080 });
     let min_bytes = (q.min_gib.unwrap_or(2.0).max(0.0) * f64::from(1u32 << 30)) as u64;
     let min_seconds = q.min_minutes.unwrap_or(0) * 60;
-    let (files, stats) = app.db(move |s| Ok((s.big_files(above, min_bytes, min_seconds)?, s.library_stats()?))).await?;
+    // Only the count of unread files: the whole library summary (the page reads it already) was computed again here.
+    let (files, unread) = app.db(move |s| Ok((s.big_files(above, min_bytes, min_seconds)?, s.media_info_missing()?.len() as u64))).await?;
     let bytes = files.iter().map(|f| f.bytes).sum();
-    Ok(BigOut { above, files, bytes, unread: (stats.videos - stats.without_file).saturating_sub(stats.files_read) })
+    Ok(BigOut { above, files, bytes, unread })
 }
 
 /// `GET /api/v1/files/big?above=1080&min_gib=2&min_minutes=0`: kept files bigger than they need to be.
@@ -333,11 +342,11 @@ async fn videos(State(app): State<Arc<App>>, user: User, Q(p): Q<ListParams>) ->
 }
 
 #[derive(Serialize)]
-struct Subtitle {
-    lang: String,
-    auto: bool,
+pub(crate) struct Subtitle {
+    pub(crate) lang: String,
+    pub(crate) auto: bool,
     /// WebVTT for the player (404 when only the original could be kept).
-    url: String,
+    pub(crate) url: String,
 }
 
 #[derive(Serialize)]
@@ -361,16 +370,16 @@ struct VotesOut {
 }
 
 #[derive(Serialize)]
-struct Full {
+pub(crate) struct Full {
     #[serde(flatten)]
-    card: Card,
-    description: String,
+    pub(crate) card: Card,
+    pub(crate) description: String,
     tags: Vec<String>,
     language: Option<String>,
     channel_handle: Option<String>,
-    subtitles: Vec<Subtitle>,
-    has_comments: bool,
-    has_live_chat: bool,
+    pub(crate) subtitles: Vec<Subtitle>,
+    pub(crate) has_comments: bool,
+    pub(crate) has_live_chat: bool,
     added_at: String,
     availability_since: Option<String>,
     /// The asking user's progress.
@@ -412,26 +421,31 @@ fn counts_of(root: &std::path::Path, channel_dir: &str, stem: &str) -> Counts {
 
 async fn video(State(app): State<Arc<App>>, user: User, Path(id): Path<String>) -> Result<Json<Full>, ApiError> {
     let id = parse_video(&id)?;
+    full(&app, id, Some(user.name)).await?.map(Json).ok_or_else(|| ApiError::not_found("no such video in the library"))
+}
+
+/// The watch page's video: for `user`, or (`None`, a share page) for nobody: no progress, lists or history.
+pub(crate) async fn full(app: &Arc<App>, id: VideoId, user: Option<String>) -> Result<Option<Full>, ApiError> {
     let full = app
         .db(move |s| {
             let Some(d) = s.video(&id)? else { return Ok(None) };
-            let mine = s.user_video(&user.name, &id)?;
-            let later = s.is_later(&user.name, &id)?;
-            let lists = s.playlists_with(&user.name, &id)?;
+            let (mine, later, lists, history) = match &user {
+                Some(u) => (s.user_video(u, &id)?, s.is_later(u, &id)?, s.playlists_with(u, &id)?, s.history(&id)?),
+                None => (None, false, Vec::new(), Vec::new()),
+            };
             let sb = s.sponsorblock_get(&id)?;
             let votes = s.votes_get(&id)?;
-            let history = s.history(&id)?;
             let refresh = s.refresh_state(&id)?;
             Ok(Some((d, mine, later, lists, sb, votes, history, refresh)))
         })
         .await?;
     let Some((d, mine, later, lists, sb, votes, history, (checked_at, queued))) = full else {
-        return Err(ApiError::not_found("no such video in the library"));
+        return Ok(None);
     };
     let (root, dir, stem) = (app.library.root.clone(), d.channel_dir.clone(), d.stem.clone());
     let counts = tokio::task::spawn_blocking(move || counts_of(&root, &dir, &stem)).await.unwrap_or_default();
     let vid = d.row.id.to_string();
-    Ok(Json(Full {
+    Ok(Some(Full {
         card: Card::from(d.row),
         description: d.description,
         tags: d.tags,

@@ -19,7 +19,8 @@
   import { lines as fileLines, summary as fileSummary } from "../lib/mediainfo.js";
   import { changeText as sbChangeText } from "../lib/player/sponsorblock.js";
 
-  let { id } = $props();
+  // readonly: a share link's page (Shared.svelte): the same page, without anything that saves or leads elsewhere.
+  let { id, readonly = false } = $props();
   // Videos played in this tab, so "next" never goes back to one (two videos would take turns forever).
   const played = (globalThis.__tkPlayed ??= new Set());
   let v = $state(null);
@@ -66,6 +67,7 @@
         tab = x.has_comments ? "comments" : x.subtitles.length ? "transcript" : "comments";
         get(`/videos/${want}/timeline`).then((t) => want === id && (timeline = t), () => {});
         file = null;
+        if (readonly) return;
         if (x.media_url) get(`/videos/${want}/file`).then((f) => want === id && (file = f), (e) => want === id && (file = { error: e.message }));
         get(`/videos?channel=${x.channel_id}&size=13`).then(async (p) => {
           if (want !== id) return;
@@ -78,7 +80,7 @@
   });
 
   $effect(() => {
-    const want = list;
+    const want = readonly ? null : list;
     if (!want) return void (pl = null);
     if (pl?.id === want) return;
     get(`/playlists/${encodeURIComponent(want)}`).then((x) => want === list && (pl = x), () => (pl = null));
@@ -184,7 +186,7 @@
     <div class="tk-watch-player">
       {#if v.media_url}
         {#key v.id}
-          <Player bind:this={player} bind:time {v} start={startAt} chapters={timeline.chapters} heatmap={timeline.heatmap} onprogress={saveProgress}
+          <Player bind:this={player} bind:time {v} start={startAt} chapters={timeline.chapters} heatmap={timeline.heatmap} onprogress={readonly ? undefined : saveProgress}
             {next} onnext={() => next && go(nextHref(next))} onended={() => settings.autoplay && next && go(nextHref(next))} />
         {/key}
       {:else}
@@ -195,8 +197,12 @@
     <div class="tk-watch-main">
       <h1 class="tk-watch-title">{v.title}</h1>
       <div class="tk-watch-bar">
-        <a class="tk-watch-channel" href={`/channel/${v.channel_id}`}><Avatar id={v.channel_id} name={v.channel_name} size={36} /><span>{v.channel_name}</span></a>
+        <svelte:element this={readonly ? "span" : "a"} class="tk-watch-channel" href={readonly ? undefined : `/channel/${v.channel_id}`}><Avatar id={readonly ? null : v.channel_id} name={v.channel_name} size={36} /><span>{v.channel_name}</span></svelte:element>
         <div class="tk-watch-actions">
+          {#if readonly}
+            {#if v.media_url}<a class="tk-btn" href={v.media_url} download><Icon name="download" size={16} />File</a>{/if}
+            <a class="tk-btn" href={`https://www.youtube.com/watch?v=${v.id}`} target="_blank" rel="noreferrer">YouTube</a>
+          {:else}
           {#if isGone(v)}<span class="tk-pill danger">Gone: {availabilityText[v.availability]}{v.availability_since ? ` since ${v.availability_since.slice(0, 10)}` : ""}</span>{/if}
           <button class="tk-btn" class:on={v.me.watched_at} onclick={toggleWatched}><Icon name="check" size={16} />{v.me.watched_at ? "Watched" : "Mark watched"}</button>
           <button class="tk-btn" class:on={v.later} onclick={toggleLater}><Icon name="clock" size={16} />{v.later ? "In Watch later" : "Watch later"}</button>
@@ -221,6 +227,7 @@
             title={v.refresh.queued ? "Waits for the next nightly refresh; click to take it out" : "Look at it again on YouTube with the next nightly refresh (metadata, thumbnail, subtitles, comments)"}><Icon name="refresh" size={16} />{v.refresh.queued ? "In refresh queue" : "Refresh"}</button>{/if}
           {#if session.me?.admin}<button class="tk-btn" onclick={share} title="A public link to this video (no sign-in)"><Icon name="cast" size={16} />Share</button>{/if}
           {#if session.me?.admin}<button class="tk-btn" onclick={() => (confirming = true)}><Icon name="trash" size={16} />Delete</button>{/if}
+          {/if}
         </div>
       </div>
 
@@ -228,7 +235,7 @@
       <div class="tk-desc" class:open>
         <div class="tk-sub">
           {#if v.counts.views != null}{`${v.counts.views.toLocaleString()} views · `}{/if}{v.upload_date ?? ""} ({ago(v.upload_date)}) · {duration(v.duration_s)} · downloaded {ago(v.added_at)}
-          · {v.refresh.checked_at ? `checked on YouTube ${ago(new Date(v.refresh.checked_at * 1000).toISOString())}` : "not checked since the download"}
+          {#if !readonly}· {v.refresh.checked_at ? `checked on YouTube ${ago(new Date(v.refresh.checked_at * 1000).toISOString())}` : "not checked since the download"}{/if}
           {#if v.counts.comments != null} · {v.counts.comments.toLocaleString()} comments on YouTube{/if}
           {#if v.votes} · {v.votes.likes.toLocaleString()} likes · {v.votes.dislikes.toLocaleString()} dislikes{/if}
           {#if file && !file.error} · <span data-testid="file-summary">{fileSummary(file)}</span>{/if}
@@ -244,7 +251,7 @@
             </ol>
           {/if}
           {#if v.tags.length}<p class="tk-tags">{#each v.tags as t}<span>#{t}</span>{/each}</p>{/if}
-          {#if v.sponsorblock}<p class="tk-sub">SponsorBlock: {count(Array.isArray(v.sponsorblock.segments) ? v.sponsorblock.segments.length : 0, "segment")} (fetched {ago(v.sponsorblock.fetched_at)}) · <a href="/settings#playback">what each kind does</a></p>{/if}
+          {#if v.sponsorblock}<p class="tk-sub">SponsorBlock: {count(Array.isArray(v.sponsorblock.segments) ? v.sponsorblock.segments.length : 0, "segment")} (fetched {ago(v.sponsorblock.fetched_at)}){#if !readonly} · <a href="/settings#playback">what each kind does</a>{/if}</p>{/if}
           {#if file}
             <h3>File</h3>
             {#if file.error}<p class="tk-sub">Could not read the file: {file.error}</p>

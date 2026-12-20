@@ -948,6 +948,22 @@ pub fn backfill_media_info(
             break;
         }
         let Ok(vid) = id.parse::<VideoId>() else { continue };
+        // The index names a file that is gone, while the same name with another extension is there (a container
+        // change the index missed): follow the file instead of failing on it at every pass.
+        let found;
+        let rel = match rel.rsplit_once('.') {
+            Some((base, _)) if !root.join(rel).exists() => {
+                match tubekeep_files::MEDIA_EXTS.iter().find(|e| root.join(format!("{base}.{e}")).is_file()) {
+                    Some(ext) => {
+                        store.set_media_ext(&vid, ext).map_err(|e| e.to_string())?;
+                        found = format!("{base}.{ext}");
+                        &found
+                    }
+                    None => rel,
+                }
+            }
+            _ => rel,
+        };
         match media_info(store, root, &vid, rel) {
             Ok(_) => read += 1,
             Err(e) => failed.push(format!("{rel}: {e}")),

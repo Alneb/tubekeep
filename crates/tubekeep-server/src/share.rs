@@ -33,22 +33,31 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/s/l/{token}/v/{id}", get(link_video))
         .route("/s/l/{token}/v/{id}/{asset}", get(link_asset))
         .route("/s/l/{token}/v/{id}/subs/{file}", get(link_subtitle))
+        // The web app's watch page, read-only (`web/src/Shared.svelte`): its files, and the JSON it reads.
+        .route("/s/app/{*file}", get(app_file))
+        .route("/s/api/videos/{id}", get(public_api_video))
+        .route("/s/api/videos/{id}/{what}", get(public_api_extra))
+        .route("/s/l/{token}/api/target", get(link_api_target))
+        .route("/s/l/{token}/api/videos/{id}", get(link_api_video))
+        .route("/s/l/{token}/api/videos/{id}/{what}", get(link_api_extra))
         // Anything else under /s/ is this page's "not found", never the web app (whose files live outside /s/).
         .route("/s/{*rest}", get(|| async { not_found() }))
         .layer(middleware::map_response(harden))
 }
 
-/// Headers on every public answer: no script, no framing, no referrer, not indexed.
+/// Headers on every public answer: no script (but the web app's own, on its page), no framing, no referrer, not indexed.
 async fn harden(mut r: Response) -> Response {
     let h = r.headers_mut();
     let set = |h: &mut axum::http::HeaderMap, k: &'static str, v: &'static str| {
         h.insert(k, HeaderValue::from_static(v));
     };
-    set(
-        h,
-        "content-security-policy",
-        "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-    );
+    if !h.contains_key("content-security-policy") {
+        set(
+            h,
+            "content-security-policy",
+            "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        );
+    }
     set(h, "x-content-type-options", "nosniff");
     set(h, "referrer-policy", "no-referrer");
     set(h, "x-frame-options", "DENY");
@@ -201,8 +210,122 @@ async fn link_video(State(app): State<Arc<App>>, Path((token, id)): Path<(String
     video_page(&app, &v, &id).await
 }
 
+/// The web app's page for a shared video: its files from `/s/app/` (only `/s/` is open past a sign-in proxy), no
+/// manifest (it needs the session). The CSP lets the app's own script run and nothing else.
+fn app_page() -> Option<Response> {
+    let html = std::str::from_utf8(crate::web::asset("/index.html")?).ok()?;
+    let html: String = html
+        .lines()
+        .filter(|l| !l.contains("rel=\"manifest\""))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("\"/assets/", "\"/s/app/assets/")
+        .replace("\"/favicon.png\"", "\"/s/app/favicon.png\"")
+        .replace("\"/apple-touch-icon.png\"", "\"/s/app/apple-touch-icon.png\"");
+    let mut r = Html(html).into_response();
+    let h = r.headers_mut();
+    h.insert(
+        "content-security-policy",
+        HeaderValue::from_static(
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        ),
+    );
+    h.insert("cache-control", HeaderValue::from_static("no-cache"));
+    Some(r)
+}
+
+/// `/s/app/…`: the web app's built files (scripts, styles, icons), nothing else of the server.
+async fn app_file(Path(file): Path<String>) -> Response {
+    let path = format!("/{file}");
+    let ok = file.starts_with("assets/") || (file.ends_with(".png") && !file.contains('/'));
+    match crate::web::asset(&path).filter(|_| ok) {
+        Some(bytes) => {
+            let cache = if file.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+            ([("content-type", crate::web::content_type(&path)), ("cache-control", cache)], bytes).into_response()
+        }
+        None => not_found(),
+    }
+}
+
+async fn public_api_video(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    let Some(v) = visit(&app, None).await else { return not_found() };
+    api_video(&app, &v, &id).await
+}
+
+async fn link_api_video(State(app): State<Arc<App>>, Path((token, id)): Path<(String, String)>) -> Response {
+    let Some(v) = visit(&app, Some(token)).await else { return not_found() };
+    api_video(&app, &v, &id).await
+}
+
+/// Which video a link to one video shows (its landing page names none in the path).
+async fn link_api_target(State(app): State<Arc<App>>, Path(token): Path<String>) -> Response {
+    match visit(&app, Some(token)).await.and_then(|v| v.link).map(|(_, t)| t) {
+        Some(ShareTarget::Video(id)) => axum::Json(serde_json::json!({ "video": id.as_str() })).into_response(),
+        _ => not_found(),
+    }
+}
+
+async fn public_api_extra(State(app): State<Arc<App>>, Path((id, what)): Path<(String, String)>) -> Response {
+    let Some(v) = visit(&app, None).await else { return not_found() };
+    api_extra(&app, &v, &id, &what).await
+}
+
+async fn link_api_extra(State(app): State<Arc<App>>, Path((token, id, what)): Path<(String, String, String)>) -> Response {
+    let Some(v) = visit(&app, Some(token)).await else { return not_found() };
+    api_extra(&app, &v, &id, &what).await
+}
+
+/// The video as `/api/v1/videos/<id>` gives it, for nobody (no progress, lists or history), its files under this
+/// visit's paths, and only what the sharing settings show.
+async fn api_video(app: &Arc<App>, v: &Visit, id: &str) -> Response {
+    let Some(d) = allowed(app, v, id).await else { return not_found() };
+    let Ok(Some(mut f)) = crate::api::full(app, d.row.id.clone(), None).await else { return not_found() };
+    let s = &v.settings;
+    let base = format!("{}/v/{}", v.base(), d.row.id);
+    f.card.media_url = Some(format!("{base}/media"));
+    f.card.thumb_url = format!("{base}/thumb");
+    if s.show_subtitles {
+        for t in &mut f.subtitles {
+            t.url = format!("{base}/subs/{}{}.vtt", t.lang, if t.auto { ".auto" } else { "" });
+        }
+    } else {
+        f.subtitles.clear();
+    }
+    if !s.show_description {
+        f.description.clear();
+    }
+    if !s.show_comments {
+        f.has_comments = false;
+        f.has_live_chat = false;
+    }
+    axum::Json(f).into_response()
+}
+
+/// The timeline (always), the comments and the live chat (when the settings show comments).
+async fn api_extra(app: &Arc<App>, v: &Visit, id: &str, what: &str) -> Response {
+    let Some(d) = allowed(app, v, id).await else { return not_found() };
+    let suffix = match what {
+        "timeline" => ".info.json.zst",
+        "comments" if v.settings.show_comments => ".comments.json.zst",
+        "live_chat" if v.settings.show_comments => ".live_chat.json.zst",
+        _ => return not_found(),
+    };
+    let Ok(path) = watch::sidecar(app, d.row.id.as_str(), suffix.into()).await else { return not_found() };
+    let Ok(bytes) = watch::read(path).await else { return not_found() };
+    let json = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap_or(serde_json::Value::Null);
+    use tubekeep_files::player;
+    match what {
+        "timeline" => axum::Json(bytes.map(|b| player::timeline(&json(&b))).unwrap_or_default()).into_response(),
+        "comments" => axum::Json(bytes.map(|b| player::comments(&json(&b))).unwrap_or_default()).into_response(),
+        _ => axum::Json(bytes.map(|b| player::live_chat(&String::from_utf8_lossy(&b))).unwrap_or_default()).into_response(),
+    }
+}
+
 async fn video_page(app: &Arc<App>, v: &Visit, id: &str) -> Response {
     let Some(d) = allowed(app, v, id).await else { return not_found() };
+    if let Some(page) = app_page() {
+        return page;
+    }
     let base = format!("{}/v/{}", v.base(), d.row.id);
     let s = &v.settings;
     let mut body = String::new();
@@ -354,7 +477,13 @@ fn link_out(link: ShareLink, s: &SharingSettings) -> LinkOut {
 }
 
 async fn links_list(State(app): State<Arc<App>>, _: crate::auth::Admin) -> Result<axum::Json<Vec<LinkOut>>, crate::ApiError> {
-    let s = app.library.load_settings().map_err(|e| crate::ApiError::internal(e.to_string()))?.sharing;
+    // The settings file is on the library's disk: read off the async threads (a busy disk held up every request).
+    let lib = Arc::clone(&app);
+    let s = tokio::task::spawn_blocking(move || lib.library.load_settings())
+        .await
+        .map_err(|e| crate::ApiError::internal(format!("settings task: {e}")))?
+        .map_err(|e| crate::ApiError::internal(e.to_string()))?
+        .sharing;
     let links = app.db(|st| st.share_links()).await?;
     Ok(axum::Json(links.into_iter().map(|l| link_out(l, &s)).collect()))
 }

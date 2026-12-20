@@ -11,11 +11,11 @@ const PLACEHOLDER: &str = "<!doctype html><meta charset=utf-8><title>tubekeep</t
 <p>The web UI was not built into this binary. Run <code>npm ci &amp;&amp; npm run build</code> in <code>web/</code>, then \
 <code>cargo build</code> again. The API works without it: <a href=/api/v1/auth>/api/v1/auth</a>.";
 
-fn asset(path: &str) -> Option<&'static [u8]> {
+pub(crate) fn asset(path: &str) -> Option<&'static [u8]> {
     ASSETS.iter().find(|(p, _)| *p == path).map(|(_, b)| *b)
 }
 
-fn content_type(path: &str) -> &'static str {
+pub(crate) fn content_type(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or("") {
         "html" => "text/html; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",

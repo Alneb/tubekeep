@@ -52,6 +52,12 @@ impl Store {
         Ok(())
     }
 
+    /// The video's media file now has extension `ext` (found on the disk under the same name).
+    pub fn set_media_ext(&self, id: &VideoId, ext: &str) -> Result<(), StoreError> {
+        self.db.execute("UPDATE videos SET media_ext = ?2 WHERE id = ?1", rusqlite::params![id.as_str(), ext])?;
+        Ok(())
+    }
+
     /// Videos with a media file and no reading of it yet (or one of another file), with the file's path.
     pub fn media_info_missing(&self) -> Result<Vec<(String, String)>, StoreError> {
         let mut st = self.db.prepare(

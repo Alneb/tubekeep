@@ -938,8 +938,18 @@ async fn public_pages_show_only_what_the_settings_and_links_allow() {
     let (s, h, b) = get("/s/v/jNQXAC9IVRw").await;
     assert_eq!(s, StatusCode::OK);
     let page = text(&b);
-    assert!(page.contains("<video") && page.contains("Me at the zoo") && page.contains("/s/v/jNQXAC9IVRw/subs/en.vtt"), "{page}");
-    assert!(!page.contains("<script") && !page.contains("<style"), "no script, no inline style on a public page");
+    // The web app's watch page, read-only: its files from /s/app/, what it shows from /s/api/.
+    assert!(page.contains("/s/app/assets/") && !page.contains("rel=\"manifest\""), "{page}");
+    let (s, _, b) = get("/s/api/videos/jNQXAC9IVRw").await;
+    let v: Value = serde_json::from_slice(&b).expect("json");
+    assert_eq!((s, v["title"].as_str()), (StatusCode::OK, Some("Me at the zoo")), "{v}");
+    assert_eq!(v["media_url"], "/s/v/jNQXAC9IVRw/media");
+    assert_eq!(v["subtitles"][0]["url"], "/s/v/jNQXAC9IVRw/subs/en.vtt");
+    assert_eq!((v["me"]["position_s"].as_f64(), v["playlists"].as_array().map(Vec::len)), (Some(0.0), Some(0)), "nobody's state");
+    assert_eq!(get("/s/api/videos/jNQXAC9IVRw/timeline").await.0, StatusCode::OK);
+    assert_eq!(get("/s/api/videos/jNQXAC9IVRw/other").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get("/s/api/videos/aaaaaaaaaaa").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get("/s/app/index.html").await.0, StatusCode::NOT_FOUND, "only the built files");
     // Read-only: no method but GET/HEAD reaches a public route, by anyone, on a shown page or not.
     for m in ["POST", "PUT", "PATCH", "DELETE"] {
         for uri in ["/s/", "/s/v/jNQXAC9IVRw", "/s/v/jNQXAC9IVRw/media", "/s/l/0123456789abcdef0123456789abcdef", "/s/x"] {
@@ -961,7 +971,7 @@ async fn public_pages_show_only_what_the_settings_and_links_allow() {
     assert_eq!((s, css.get("content-type").and_then(|v| v.to_str().ok())), (StatusCode::OK, Some("text/css; charset=utf-8")));
     let csp = h.get("content-security-policy").and_then(|v| v.to_str().ok()).unwrap_or("");
     assert!(
-        csp.contains("default-src 'none'") && csp.contains("style-src 'self'") && !csp.contains("script-src") && !csp.contains("unsafe"),
+        csp.contains("default-src 'none'") && csp.contains("script-src 'self';") && !csp.contains("unsafe-eval") && csp.contains("frame-ancestors 'none'"),
         "{csp}"
     );
     assert_eq!(h.get("x-robots-tag").and_then(|v| v.to_str().ok()), Some("noindex, nofollow"));
@@ -975,7 +985,8 @@ async fn public_pages_show_only_what_the_settings_and_links_allow() {
     assert_eq!(get("/s/v/aaaaaaaaaaa").await.0, StatusCode::NOT_FOUND, "not in the library: the same answer");
     // Subtitles off: no track, and the file is refused.
     set_sharing(&w, json!({"enabled": true, "catalogue": false, "allow": ["UC4QobU6STFB0P71PMvOGN5A"], "show_subtitles": false})).await;
-    assert!(!text(&get("/s/v/jNQXAC9IVRw").await.2).contains("<track"));
+    let (_, _, b) = get("/s/api/videos/jNQXAC9IVRw").await;
+    assert_eq!(serde_json::from_slice::<Value>(&b).expect("json")["subtitles"], json!([]));
     assert_eq!(get("/s/v/jNQXAC9IVRw/subs/en.vtt").await.0, StatusCode::NOT_FOUND);
     assert_eq!(get("/s/").await.0, StatusCode::NOT_FOUND, "no catalogue unless asked for");
 
@@ -990,7 +1001,11 @@ async fn public_pages_show_only_what_the_settings_and_links_allow() {
     assert_eq!(link["label"], "Me at the zoo");
     let (s, _, b) = w.call("GET", &path, None, None, &[]).await;
     assert_eq!(s, StatusCode::OK, "the link opens what it names");
-    assert!(text(&b).contains(&format!("{path}/v/jNQXAC9IVRw/media")));
+    assert!(text(&b).contains("/s/app/assets/"), "the app's page");
+    let (_, _, b) = w.call("GET", &format!("{path}/api/target"), None, None, &[]).await;
+    assert_eq!(serde_json::from_slice::<Value>(&b).expect("json")["video"], "jNQXAC9IVRw");
+    let (_, _, b) = w.call("GET", &format!("{path}/api/videos/jNQXAC9IVRw"), None, None, &[]).await;
+    assert_eq!(serde_json::from_slice::<Value>(&b).expect("json")["media_url"], format!("{path}/v/jNQXAC9IVRw/media"));
     assert_eq!(w.call("GET", &format!("{path}/v/jNQXAC9IVRw/media"), None, None, &[]).await.0, StatusCode::OK);
     assert_eq!(get("/s/v/jNQXAC9IVRw").await.0, StatusCode::NOT_FOUND, "the link does not make it public");
     assert_eq!(w.json("GET", "/api/v1/shares", "root", None).await.1[0]["views"], 1);

@@ -323,7 +323,7 @@ impl Library {
             let mut c = gentle.command();
             c.arg("-i").arg(&media).args(["-f", "ffmetadata", "-i"]).arg(&meta);
             for (_, _, p) in &subs {
-                c.arg("-i").arg(p);
+                crate::sub_input(&mut c, p);
             }
             // Video (not a cover picture), audio and attachments always; the subtitles inside unless the
             // sidecars replace them. Other data streams (an MP4's timecode track) stay out of an MKV.

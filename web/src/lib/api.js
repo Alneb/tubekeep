@@ -11,6 +11,11 @@ export class ApiError extends Error {
 }
 
 let started = null;
+// Where the JSON lives: /api/v1, or on a share page (Shared.svelte) the share's own read-only paths.
+let base = "/api/v1";
+export function setApiBase(b) {
+  base = b;
+}
 function checkStart(r) {
   const s = r.headers.get("x-start-timestamp");
   if (!s) return;
@@ -27,7 +32,7 @@ export async function api(method, path, body, { keepalive = false } = {}) {
   }
   let r;
   try {
-    r = await fetch(`/api/v1${path}`, init);
+    r = await fetch(`${base}${path}`, init);
   } catch {
     throw new ApiError(0, "tubekeep cannot be reached (offline, or the server is restarting)");
   }

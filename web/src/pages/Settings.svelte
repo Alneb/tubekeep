@@ -114,20 +114,33 @@
         errs.push(`${what}: ${e.message}`);
         return fallback;
       });
-    stats = await soft("/stats", "Library counts", null);
-    tokens = await soft("/tokens", "API tokens", []);
-    if (login && session.me?.admin) users = await soft("/users", "Accounts", []);
-    if (session.me?.admin) {
-      lib = await soft("/settings", "The library's settings", null);
+    // All at once: one after another, a slow disk or a busy index made the page wait for the sum of them.
+    const admin = session.me?.admin;
+    const none = Promise.resolve(null);
+    const [st, tk, us, lb, ln, ck, pt, jl] = await Promise.all([
+      soft("/stats", "Library counts", null),
+      soft("/tokens", "API tokens", []),
+      login && admin ? soft("/users", "Accounts", []) : none,
+      admin ? soft("/settings", "The library's settings", null) : none,
+      admin ? soft("/shares", "Share links", []) : none,
+      admin ? soft("/settings/cookies", "The cookies file", null) : none,
+      admin ? get("/pot").catch(() => null) : none, // unreadable: the card says nothing
+      admin ? soft("/jellyfin", "Jellyfin", null) : none,
+    ]);
+    stats = st;
+    tokens = tk;
+    if (login && admin) users = us;
+    if (admin) {
+      lib = lb;
       if (lib) {
         urlsText = lib.notifications.urls.join("\n");
         allowText = lib.sharing.allow.join("\n");
         denyText = lib.sharing.deny.join("\n");
       }
-      links = await soft("/shares", "Share links", []);
-      cookies = await soft("/settings/cookies", "The cookies file", null);
-      pot = await get("/pot").catch(() => null); // unreadable: the card says nothing
-      jf = await soft("/jellyfin", "Jellyfin", null);
+      links = ln;
+      cookies = ck;
+      pot = pt;
+      jf = jl;
       // Not awaited: a Jellyfin that does not answer must not hold up the page (the request waits up to a minute).
       if (jf?.token && lib?.jellyfin.url && !jfNames.length)
         get("/jellyfin/users").then((r) => (jfNames = r.users), (e) => say("jellyfin", `Jellyfin's users could not be listed: ${e.message}`, true));
@@ -192,19 +205,35 @@
     ] : []],
   ]);
   let body = $state();
+  let end = $state();
   let seen = $state("appearance");
+  // The last sections are too short to reach the top of the window: at the end of the page the entry clicked
+  // (or else the last one) stays marked, instead of the observer taking it back to one higher up.
+  let atEnd = false;
+  let jumped = null;
   $effect(() => {
-    if (!body) return;
+    if (!body || !end) return;
     sections; // again when the administrator's sections appear
     const io = new IntersectionObserver(
-      (es) => { const e = es.filter((x) => x.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0]; if (e) seen = e.target.id; },
+      (es) => {
+        if (atEnd) return;
+        const e = es.filter((x) => x.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
+        if (e) seen = e.target.id;
+      },
       { rootMargin: "0px 0px -70% 0px" },
     );
     body.querySelectorAll(":scope > [id]").forEach((el) => io.observe(el));
-    return () => io.disconnect();
+    const tail = new IntersectionObserver(([e]) => {
+      atEnd = e.isIntersecting;
+      if (atEnd) seen = jumped ?? [...body.querySelectorAll(":scope > [id]")].at(-1)?.id ?? seen;
+      else jumped = null;
+    });
+    tail.observe(end);
+    return () => (io.disconnect(), tail.disconnect());
   });
   function jump(e, id) {
     e.preventDefault();
+    jumped = id;
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
     history.replaceState(history.state, "", `#${id}`);
     seen = id;
@@ -670,5 +699,6 @@
     </div>
   </section>
 {/if}
+<div class="tk-settings-end" bind:this={end} aria-hidden="true"></div>
 </div>
 </div>
