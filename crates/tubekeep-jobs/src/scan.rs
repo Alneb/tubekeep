@@ -162,10 +162,27 @@ fn scan_one(
         if pace(stop, emit) {
             return Ok(Err(Stop2::End(RunEnd::Stopped)));
         }
-        let listing = match sources.list(&url, cap) {
+        // A routine scan asks for YouTube's first page only: everything older was seen by earlier scans, so the
+        // rest of the cap would be thousands of requests to learn nothing (600 channels × 2 tabs × ~17 pages for a
+        // cap of 500, every scan). Only when that page is all new (more came out since the last scan than one
+        // page holds) is the listing asked again to the full cap.
+        let shallow = (mode == Mode::New).then_some(FIRST_PAGE).filter(|f| cap.is_none_or(|c| c > *f));
+        let mut listing = match sources.list(&url, shallow.or(cap)) {
             Ok(l) => l,
             Err(e) => return Ok(Err(stop_or_fail(e, found))),
         };
+        if let Some(f) = shallow
+            && listing.entries.len() >= f as usize
+            && !any_seen(store, sub, &listing)?
+        {
+            if pace(stop, emit) {
+                return Ok(Err(Stop2::End(RunEnd::Stopped)));
+            }
+            listing = match sources.list(&url, cap) {
+                Ok(l) => l,
+                Err(e) => return Ok(Err(stop_or_fail(e, found))),
+            };
+        }
         if found.name.is_none() {
             found.name = match sub.kind {
                 SubKind::Channel => listing.channel.clone(),
@@ -192,6 +209,21 @@ fn scan_one(
         store.sub_set_backfill(&sub.id, false)?;
     }
     Ok(Ok(found))
+}
+
+/// How many entries one request of a channel tab brings (YouTube's page is 30; a playlist's is 100): a routine scan
+/// asks for this many first.
+pub const FIRST_PAGE: u32 = 30;
+
+/// Whether a scan saw any of the listing's entries before (an upcoming one does not count: it is noted only once
+/// it is out).
+fn any_seen(store: &Store, sub: &Subscription, listing: &Listing) -> Result<bool, JobError> {
+    for e in listing.entries.iter().filter(|e| !e.not_yet) {
+        if store.sub_seen(&sub.id, e.id.as_str())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// What a scan does with the videos it lists.

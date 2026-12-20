@@ -15,7 +15,7 @@ esac
 mkdir -p "$base/versions"
 new="$base/versions/$(date -u +%Y%m%d%H%M%S)"
 if ! /opt/tools/bin/python -m pip install --quiet --disable-pip-version-check --no-cache-dir \
-    --target "$new" --upgrade $pre "yt-dlp[default]" >"$base/last-update.log" 2>&1; then
+    --target "$new" --upgrade $pre "yt-dlp[default,curl-cffi]" >"$base/last-update.log" 2>&1; then
   rm -rf "$new"
   echo "yt-dlp update failed (see $base/last-update.log); the current one stays" >&2
   exit 1

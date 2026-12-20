@@ -78,7 +78,7 @@ Read from TA's source (`download/src/subscriptions.py`, `download/src/queue.py`,
 | TubeArchivist | tubekeep |
 |---|---|
 | per-tab sizes `channel_size`, `shorts_channel_size`, `live_channel_size`, `playlist_size` (default 50), `0` = off; per-channel overwrites | the same sizes with the same meaning, plus `all`; per-subscription sizes |
-| lists with `extract_flat` and `playlist_items ":N:1"` on `/channel/<id>/<tab>` | the same |
+| lists with `extract_flat` and `playlist_items ":N:1"` on `/channel/<id>/<tab>`, to the full N every scan (~17 requests per tab for N = 500: YouTube pages hold 30) | the same for a first scan and a backfill. **A routine scan (0.2.3) asks for the first page only** (`--playlist-items 1:30`, one request): everything older was seen by earlier scans. Only when the whole page is new is the listing asked again to N. 11 channels × 2 tabs: ~370 requests a scan before, ~22 now |
 | unless `extract_flat` is set, opens **every new video** (one more request each, plus its thumbnail) before queueing | queues from the flat entry; the runner opens the video once, when it downloads it |
 | also builds each channel's metadata on every scan (one more request per channel) | the name comes from the listing itself |
 | `rand_sleep(sleep_interval)` between URLs and between videos | the runner's pause between listings |

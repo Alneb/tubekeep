@@ -44,6 +44,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/queue", get(queue).post(queue_add).delete(queue_clear))
         .route("/queue/{id}", delete(queue_remove))
         .route("/queue/{id}/retry", post(queue_retry))
+        .route("/queue/{id}/now", post(queue_now))
         .route("/queue/{id}/ignore", post(queue_ignore))
         .route("/tasks", get(tasks))
         .route("/problems", get(problems))
@@ -767,6 +768,31 @@ async fn queue_retry(State(app): State<Arc<App>>, _: Admin, Path(id): Path<Strin
         })
         .await?;
     if found { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::not_found("not in the queue")) }
+}
+
+#[derive(Serialize)]
+struct NowOut {
+    /// Why the runner did not start (YouTube's throttle still holds it back), if it did not.
+    run_refused: Option<String>,
+}
+
+/// Downloads this one item now: first in the queue (priority), any wait and attempt count cleared (a failed or
+/// ignored one too), and the runner started. A run already going takes it next.
+async fn queue_now(State(app): State<Arc<App>>, _: Admin, Path(id): Path<String>) -> Result<Json<NowOut>, ApiError> {
+    let id = parse_video(&id)?;
+    let found = app
+        .db(move |s| {
+            if s.queue_get(&id)?.is_none() {
+                return Ok(false);
+            }
+            s.queue_set_state(&id, &QueueState::Pending { priority: true })?;
+            Ok(true)
+        })
+        .await?;
+    if !found {
+        return Err(ApiError::not_found("not in the queue"));
+    }
+    Ok(Json(NowOut { run_refused: app.worker.submit(Task::Download).err() }))
 }
 
 async fn tasks(State(app): State<Arc<App>>, _: User) -> Json<Status> {

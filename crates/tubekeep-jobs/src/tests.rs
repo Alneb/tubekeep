@@ -53,6 +53,10 @@ struct Fake {
     listings: RefCell<HashMap<String, Vec<Result<tubekeep_ytdlp::Listing, YtError>>>>,
     /// Every listing asked for: (url, cap).
     listed: RefCell<Vec<(String, Option<u32>)>>,
+    /// The probe offers a Spanish subtitle track written by a person.
+    spanish: bool,
+    /// The subtitle languages each download asked for, in order.
+    download_langs: RefCell<Vec<Vec<String>>>,
 }
 
 impl Fake {
@@ -90,7 +94,10 @@ impl Sources for Fake {
             return Err(e);
         }
         let live = if self.live.iter().any(|l| l == id.as_str()) { "is_upcoming" } else { "not_live" };
-        let json = info_json(id.as_str(), live);
+        let mut json = info_json(id.as_str(), live);
+        if self.spanish {
+            json["subtitles"] = serde_json::json!({"es": [{"ext": "json3", "url": "https://www.youtube.com/api/timedtext?lang=es"}]});
+        }
         Ok(Probe { info: VideoInfo::from_json(&json)?, json })
     }
 
@@ -106,6 +113,7 @@ impl Sources for Fake {
         let saved = plan.info_json.as_deref().expect("the probe's JSON is handed over");
         assert!(saved.is_file() && saved.starts_with(work), "{}", saved.display());
         self.downloads.borrow_mut().push(id.clone());
+        self.download_langs.borrow_mut().push(plan.manual_langs.iter().chain(&plan.auto_langs).cloned().collect());
         std::fs::create_dir_all(work).map_err(|e| YtError::Io(e.to_string()))?;
         let w = |name: &str, body: &[u8]| std::fs::write(work.join(format!("{id}.{name}")), body).map_err(|e| YtError::Io(e.to_string()));
         w("f137.mp4.part", b"half")?;
@@ -339,7 +347,7 @@ fn a_transient_error_fails_the_item_on_the_last_attempt() {
 
 #[test]
 fn a_broken_setup_stops_the_run_and_touches_nothing() {
-    for err in [YtError::JsChallenge, YtError::NeedsCookies(CookieReason::BotCheck), YtError::NotInstalled("x".into())] {
+    for err in [YtError::JsChallenge, YtError::NotInstalled("x".into())] {
         let w = World::new(&[(A, false), (B, false)]);
         let fake = Fake::default().fail_probe(A, err.clone());
         let (end, events) = w.run(&fake, &Stop::new());
@@ -369,6 +377,25 @@ fn a_rate_limit_holds_the_item_and_ends_the_run() {
     assert!(until >= unix_now() + 29 * 60);
     assert_eq!(*fake.downloads.borrow(), [A], "B not tried while throttled");
     assert_eq!(w.store().queue_get(&vid(A)).expect("get").expect("a").waiting.map(|x| x.until), Some(until));
+}
+
+#[test]
+fn a_refused_caption_file_keeps_the_video_without_subtitles() {
+    let mut world = World::new(&[(A, false), (B, false)]);
+    world.config.settings.subtitle_langs = vec!["es".into()];
+    let why = "ERROR: Unable to download video subtitles for 'es': HTTP Error 429: Too Many Requests";
+    let fake = Fake { spanish: true, ..Fake::default() }.fail_download(A, YtError::Subtitles(why.into()));
+    let (end, events) = world.run(&fake, &Stop::new());
+    assert_eq!(end, RunEnd::Drained, "a caption file is no reason to stop the run");
+    assert_eq!(finished(&events), (2, 0, 0));
+    assert_eq!(*fake.downloads.borrow(), [A, A, B]);
+    let langs = fake.download_langs.borrow();
+    assert_eq!((langs[0].as_slice(), langs[1].as_slice(), langs[2].as_slice()), (&["es".to_owned()][..], &[][..], &["es".to_owned()][..]));
+    assert!(
+        events.iter().any(|e| matches!(e, Event::Note { id, text } if id.as_str() == A && text.contains("subtitles skipped") && text.contains("429"))),
+        "the note says why and what comes next"
+    );
+    assert!(world.store().queue_get(&vid(A)).expect("get").is_none(), "downloaded, off the queue");
 }
 
 #[test]
@@ -653,7 +680,7 @@ fn a_bot_wall_stops_the_refresh_and_a_network_error_skips_one() {
     let fake =
         Fake::default().answer(A, Err(YtError::Network("timed out".into()))).answer(B, Err(YtError::NeedsCookies(CookieReason::BotCheck)));
     let (end, events) = w.refresh(&fake, &[A, B]);
-    assert!(matches!(end, RunEnd::NeedsFix { .. }), "{end:?}");
+    assert!(matches!(end, RunEnd::BackOff { .. }), "the bot wall is waited out: {end:?}");
     assert!(events.iter().any(|e| matches!(e, Event::Skipped { id, .. } if id.as_str() == A)));
     assert!(w.store().refresh_candidates().expect("c").iter().all(|c| c.checked_at.is_none()), "nothing counted as checked");
 }
@@ -873,7 +900,7 @@ fn a_bot_wall_ends_the_scan_and_a_gone_channel_is_noted() {
     // Channels come first (by kind, then name): the gone one is noted and the scan goes on to the playlist,
     // whose bot wall ends it before jawed is asked.
     let (end, added, _) = w.scan(&fake);
-    assert!(matches!(end, RunEnd::NeedsFix { .. }), "{end:?}");
+    assert!(matches!(end, RunEnd::BackOff { .. }), "{end:?}");
     assert_eq!(added, 0);
     let gone_sub = store.sub_get(gone).expect("get").expect("sub");
     assert!(gone_sub.last_error.is_some_and(|e| e.contains("does not serve this video")));
@@ -1065,4 +1092,39 @@ fn channels_and_playlists_are_looked_at_again_once_per_interval() {
         fake.listed.borrow().iter().map(|(u, _)| u.as_str()).collect::<Vec<_>>(),
         [playlist_url("PLbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")]
     );
+}
+
+#[test]
+fn a_routine_scan_asks_for_one_page_and_goes_deeper_only_when_all_of_it_is_new() {
+    let w = World::new(&[]);
+    let store = w.store();
+    let own = tubekeep_core::Limits { shorts: Some(tubekeep_core::Limit::Off), streams: Some(tubekeep_core::Limit::Off), ..Default::default() };
+    subscribe(&store, JAWED, tubekeep_store::SubKind::Channel, own);
+    let videos = tab_url(&JAWED.parse().expect("c"), tubekeep_core::Tab::Videos);
+    let ids: Vec<String> = (0..40).map(|i| format!("n{i:010}")).collect();
+    let page: Vec<(&str, &str)> = ids[..30].iter().map(|i| (i.as_str(), "")).collect();
+    let mut deep = page.clone();
+    deep.extend(ids[30..35].iter().map(|i| (i.as_str(), "")));
+    deep.push((A, ""));
+    let fake = Fake::default();
+    fake.listings.borrow_mut().insert(
+        videos.clone(),
+        vec![
+            Ok(listing("jawed", &[(A, "")])),
+            Ok(listing("jawed", &[(B, ""), (A, "")])),
+            Ok(listing("jawed", &page)),
+            Ok(listing("jawed", &deep)),
+        ],
+    );
+    assert_eq!(w.scan(&fake).1, 0, "the first scan only notes");
+    fake.listed.borrow_mut().clear();
+
+    // One new video since: the first page shows it next to one already seen; nothing more is asked.
+    assert_eq!(w.scan(&fake).1, 1);
+    assert_eq!(fake.listed.borrow().clone(), vec![(videos.clone(), Some(crate::scan::FIRST_PAGE))], "one page, one request");
+    fake.listed.borrow_mut().clear();
+
+    // A whole page of new videos: there may be more, so the listing is asked again to the full size.
+    assert_eq!(w.scan(&fake).1, 35, "the page and the five beyond it");
+    assert_eq!(fake.listed.borrow().clone(), vec![(videos.clone(), Some(crate::scan::FIRST_PAGE)), (videos, Some(50))]);
 }

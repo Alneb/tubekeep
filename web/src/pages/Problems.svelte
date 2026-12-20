@@ -39,7 +39,7 @@
   <ul class="tk-problems">
     {#each list as p (p.seq)}
       <li>
-        <div class="head"><span class="src">{p.source}</span><time title={new Date(p.at * 1000).toLocaleString()}>{when(p.at)}</time></div>
+        <div class="head"><span class="src">{p.source}</span><time title={new Date(p.at * 1000).toLocaleString()}>{when(p.at)}</time>{#if p.count > 1}<span class="tk-sub" title={`first ${new Date(p.first_at * 1000).toLocaleString()}`}>×{p.count} since {when(p.first_at)}</span>{/if}</div>
         <div class="text">{p.text}</div>
         {#if p.detail.length}
           <details><summary>{p.detail.length} more lines</summary><pre>{p.detail.join("\n")}</pre></details>

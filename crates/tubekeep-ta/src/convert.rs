@@ -294,6 +294,14 @@ pub fn subscriptions(channels: &[Value], playlists: &[Value], added_at: &str) ->
 
 /// The parts of TA's `appsettings` that have a tubekeep equivalent, applied to `settings`. Returns one line
 /// per change and one per TA setting that was not carried over (and why).
+/// Whether an http(s) URL names this machine's loopback (`localhost`, `127.x`, `[::1]`).
+fn loopback(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("").rsplit('@').next().unwrap_or("");
+    let host = if host.starts_with('[') { host.split(']').next().map_or("", |h| &h[1..]) } else { host.split(':').next().unwrap_or("") };
+    host.eq_ignore_ascii_case("localhost") || host.starts_with("127.") || host == "::1"
+}
+
 pub fn settings(app: &Value, settings: &mut Settings) -> Vec<String> {
     let mut said = Vec::new();
     let mut note = |t: String| said.push(t);
@@ -357,8 +365,14 @@ pub fn settings(app: &Value, settings: &mut Settings) -> Vec<String> {
     if let Some(u) = dl("pot_provider_url").and_then(Value::as_str).filter(|u| u.starts_with("http"))
         && d.pot_provider_url.as_deref() != Some(u)
     {
-        note(format!("downloads.pot_provider_url: → {u} (TA)"));
-        d.pot_provider_url = Some(u.to_owned());
+        // A provider on TA's own loopback ran beside TA (a sidecar sharing its network); it does not come along,
+        // and inside tubekeep's container that address answers nothing. The browser broker takes its place.
+        if loopback(u) {
+            note(format!("downloads.pot_provider_url: {u} (TA) not carried over: a sidecar of TA's; the tubekeep extension makes PO tokens instead"));
+        } else {
+            note(format!("downloads.pot_provider_url: → {u} (TA)"));
+            d.pot_provider_url = Some(u.to_owned());
+        }
     }
     // Not carried over: different models in tubekeep.
     // TA's subtitle languages (it fetched only those, written by people or automatic) become both lists: the
@@ -532,5 +546,21 @@ mod tests {
         assert_eq!(st.downloads.subtitle_langs, ["es", "en"], "TA fetched only those, by people too");
         assert!(said.iter().any(|l| l.contains("auto_start")) && said.iter().any(|l| l.contains("comment_max")));
         assert!(st.check().is_ok());
+    }
+
+    #[test]
+    fn a_po_token_sidecar_on_loopback_stays_behind() {
+        for (url, kept) in [
+            ("http://127.0.0.1:4416", false),
+            ("http://localhost:4416/", false),
+            ("http://[::1]:4416", false),
+            ("http://bgutil:4416", true),
+            ("https://pot.example.org", true),
+        ] {
+            let mut st = Settings::default();
+            let said = settings(&json!({"downloads": {"pot_provider_url": url}}), &mut st);
+            assert_eq!(st.downloads.pot_provider_url.is_some(), kept, "{url}");
+            assert!(said.iter().any(|l| l.contains("pot_provider_url")), "{url}: said why");
+        }
     }
 }

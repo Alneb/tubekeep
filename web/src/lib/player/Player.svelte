@@ -437,7 +437,7 @@
   <div class="tk-pl-surface" role="presentation" onpointerup={surfaceUp} ondblclick={(e) => e.pointerType !== "touch" && toggleFull()}></div>
 
   {#if capText}
-    <div class="tk-pl-cap" data-bg={settings.captionBg}><span>{capText}</span></div>
+    <div class="tk-pl-cap" data-bg={settings.captionBg}>{#each capText.split("\n").filter((l) => l.trim()) as line}<span>{line}</span>{/each}</div>
   {/if}
 
   {#if buffering && !error}<div class="tk-pl-spin" role="status" aria-label="Loading"></div>{/if}

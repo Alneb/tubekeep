@@ -136,3 +136,28 @@ export function trackName(s) {
   } catch {}
   return s.auto ? `${n} (auto)` : n;
 }
+
+// A line that shows nothing: spaces, the invisible characters people pad with (Hangul filler, braille blank,
+// zero-width), or a lone dot. YouTube comments hide spoilers below a run of such lines ("Read more").
+const BLANK = /^[\s\u00a0\u115f\u1160\u2800\u200b-\u200d\u2060\u3164\ufeff.·_-]*$/;
+
+/** A comment split at its spoiler gap: `{shown, hidden}`. A run of at least four blank lines is the gap; `hidden`
+ *  (what comes after it, `""` when there is none) is shown on request. Shorter runs become one blank line. */
+export function spoiler(text) {
+  const lines = (text || "").split("\n");
+  const out = [[], []];
+  let part = 0;
+  let blanks = 0;
+  for (const l of lines) {
+    if (BLANK.test(l)) {
+      blanks++;
+      continue;
+    }
+    const cur = out[part];
+    if (blanks >= 4 && part === 0 && cur.length) part = 1;
+    else if (blanks && out[part].length) out[part].push("");
+    blanks = 0;
+    out[part].push(l);
+  }
+  return { shown: out[0].join("\n"), hidden: out[1].join("\n") };
+}

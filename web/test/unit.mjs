@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { askAt, changeText, highlight, muteAt, skipFrom } from "../src/lib/player/sponsorblock.js";
 import { keyAction, stepSpeed } from "../src/lib/player/keys.js";
-import { captionLangs, cueIndex, cuesAt, orderTracks, parseVtt, pickTrack, pieces, preferredTrack, trackName } from "../src/lib/text.js";
+import { captionLangs, cueIndex, cuesAt, orderTracks, parseVtt, pickTrack, pieces, preferredTrack, spoiler, trackName } from "../src/lib/text.js";
 
 const seg = (uuid, category, start_s, end_s) => ({ uuid, category, start_s, end_s });
 const defaults = { sponsor: "skip", selfpromo: "skip", intro: "show", filler: "mute", outro: "ask" };
@@ -240,4 +240,11 @@ test("a SponsorBlock change in the history reads as words", () => {
     "SponsorBlock: new sponsor 0:50–1:00; gone highlight at 2:05",
   );
   assert.equal(changeText({ removed: [{ category: "outro", start_s: 598, end_s: 612 }] }), "SponsorBlock: gone outro / end cards 9:58–10:12");
+});
+
+test("a comment's spoiler gap hides what follows; short gaps shrink to one line", () => {
+  assert.deepEqual(spoiler("Great ending\n\n\n\n\n.\nㅤ\n\nhe dies at 10:00"), { shown: "Great ending", hidden: "he dies at 10:00" });
+  assert.deepEqual(spoiler("one\n\n\ntwo\nthree"), { shown: "one\n\ntwo\nthree", hidden: "" });
+  assert.deepEqual(spoiler("\n\n\n\n\nonly after"), { shown: "only after", hidden: "" }, "nothing above: nothing to hide");
+  assert.deepEqual(spoiler(""), { shown: "", hidden: "" });
 });

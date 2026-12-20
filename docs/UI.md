@@ -121,7 +121,7 @@ Continue watching                                                         →
 [▶ thumb ▬▬▬───] [▶ thumb ▬───────] [▶ thumb ▬▬▬▬▬──] [▶ thumb ▬▬─────]
 Watch later  (12)                                                         →
 [ thumb ] [ thumb ] [ thumb ] [ thumb ] [ thumb ]
-Recently added
+Videos  [Recently uploaded ▾]   (the order: uploaded, archived, oldest, title, longest, shortest; remembered)
 [ thumb ] [ thumb ] [ thumb ] [ thumb ]
 [ thumb ] [ thumb ] [ thumb ] [ thumb ]          … more load as you scroll
 ```
@@ -179,7 +179,9 @@ Chapters: 0:00 Intro · 1:12 Part one · …
   from the file itself by ffprobe (`GET /api/v1/videos/{id}/file`), so it is true after a file update too.
 - **Transcript** lists the subtitle cues; the current one is highlighted and a click seeks there.
 - **Live chat** replays a stream's chat in sync with the video.
-- **Comments** are threads, newest or top first; the uploader's comments and hearts are marked.
+- **Comments** are threads, newest or top first; the uploader's comments and hearts are marked. A comment that hides
+  a spoiler below a run of blank lines (YouTube's "Read more" trick, often padded with invisible characters or lone
+  dots) shows its top and a *Show the spoiler* link instead of the gap; shorter blank runs become one line.
 - On a phone the side column moves below the description.
 
 ### Search
@@ -207,6 +209,7 @@ Add: [ paste URLs or ids, one per line             ]  ☐ my Watch later  ☐ Do
 [Download the queue] [Refresh what is due] [Stop]
 
 Queue  [All | Waiting | Next | Failed | Ignored]   cards or list
+       each item: Download now (first in line, the runner started) · Retry · Ignore · remove
 ```
 
 The section on top follows the runner as it works. Progress, stage changes and notes arrive over the event stream
@@ -315,7 +318,7 @@ Custom controls over the browser's `<video>` element.
   that segment play for the rest of the visit. *Mute* silences only while inside; the viewer's own mute is
   separate and survives it. *Ask* shows a "Skip …" button. A highlight (a point) shows "Jump to the highlight"
   until it is passed. Defaults: sponsor, self-promotion and interaction skip; the rest are only drawn.
-- **Captions are drawn by the player**, not by the browser's `<track>`: the same WebVTT cues feed the captions
+- **Captions are drawn by the player**, not by the browser's `<track>`: the same WebVTT cues feed the captions Each line has its own box, stacked without overlap (a see-through background showed overlapping boxes as darker stripes); without a background the letters are outlined with shadows, which lie under every letter.
   and the transcript, the style (four sizes, a backdrop or a shadow) works the same in every browser, and the
   captions move up when the controls show. Captions on or off and a list of languages in order (empty: the
   browser's) are settings: a video opens with the first listed language it has, a track written by a person

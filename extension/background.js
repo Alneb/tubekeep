@@ -82,12 +82,13 @@ async function loadLibrary() {
   return known;
 }
 
-/** `{kind: "ok", state: "kept" | "queued" | "absent", url?}` for one video id. */
+/** `{kind: "ok", state: "kept" | "queued" | "absent", url?, later?}` for one video id (`later`: on the user's
+ *  Watch later list, known for a kept video). */
 async function videoState(id) {
   if (!/^[\w-]{11}$/.test(id)) return { kind: "error", text: "not a video id" };
   const r = await call("GET", `/videos/${id}`);
   const { server } = await settings();
-  if (r.kind === "ok") return { kind: "ok", state: "kept", url: `${server}/watch/${id}` };
+  if (r.kind === "ok") return { kind: "ok", state: "kept", url: `${server}/watch/${id}`, later: !!r.json?.later };
   if (r.status !== 404) return r;
   const lib = await library();
   if (lib.kind !== "ok") return lib;
@@ -145,7 +146,13 @@ async function picture(path) {
 async function add(target, keep, from) {
   // "watch-later" also puts it on the user's Watch later list; everything is kept.
   const r = await call("POST", "/queue", { targets: [target], later: keep === "watch-later" });
-  if (r.kind === "ok") return addOutcome(r.json, keep);
+  if (r.kind === "ok") {
+    const out = addOutcome(r.json, keep);
+    // The queue as last loaded is a minute old: what was just queued must show as queued at once, not as absent.
+    const id = videoId(target);
+    if (known && id && out.kind !== "error") known.queued.add(id);
+    return out;
+  }
   if (r.kind === "signin") {
     // A token was refused: opening a sign-in tab would not help; say so.
     if ((await settings()).auth !== "session") return { kind: "error", text: "The token was refused: check it in the options." };
@@ -433,6 +440,11 @@ ext.runtime.onMessage.addListener((m, sender, reply) => {
     }
     if (m.op === "settings") return settings();
     if (m.op === "video") return videoState(m.id);
+    if (m.op === "later-off") {
+      if (!/^[\w-]{11}$/.test(m.id || "")) return { kind: "error", text: "not a video id" };
+      const r = await call("PUT", `/videos/${m.id}/later`, { later: false });
+      return r.kind === "ok" ? { kind: "ok", text: "Taken off your Watch later list." } : r;
+    }
     if (m.op === "follow-state") return followState(m);
     if (m.op === "follow") return follow(m);
     if (m.op === "send-cookies") return sendCookies();

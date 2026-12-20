@@ -92,6 +92,10 @@ pub struct PotBroker {
     pub browser_seen: std::sync::Arc<std::sync::atomic::AtomicI64>,
 }
 
+/// Where the Docker image keeps the bgutil PO-token plugin, apart from yt-dlp so it loads only when
+/// `downloads.pot_provider_url` is set (it would otherwise try its default 127.0.0.1:4416 at every token request).
+pub const BGUTIL_PLUGIN_DIRS: &str = "/usr/local/share/tubekeep/bgutil-plugins";
+
 /// A browser counts as ready for this long after it last asked the broker for work (it asks every ~25 s).
 pub const POT_BROWSER_FRESH_SECS: i64 = 90;
 
@@ -146,6 +150,30 @@ impl YtDlp {
         Some(jar.clone())
     }
 
+    /// When yt-dlp says the cookies file is stale ("The provided YouTube account cookies are no longer valid": the
+    /// browser they came from has rotated them), the file is moved aside (`cookies.txt.rotated-<unix time>`) and
+    /// `true` returned: the caller tries once more without it, on yt-dlp's own session jar as TA does without
+    /// cookies. Stale cookies are worse than none: YouTube answers them with the "confirm you're not a bot" wall.
+    pub fn set_aside_rotated_cookies(&self, stderr: &str) -> bool {
+        let Some(c) = self.cookies.as_ref().filter(|c| c.is_file()) else { return false };
+        if !stderr.to_lowercase().contains("cookies are no longer valid") {
+            return false;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let aside = c.with_file_name(format!("{}.rotated-{now}", c.file_name().and_then(|n| n.to_str()).unwrap_or("cookies.txt")));
+        let moved = std::fs::rename(c, &aside).is_ok();
+        tubekeep_core::problems::report(
+            "yt-dlp",
+            if moved {
+                format!("YouTube no longer accepts the cookies file (rotated in the browser): moved to {}; going on without cookies", aside.display())
+            } else {
+                format!("YouTube no longer accepts the cookies file {}, and it could not be moved aside", c.display())
+            },
+            Vec::new(),
+        );
+        moved
+    }
+
     /// Arguments added to every call.
     fn common_args(&self) -> Vec<String> {
         let mut a = vec!["--no-js-runtimes".to_owned(), "--js-runtimes".to_owned(), self.js_runtime.arg()];
@@ -162,10 +190,16 @@ impl YtDlp {
             a.extend(["--extractor-args".to_owned(), format!("youtubepot-tubekeep:base_url={};key={}", p.url, p.key)]);
             if p.browser_ready() {
                 // mweb gives every format (AV1, VP9 and the rest), with or without cookies, once each stream
-                // request carries a token; the default clients stay first.
-                a.extend(["--extractor-args".to_owned(), "youtube:player_client=default,mweb".to_owned()]);
+                // request carries a token; the default clients stay first. `fetch_pot=always`: every request that
+                // can carry a token gets one, the player request too, not only where a client requires it. A
+                // token made by YouTube's own code in a real browser is what an anonymous client lacks when
+                // YouTube asks it to prove it is not a bot.
+                a.extend(["--extractor-args".to_owned(), "youtube:player_client=default,mweb;fetch_pot=always".to_owned()]);
             }
         }
+        // A second between two requests within one call (the page, the API, each comment page): a real client
+        // does not fire them back to back. On top of the pauses between calls.
+        a.extend(["--sleep-requests".to_owned(), "1".to_owned()]);
         a
     }
 
@@ -304,6 +338,14 @@ impl DownloadPlan {
         format!("{first}{extra}/{f}")
     }
 
+    /// The pause before each caption file when there are several (`--sleep-subtitles`). Caption files in a row are
+    /// what YouTube rate-limits first (HTTP 429, translated auto captions soonest), so they are spaced like TA does:
+    /// TA fetches one track at a time with its whole `sleep_interval` pause (10 s ± 50 %) between two. Here half
+    /// the configured pause, at least 2 s: 30 s gives 15 s per track, a minute and a half for six.
+    fn subtitle_sleep(&self, tracks: usize) -> Option<u32> {
+        (tracks > 1).then(|| (self.settings.pause_seconds / 2).max(2))
+    }
+
     /// The arguments to fetch only this plan's subtitle tracks, from its saved JSON ([`info_json`](Self::info_json),
     /// which it needs: no page load), into `work_dir`. Spaced out like at a download.
     pub fn subtitle_args(&self, work_dir: &Path, cookies: Option<&Path>) -> Vec<String> {
@@ -322,8 +364,8 @@ impl DownloadPlan {
         if !self.auto_langs.is_empty() {
             a.push("--write-auto-subs".into());
         }
-        if langs.len() > 2 {
-            a.extend(["--sleep-subtitles".into(), "2".into()]);
+        if let Some(secs) = self.subtitle_sleep(langs.len()) {
+            a.extend(["--sleep-subtitles".into(), secs.to_string()]);
         }
         if let Some(c) = cookies {
             a.extend(["--cookies".into(), c.display().to_string()]);
@@ -387,6 +429,7 @@ impl DownloadPlan {
             a.extend(["--throttled-rate".into(), format!("{kib}K")]);
         }
         if let Some(url) = &s.pot_provider_url {
+            a.extend(["--plugin-dirs".into(), BGUTIL_PLUGIN_DIRS.into()]);
             a.extend(["--extractor-args".into(), format!("youtubepot-bgutilhttp:base_url={url}")]);
             // The provider only helps a client that asks for tokens: mweb (every format, with tokens).
             a.extend(["--extractor-args".into(), "youtube:player_client=default,mweb".into()]);
@@ -400,9 +443,8 @@ impl DownloadPlan {
             // Originals with timing detail first (json3/srv3), anything else otherwise.
             a.extend(["--sub-format".into(), "json3/srv3/vtt/best".into()]);
             a.extend(["--sub-langs".into(), langs.join(",")]);
-            // Several caption files in a row are what YouTube rate-limits first (HTTP 429): space them out.
-            if langs.len() > 2 {
-                a.extend(["--sleep-subtitles".into(), "2".into()]);
+            if let Some(secs) = self.subtitle_sleep(langs.len()) {
+                a.extend(["--sleep-subtitles".into(), secs.to_string()]);
             }
         }
         if s.comments.max > 0 {
@@ -607,19 +649,29 @@ impl YtDlp {
     }
 
     fn dump_json(&self, video: &VideoId, extra: &[&str]) -> Result<Probe, YtError> {
+        match self.dump_json_once(video, extra) {
+            Err((_, stderr)) if self.set_aside_rotated_cookies(&stderr) => self.dump_json_once(video, extra).map_err(|(e, _)| e),
+            r => r.map_err(|(e, _)| e),
+        }
+    }
+
+    fn dump_json_once(&self, video: &VideoId, extra: &[&str]) -> Result<Probe, (YtError, String)> {
         let mut args: Vec<String> = ["-J", "--no-playlist"].iter().chain(extra).map(|s| (*s).to_owned()).collect();
         if let Some(ck) = self.cookie_file() {
             args.extend(["--cookies".to_owned(), ck.display().to_string()]);
         }
         args.push(watch_url(video));
-        let out = self.command_with(args).output().map_err(|e| YtError::NotInstalled(format!("{}: {e}", self.program.display())))?;
+        let out = self
+            .command_with(args)
+            .output()
+            .map_err(|e| (YtError::NotInstalled(format!("{}: {e}", self.program.display())), String::new()))?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() {
-            return Err(failed(&format!("-J {video}"), &stderr));
+            return Err((failed(&format!("-J {video}"), &stderr), stderr.into_owned()));
         }
-        let json: Value =
-            serde_json::from_slice(&out.stdout).map_err(|e| YtError::BadOutput(format!("yt-dlp -J did not print JSON: {e}")))?;
-        let info = VideoInfo::from_json(&json)?;
+        let json: Value = serde_json::from_slice(&out.stdout)
+            .map_err(|e| (YtError::BadOutput(format!("yt-dlp -J did not print JSON: {e}")), String::new()))?;
+        let info = VideoInfo::from_json(&json).map_err(|e| (e, String::new()))?;
         Ok(Probe { json, info })
     }
 
@@ -682,7 +734,12 @@ impl YtDlp {
         };
         let _ = out_thread.join();
         let stderr = err_thread.join().unwrap_or_default();
-        if status.success() { Ok(()) } else { Err(failed(&format!("download {}", plan.video), &stderr)) }
+        if status.success() {
+            return Ok(());
+        }
+        // The probe before it would have met stale cookies first; should the download, the next try goes without.
+        self.set_aside_rotated_cookies(&stderr);
+        Err(failed(&format!("download {}", plan.video), &stderr))
     }
 }
 
@@ -773,7 +830,7 @@ mod tests {
         let y = YtDlp::default();
         assert_eq!(y.common_args()[..3], ["--no-js-runtimes", "--js-runtimes", "quickjs"]);
         let y = YtDlp { js_runtime: JsRuntime::QuickJs { path: Some("/usr/bin/qjs".into()) }, fetch_solver: false, ..YtDlp::default() };
-        assert_eq!(y.common_args(), ["--no-js-runtimes", "--js-runtimes", "quickjs:/usr/bin/qjs"]);
+        assert_eq!(y.common_args(), ["--no-js-runtimes", "--js-runtimes", "quickjs:/usr/bin/qjs", "--sleep-requests", "1"]);
     }
 
     #[test]
@@ -819,7 +876,7 @@ mod tests {
         assert!(!a.contains("mweb"), "no browser standing by: no client that needs a token");
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_secs() as i64;
         pot.browser_seen.store(now, std::sync::atomic::Ordering::Relaxed);
-        assert!(y.common_args().join(" ").contains("youtube:player_client=default,mweb"));
+        assert!(y.common_args().join(" ").contains("youtube:player_client=default,mweb;fetch_pot=always"), "every request a token can go on gets one");
         pot.browser_seen.store(now - POT_BROWSER_FRESH_SECS - 1, std::sync::atomic::Ordering::Relaxed);
         assert!(!y.common_args().join(" ").contains("mweb"), "the browser went quiet");
     }
@@ -903,6 +960,6 @@ mod tests {
         assert_eq!(DownloadPlan::new(&foreign, only).manual_langs, ["live_chat"], "a language not asked for is left out");
         let subs = plan(DownloadSettings { auto_caption_langs: vec!["de".into(), "pt".into()], ..DownloadSettings::default() });
         let a = subs.args(Path::new("/w"), None).join(" ");
-        assert!(a.contains("--sub-langs en,live_chat,fr-orig,de,pt") && a.contains("--sleep-subtitles 2"), "{a}");
+        assert!(a.contains("--sub-langs en,live_chat,fr-orig,de,pt") && a.contains("--sleep-subtitles 5"), "half the pause between two caption files: {a}");
     }
 }

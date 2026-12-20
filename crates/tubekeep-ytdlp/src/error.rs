@@ -9,8 +9,12 @@ pub enum YtError {
     /// YouTube no longer serves the video (private, deleted, members-only, region-blocked).
     #[error("YouTube does not serve this video: {}", .0.words())]
     Unavailable(Availability),
-    /// Sign-in needed: age gate or the "confirm you're not a bot" wall. Fix: a cookies file.
-    #[error("YouTube wants a signed-in session ({0}); add a cookies file")]
+    /// Sign-in needed: the age gate (that video only), or the "confirm you're not a bot" wall, which YouTube puts
+    /// on an address that asked too much and lifts after hours of quiet.
+    #[error("{}", match .0 {
+        CookieReason::AgeRestricted => "YouTube shows this video only to a signed-in account (age-restricted)",
+        CookieReason::BotCheck => "YouTube asks this address to prove it is not a bot: it asked too much lately; tubekeep leaves YouTube alone for 3 hours (it clears by itself, no cookies needed)",
+    })]
     NeedsCookies(CookieReason),
     /// HTTP 429 / "Too Many Requests".
     #[error("rate-limited by YouTube")]
@@ -41,6 +45,10 @@ pub enum YtError {
     /// Anything not recognised: yt-dlp's last ERROR line, verbatim.
     #[error("yt-dlp failed: {0}")]
     Other(String),
+    /// A subtitle track failed (YouTube rate-limits caption files first, HTTP 429) and yt-dlp gave up on the
+    /// whole video for it. The video itself is fine: download it without subtitles; a refresh adds them later.
+    #[error("subtitles not fetched: {0}")]
+    Subtitles(String),
     /// Stopped on request (the stop button); the partial files are kept for a resume.
     #[error("stopped")]
     Cancelled,
@@ -93,8 +101,11 @@ impl YtError {
             YtError::Network(_) | YtError::Io(_) => Retry::After(Duration::from_secs(5 * 60)),
             YtError::Offline(_) => Retry::Offline(Duration::from_secs(5 * 60)),
             YtError::NeedsCookies(CookieReason::AgeRestricted) | YtError::FormatUnavailable | YtError::BadOutput(_) => Retry::FixVideo,
-            YtError::NeedsCookies(CookieReason::BotCheck) | YtError::JsChallenge | YtError::NotInstalled(_) => Retry::FixSetup,
-            YtError::Other(_) => Retry::After(Duration::from_secs(60 * 60)),
+            // TA without cookies meets it too and waits it out; asking again sooner (every add starting a run) only
+            // keeps the address flagged. Every job stops, and nothing starts before the time is up.
+            YtError::NeedsCookies(CookieReason::BotCheck) => Retry::Backoff(Duration::from_secs(3 * 3600)),
+            YtError::JsChallenge | YtError::NotInstalled(_) => Retry::FixSetup,
+            YtError::Other(_) | YtError::Subtitles(_) => Retry::After(Duration::from_secs(60 * 60)),
             // Not a failure of the video: it simply was not finished. Pick it up on the next run.
             YtError::Cancelled => Retry::After(Duration::ZERO),
         }
@@ -118,6 +129,12 @@ pub fn classify(stderr: &str) -> YtError {
         "nodename nor servname",
     ]) {
         return YtError::Offline(last_error_line(stderr));
+    }
+    // yt-dlp writes the subtitle files before the video and stops at the first that fails ("ERROR: Unable to
+    // download video subtitles for 'it': HTTP Error 429"): the video is not at fault, so this comes before the
+    // rate-limit check, which would stop the whole run.
+    if lower.lines().any(|l| l.trim_start().starts_with("error:") && l.contains("unable to download video subtitles")) {
+        return YtError::Subtitles(last_error_line(stderr));
     }
     if has(&["private video"]) {
         return YtError::Unavailable(Availability::Private);
@@ -200,6 +217,10 @@ mod tests {
             ),
             ("ERROR: [youtube] abc: Sign in to confirm you’re not a bot.", YtError::NeedsCookies(CookieReason::BotCheck)),
             ("ERROR: unable to download video data: HTTP Error 429: Too Many Requests", YtError::RateLimited),
+            (
+                "WARNING: [youtube] kL9BTbIGxLg: Some formats may be missing\nERROR: Unable to download video subtitles for 'it': HTTP Error 429: Too Many Requests",
+                YtError::Subtitles("ERROR: Unable to download video subtitles for 'it': HTTP Error 429: Too Many Requests".into()),
+            ),
             ("ERROR: [youtube] abc: Video unavailable. This content isn't available, try again later.", YtError::RateLimited),
             ("ERROR: [youtube] abc: Video unavailable. This content isn’t available.", YtError::RateLimited),
             ("ERROR: [youtube] abc: Video unavailable", YtError::Unavailable(Availability::Deleted)),
@@ -237,7 +258,7 @@ mod tests {
     fn retry_policy() {
         assert_eq!(YtError::Unavailable(Availability::Deleted).retry(), Retry::Never);
         assert_eq!(YtError::JsChallenge.retry(), Retry::FixSetup);
-        assert_eq!(YtError::NeedsCookies(CookieReason::BotCheck).retry(), Retry::FixSetup);
+        assert_eq!(YtError::NeedsCookies(CookieReason::BotCheck).retry(), Retry::Backoff(Duration::from_secs(3 * 3600)), "waited out");
         assert_eq!(YtError::NeedsCookies(CookieReason::AgeRestricted).retry(), Retry::FixVideo);
         assert!(matches!(YtError::RateLimited.retry(), Retry::Backoff(_)));
         assert!(matches!(YtError::Network("x".into()).retry(), Retry::After(_)));

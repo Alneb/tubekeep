@@ -342,6 +342,11 @@ async fn queue_and_runner() {
 
     assert_eq!(w.call("POST", "/api/v1/queue/dQw4w9WgXcQ/retry", Some("alex"), None, &[]).await.0, StatusCode::NO_CONTENT);
     assert_eq!(w.call("POST", "/api/v1/queue/aaaaaaaaaaa/retry", Some("alex"), None, &[]).await.0, StatusCode::NOT_FOUND);
+    let (code, now) = w.json("POST", "/api/v1/queue/dQw4w9WgXcQ/now", "alex", None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(now["run_refused"].is_null(), "{now}");
+    assert_eq!(w.json("GET", "/api/v1/queue", "alex", None).await.1[0]["state"], "priority", "first in line");
+    assert_eq!(w.call("POST", "/api/v1/queue/aaaaaaaaaaa/now", Some("alex"), None, &[]).await.0, StatusCode::NOT_FOUND);
     assert_eq!(w.call("DELETE", "/api/v1/queue/dQw4w9WgXcQ", Some("alex"), None, &[]).await.0, StatusCode::NO_CONTENT);
     assert_eq!(w.json("GET", "/api/v1/queue", "alex", None).await.1, json!([]));
     assert_eq!(w.call("POST", "/api/v1/tasks/refresh", Some("alex"), Some(json!({"ids": ["bad"]})), &[]).await.0, StatusCode::BAD_REQUEST);

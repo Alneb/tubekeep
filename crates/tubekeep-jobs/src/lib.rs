@@ -555,7 +555,26 @@ fn one(
             });
         }
     };
-    if let Err(e) = sources.download(&plan, &work, &|| stop.requested(), &mut on_progress) {
+    // A caption file refused (YouTube rate-limits those first): keep the video, without subtitles; the refresh
+    // adds the missing tracks later (it fetches every track the settings want and the video lacks).
+    let mut skipped = None;
+    let done = loop {
+        match sources.download(&plan, &work, &|| stop.requested(), &mut on_progress) {
+            Err(YtError::Subtitles(why)) if skipped.is_none() && !(plan.manual_langs.is_empty() && plan.auto_langs.is_empty()) => {
+                skipped = Some(why);
+                plan.manual_langs.clear();
+                plan.auto_langs.clear();
+            }
+            r => break r,
+        }
+    };
+    if let Some(why) = skipped {
+        emit(Event::Note {
+            id: id.clone(),
+            text: format!("subtitles skipped for now ({why}); the video was downloaded without them and a later refresh adds them"),
+        });
+    }
+    if let Err(e) = done {
         return Ok(Err(yt_fail(e)));
     }
     let _ = std::fs::remove_file(&saved);

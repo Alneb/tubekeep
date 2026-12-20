@@ -7,6 +7,7 @@
   import Avatar from "../Avatar.svelte";
   import Icon from "../Icon.svelte";
   import Rich from "./Rich.svelte";
+  import { spoiler } from "../text.js";
   let { id, max = Infinity, onseek } = $props();
 
   let all = $state(null);
@@ -38,10 +39,12 @@
     const pinned = sorted.filter((c) => c.pinned);
     return [...pinned, ...sorted.filter((c) => !c.pinned)].map((c) => ({ c, replies: (replies.get(c.id) ?? []).sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0)) }));
   });
+  let opened = $state(new Set()); // comments whose spoiler is shown
   const when = (c) => (c.timestamp ? ago(new Date(c.timestamp * 1000).toISOString()) : "");
 </script>
 
 {#snippet one(c)}
+  {@const sp = spoiler(c.text)}
   <div class="tk-comment">
     <Avatar id={c.author} name={c.author.replace(/^@/, "")} size={c.parent ? 26 : 34} />
     <div class="body">
@@ -50,7 +53,11 @@
         <span class="tk-sub">{when(c)}</span>
         {#if c.pinned}<span class="tk-sub mark"><Icon name="pin" size={13} />Pinned</span>{/if}
       </div>
-      <p><Rich text={c.text} {max} {onseek} /></p>
+      <p><Rich text={sp.shown} {max} {onseek} /></p>
+      {#if sp.hidden}
+        {#if opened.has(c.id)}<p><Rich text={sp.hidden} {max} {onseek} /></p>
+        {:else}<button class="tk-link spoiler" onclick={() => (opened = new Set(opened).add(c.id))} title="The comment hides this part behind blank lines">Show the spoiler</button>{/if}
+      {/if}
       <div class="tk-sub acts">
         {#if c.likes}<span class="mark"><Icon name="thumbUp" size={13} />{c.likes.toLocaleString()}</span>{/if}
         {#if c.hearted}<span class="mark heart"><Icon name="heart" size={13} />by the creator</span>{/if}

@@ -19,6 +19,7 @@
     check: '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M5 12.5l4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     queued: '<svg viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="8" stroke="currentColor" stroke-width="2" fill="none"/><path d="M12 8v4l3 2" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg>',
     later: '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M4 6h10M4 11h10M4 16h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M18 13v6m-3-3h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+    laterOn: '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M4 6h10M4 11h10M4 16h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M14.5 16.5l2.5 2.5 4.5-5" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     busy: '<svg viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="8" stroke="currentColor" stroke-width="2.5" fill="none" stroke-dasharray="30 60"><animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur=".8s" repeatCount="indefinite"/></circle></svg>',
     bad: '<svg viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="9" fill="#e5484d"/><path d="M12 7v6m0 3.5v.5" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>',
   };
@@ -37,6 +38,15 @@
     .tk-x-pill > .tk-x-logo + *::before { display: none; }
     .tk-x-pill > button.tk-x-icon, .tk-x-pill > a.tk-x-icon { padding: 0 10px; }
     .tk-x-pill .tk-x-on { color: #8aa4ff; }
+    /* What a button's video is, in colour (the icons alone are small and grey on a card). */
+    .tk-x-pill [data-state=kept], .tk-x-float.inline > [data-state=kept], .tk-x-float.inline > .tk-x-on { color: #8aa4ff; }
+    .tk-x-pill [data-state=queued], .tk-x-float.inline > [data-state=queued] { color: #e8b04b; }
+    .tk-x-pill [data-state=error], .tk-x-float.inline > [data-state=error] { color: #ff7b7b; }
+    .tk-x-float.floating > [data-state=kept], .tk-x-float.floating > .tk-x-on { background: #8aa4ff; color: #0b0d12; }
+    .tk-x-float.floating > [data-state=queued] { background: #e8b04b; color: #0b0d12; }
+    /* A short pulse when a click went through. */
+    @keyframes tk-x-flash { 0% { box-shadow: 0 0 0 0 rgba(138,164,255,.9); } 100% { box-shadow: 0 0 0 10px rgba(138,164,255,0); } }
+    .tk-x-flash { animation: tk-x-flash .6s ease-out; }
     .tk-x-float { display: none; gap: 4px; }
     .tk-x-float.on { display: flex; }
     .tk-x-float > * { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; border: 0; padding: 0;
@@ -109,13 +119,57 @@
     }
   }
 
+  // Videos put on the Watch later list from this page (the server says so only once a video is downloaded).
+  const laterIds = new Set();
+  const isLater = (id) => laterIds.has(id) || !!states.get(id)?.later;
+
+  function flash(btn) {
+    btn.classList.remove("tk-x-flash");
+    void btn.offsetWidth; // restart the animation
+    btn.classList.add("tk-x-flash");
+  }
+
+  /** Draws a Watch later button: on the user's list or not. */
+  function paintLater(btn, id) {
+    const on = isLater(id);
+    btn.innerHTML = on ? ICON.laterOn : ICON.later;
+    btn.classList.toggle("tk-x-on", on);
+    btn.dataset.state = on ? "later" : "";
+    const label = on ? "On your Watch later list in tubekeep (click to take it off)" : "Watch later in tubekeep (downloads it if needed)";
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+  }
+
+  /** The download button's click: download (or open, when kept). The Watch later button's: put on the list, or
+   *  take off. Every click shows a spinner, then the new state, a note under the button and a short pulse. */
   async function download(btn, id, keep) {
     const s = states.get(id);
     if (keep === "archive" && s?.state === "kept") return window.open(s.url, "_blank", "noopener");
-    paintDownload(btn, { state: "busy" });
+    btn.innerHTML = ICON.busy;
+    btn.title = "Sending…";
+    if (keep === "watch-later" && isLater(id)) {
+      const r = await ask({ op: "later-off", id });
+      if (r.kind === "ok") {
+        laterIds.delete(id);
+        if (s) s.later = false;
+      }
+      say(btn, r.text || "Done.");
+      flash(btn);
+      return paintLater(btn, id);
+    }
+    if (keep === "archive") paintDownload(btn, { state: "busy" });
     const r = await ask({ op: "add", target: `https://www.youtube.com/watch?v=${id}`, keep });
-    say(btn, r.text || "Done.");
-    paintDownload(btn, await stateOf(id, true));
+    const ok = r.kind === "queued" || r.kind === "kept";
+    if (ok && keep === "watch-later") laterIds.add(id);
+    say(btn, r.text || "Done.", ok ? 4000 : 8000);
+    flash(btn);
+    const now = await stateOf(id, true);
+    // Every button showing this video follows (the card's and the page's).
+    for (const b of document.querySelectorAll(".tk-x-dl, .tk-x-float > button:first-child")) {
+      if ((b.dataset.id ?? b.dataset.video) === id && b !== btn) paintDownload(b, now);
+    }
+    if (keep === "archive") paintDownload(btn, ok ? now : { state: "error", text: r.text });
+    else paintLater(btn, id);
   }
 
   // ── beside the channel's Subscribe button, and on a playlist's page ──
@@ -228,21 +282,22 @@
       // An <a>: when the video is kept, it is a real link to it in tubekeep (middle-click opens a tab).
       const dl = Object.assign(document.createElement("a"), { className: "tk-x-dl", role: "button" });
       dl.dataset.withText = "1";
+      dl.dataset.video = video;
       paintDownload(dl, { state: "busy" });
-      stateOf(video).then((s) => paintDownload(dl, s));
       dl.addEventListener("click", (e) => {
         if (dl.dataset.state === "kept") return; // the link opens it
         e.preventDefault();
         e.stopPropagation();
         download(dl, video, "archive");
       });
-      const later = button("tk-x-icon", ICON.later, "Watch later in tubekeep (downloads it if needed)");
-      later.addEventListener("click", quiet(() => download(later, video, "watch-later").then(() => paintLater(later))));
+      const later = button("tk-x-icon", ICON.later);
+      paintLater(later, video);
+      stateOf(video).then((s) => (paintDownload(dl, s), paintLater(later, video)));
+      later.addEventListener("click", quiet(() => download(later, video, "watch-later")));
       pill.append(dl, later);
     }
     return pill;
   }
-  const paintLater = (b) => (b.innerHTML = ICON.later);
 
   // ── over thumbnails ──
 
@@ -341,8 +396,9 @@
     float.classList.add("on");
     fDown.dataset.id = id;
     paintDownload(fDown, states.get(id) ?? { state: "busy" });
+    paintLater(fLater, id);
     const s = await stateOf(id);
-    if (fDown.dataset.id === id) paintDownload(fDown, s);
+    if (fDown.dataset.id === id) (paintDownload(fDown, s), paintLater(fLater, id));
   }
 
   document.addEventListener("mouseover", (e) => {
@@ -368,7 +424,7 @@
       e.preventDefault();
       e.stopPropagation();
       const id = fDown.dataset.id;
-      if (id) download(b, id, keep).then(() => b === fLater && paintLater(fLater));
+      if (id) download(b, id, keep);
     });
   }
 

@@ -90,6 +90,13 @@ impl YtDlp {
         if cap == Some(0) {
             return Ok(Listing::default());
         }
+        match self.list_once(url, cap) {
+            Err((_, stderr)) if self.set_aside_rotated_cookies(&stderr) => self.list_once(url, cap).map_err(|(e, _)| e),
+            r => r.map_err(|(e, _)| e),
+        }
+    }
+
+    fn list_once(&self, url: &str, cap: Option<u32>) -> Result<Listing, (YtError, String)> {
         let mut args: Vec<String> = vec!["-J".into(), "--flat-playlist".into()];
         if let Some(n) = cap {
             args.extend(["--playlist-items".into(), format!("1:{n}")]);
@@ -98,16 +105,19 @@ impl YtDlp {
             args.extend(["--cookies".into(), ck.display().to_string()]);
         }
         args.push(url.to_owned());
-        let out = self.command_with(args).output().map_err(|e| YtError::NotInstalled(format!("{}: {e}", self.program.display())))?;
+        let out = self
+            .command_with(args)
+            .output()
+            .map_err(|e| (YtError::NotInstalled(format!("{}: {e}", self.program.display())), String::new()))?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() {
             if stderr.contains("does not have a") && stderr.contains(" tab") {
                 return Ok(Listing::default());
             }
-            return Err(crate::failed(&format!("list {url}"), &stderr));
+            return Err((crate::failed(&format!("list {url}"), &stderr), stderr.into_owned()));
         }
         let json: Value = serde_json::from_slice(&out.stdout)
-            .map_err(|e| YtError::BadOutput(format!("yt-dlp --flat-playlist did not print JSON: {e}")))?;
+            .map_err(|e| (YtError::BadOutput(format!("yt-dlp --flat-playlist did not print JSON: {e}")), String::new()))?;
         Ok(Listing::from_json(&json))
     }
 }

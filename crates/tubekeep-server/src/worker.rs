@@ -160,6 +160,9 @@ impl Status {
     }
 }
 
+/// Where the hold-off after a throttle or a bot wall is kept (`meta` table, unix seconds).
+const HOLDOFF_KEY: &str = "youtube_holdoff_until";
+
 /// Whether a task runs now (downloads use the disk: the file updates wait for them).
 pub static RUNNER_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -183,12 +186,17 @@ impl Worker {
         transcripts: Arc<crate::transcripts::Indexer>,
     ) -> Result<Worker, String> {
         let store = Store::open(&db).map_err(|e| format!("{}: {e}", db.display()))?;
+        // A hold-off from before the restart still holds.
+        let blocked_until = store.meta_get(HOLDOFF_KEY).ok().flatten().and_then(|v| v.parse::<i64>().ok()).filter(|u| *u > unix_now());
+        if let Some(u) = blocked_until {
+            eprintln!("[runner] YouTube held off until unix time {u} (from before the restart): nothing starts before then");
+        }
         let (tx, rx) = channel();
         let (events, _) = broadcast::channel(256);
         let w = Worker {
             tx: Mutex::new(tx),
             stop: Arc::new(Mutex::new(Stop::new())),
-            status: Arc::new(Mutex::new(Status::default())),
+            status: Arc::new(Mutex::new(Status { blocked_until, ..Status::default() })),
             events: events.clone(),
         };
         let shared = Shared { stop: Arc::clone(&w.stop), status: Arc::clone(&w.status), events, transcripts };
@@ -204,7 +212,9 @@ impl Worker {
         let mut st = lock(&self.status);
         if let Some(until) = st.blocked_until {
             if unix_now() < until {
-                return Err(format!("YouTube throttled the last run; nothing starts before unix time {until}"));
+                let mins = (until - unix_now() + 59) / 60;
+                let left = if mins >= 90 { format!("{}h{:02}", mins / 60, mins % 60) } else { format!("{mins} min") };
+                return Err(format!("YouTube pushed back on the last run (a rate limit or its bot check): tubekeep leaves it alone for {left} more"));
             }
             st.blocked_until = None;
         }
@@ -358,6 +368,10 @@ impl Shared {
                 }
                 if let RunEnd::BackOff { until, .. } = end {
                     st.blocked_until = Some(until);
+                    // Kept across a restart (an image update, a reboot): a fresh start must not ask YouTube at once.
+                    if let Err(e) = store.meta_set(HOLDOFF_KEY, &until.to_string()) {
+                        tubekeep_core::problems::report("runner", format!("the hold-off was not saved: {e}"), vec![]);
+                    }
                 }
                 st.last_end = Some(end);
                 st.last_end_at = Some(unix_now());

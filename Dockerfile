@@ -28,13 +28,16 @@ LABEL org.opencontainers.image.title="tubekeep" \
       org.opencontainers.image.description="A self-hosted YouTube archive and watch-later library" \
       org.opencontainers.image.source="https://github.com/alneb/tubekeep" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later"
-ARG YTDLP_SPEC="yt-dlp[default]"
-# The bgutil PO-token provider's yt-dlp plugin (as TubeArchivist's image has it): used only when
-# downloads.pot_provider_url names a bgutil HTTP server.
+# curl-cffi: browser impersonation (--impersonate), which YouTube and its rate limits treat better than plain requests.
+ARG YTDLP_SPEC="yt-dlp[default,curl-cffi]"
+# The bgutil PO-token provider's yt-dlp plugin (as TubeArchivist's image has it): in a folder of its own that
+# yt-dlp is pointed at only when downloads.pot_provider_url names a bgutil HTTP server. Installed beside yt-dlp
+# it would try its default http://127.0.0.1:4416 on every token request, where nothing answers.
 ARG BGUTIL_SPEC="bgutil-ytdlp-pot-provider"
 RUN apk add --no-cache python3 ffmpeg quickjs-ng ca-certificates tzdata \
  && python3 -m venv /opt/tools \
- && /opt/tools/bin/pip install --no-cache-dir "$YTDLP_SPEC" "$BGUTIL_SPEC" apprise \
+ && /opt/tools/bin/pip install --no-cache-dir "$YTDLP_SPEC" apprise \
+ && /opt/tools/bin/pip install --no-cache-dir --no-deps --target /usr/local/share/tubekeep/bgutil-plugins/bgutil "$BGUTIL_SPEC" \
  && ln -s /opt/tools/bin/apprise /usr/local/bin/ \
  && adduser -D -H -u 1000 tubekeep
 COPY --from=build /tubekeep /usr/local/bin/tubekeep

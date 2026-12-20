@@ -129,6 +129,21 @@ await step("on a YouTube video page: the pill beside Subscribe links the kept vi
   await p.hover("yt-lockup-view-model img");
   await p.waitForFunction(() => document.querySelector(".ytLockupMetadataViewModelTextContainer > .tk-x-float.inline.on button")?.dataset.state === "kept", null, { timeout: 10000 });
   await p.screenshot({ path: join(work, "hover-lockup.png") });
+  // A click shows what it did. The popup's step put this video on Watch later, and the button says so (a tick, the
+  // colour); a click takes it off (a note), another puts it back (a note, and the server has it).
+  const laterBtn = ".ytLockupMetadataViewModelTextContainer > .tk-x-float.inline.on button:nth-child(2)";
+  const on = (want) => p.waitForFunction(([sel, w]) => document.querySelector(sel)?.classList.contains("tk-x-on") === w, [laterBtn, want], { timeout: 5000 });
+  const tip = (re) => p.waitForFunction((src) => new RegExp(src).test(document.querySelector(".tk-x-tip:not([hidden])")?.textContent), re, { timeout: 5000 });
+  await on(true);
+  await p.click(laterBtn);
+  await on(false);
+  await tip("Taken off");
+  await p.click(laterBtn);
+  await on(true);
+  await tip("Watch later list");
+  const listed = await sw.evaluate(async ([srv, v]) => (await (await fetch(`${srv}/api/v1/videos/${v}`, { credentials: "include" })).json()).later, [server, video]);
+  if (listed !== true) throw new Error(`the server's Watch later: ${listed}`);
+  await p.screenshot({ path: join(work, "later-on.png") });
   await p.close();
 });
 

@@ -226,6 +226,7 @@
       </div>
       {#if admin}
         <div class="acts">
+          {#if current?.id !== q.id}<button class="tk-btn" title="Download this one now: first in line, any wait cleared, the runner started (a run already going takes it next)" onclick={() => act(async () => { const r = await post(`/queue/${q.id}/now`); if (r?.run_refused) throw new Error(`First in line, but not started: ${r.run_refused}`); })}><Icon name="download" size={14} />Download now</button>{/if}
           {#if q.state === "failed" || q.state === "ignored"}<button class="tk-btn" onclick={() => act(() => post(`/queue/${q.id}/retry`))}>Retry</button>{/if}
           {#if q.state === "pending" || q.state === "priority"}<button class="tk-btn" title="Never download it (a scan does not queue it again)" onclick={() => act(() => post(`/queue/${q.id}/ignore`))}>Ignore</button>{/if}
           <button class="tk-icon-btn" aria-label="Remove from the queue" title="Remove from the queue" onclick={() => act(() => del(`/queue/${q.id}`))}><Icon name="trash" size={16} /></button>
