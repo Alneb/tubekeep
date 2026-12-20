@@ -1360,9 +1360,32 @@ fn a_big_file_is_replaced_by_a_smaller_download_and_everything_else_stays() {
     assert_eq!(end, RunEnd::Drained);
     assert_eq!(std::fs::read(&media).expect("media"), b"video", "the new file is in place");
     assert!(fake.download_sorts.borrow()[0].ends_with("res:1080"), "{:?}", fake.download_sorts.borrow());
+    assert_eq!(*fake.probe_caps.borrow(), [None], "no comments read again for a replacement");
     assert_eq!(*fake.download_langs.borrow(), [Vec::<String>::new()], "no subtitles asked for: the video has them");
     assert_eq!(sidecars(&folder), before, "every sidecar exactly as it was");
     assert!(store.queue_get(&vid(A)).expect("get").is_none(), "out of the queue");
     assert_eq!(store.list().expect("list").len(), 1);
     assert!(events.iter().any(|e| matches!(e, Event::Note { text, .. } if text.starts_with("file replaced"))), "{events:?}");
+}
+
+#[test]
+fn a_hard_linked_big_file_is_not_replaced_and_youtube_is_not_asked() {
+    let w = World::new(&[(A, false)]);
+    w.run(&Fake { captions: true, ..Fake::default() }, &Stop::new());
+    let store = w.store();
+    let (dir, stem) = store.location(&vid(A)).expect("loc").expect("kept");
+    let media = w.root.join(&dir).join(format!("{stem}.mkv"));
+    std::fs::write(&media, b"the old file, also in an imported folder").expect("old file");
+    std::fs::hard_link(&media, w.root.join("other-name.mkv")).expect("link");
+    let item = tubekeep_store::QueueItem {
+        replace_height: Some(1080),
+        ..tubekeep_store::QueueItem::pending(vid(A), Keep::Archive, false, now_rfc3339(), None)
+    };
+    store.queue_put(&item, true).expect("queue");
+    let fake = Fake::default();
+    w.run(&fake, &Stop::new());
+    assert!(fake.probe_caps.borrow().is_empty(), "YouTube not asked at all: {:?}", fake.probe_caps.borrow());
+    assert!(fake.download_sorts.borrow().is_empty(), "nothing downloaded: {:?}", fake.download_sorts.borrow());
+    assert_eq!(std::fs::read(&media).expect("media"), b"the old file, also in an imported folder");
+    assert!(store.queue_get(&vid(A)).expect("get").map(|q| format!("{q:?}")).is_some_and(|q| q.contains("hard link")), "kept, saying why");
 }

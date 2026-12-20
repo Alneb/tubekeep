@@ -506,7 +506,20 @@ fn one(
     // when the settings say so, in a call of their own once the video is filed (TubeArchivist's way).
     let s = &config.settings;
     let after = s.comments.max > 0 && s.comments.when == tubekeep_core::CommentTiming::AfterFiling;
-    let pass = (s.comments.max > 0 && !after).then_some(CommentPass { limits: &s.comments, cap: s.comments.max, known: None });
+    // A replacement (Big files) wants only the media file: no comments, and nothing at all from YouTube when the
+    // old file could not be freed anyway.
+    let replacing = match item.replace_height {
+        Some(_) => store.location(id)?,
+        None => None,
+    };
+    if let Some((dir, stem)) = &replacing
+        && let Ok((entry, _)) = library.read_one(dir, stem)
+        && entry.media_rel_path().is_some_and(|rel| tubekeep_files::chapters::shared(&library.root.join(rel)))
+    {
+        return Ok(Err((Verdict::Fail, format!("not replaced: {}", tubekeep_files::chapters::SHARED))));
+    }
+    let pass = (s.comments.max > 0 && !after && replacing.is_none())
+        .then_some(CommentPass { limits: &s.comments, cap: s.comments.max, known: None });
     let what =
         if pass.is_some() { format!("reading the metadata and up to {} comments", s.comments.max) } else { "reading the metadata".into() };
     stage(emit, Stage::Probe, what);
@@ -523,10 +536,8 @@ fn one(
         return Ok(Err((Verdict::Later { until }, "live, upcoming or still processing; looked at again later".into())));
     }
     // Only the media file of a kept video, downloaded again smaller (Statistics → Big files).
-    if let Some(height) = item.replace_height
-        && let Some((dir, stem)) = store.location(id)?
-    {
-        return replace_one(store, library, sources, config, stop, item, &probe, height, (&dir, &stem), emit);
+    if let (Some(height), Some((dir, stem))) = (item.replace_height, &replacing) {
+        return replace_one(store, library, sources, config, stop, item, &probe, height, (dir.as_str(), stem.as_str()), emit);
     }
     let mut plan = DownloadPlan::new(info, config.settings.clone());
     // Machine-translated captions are what YouTube refuses first (HTTP 429), and they only follow the original

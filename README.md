@@ -47,8 +47,8 @@ podman exec -it tubekeep tubekeep user add <name> --admin
 ```
 
 Then open `http://<host>:8090`. The image holds yt-dlp, ffmpeg and a JavaScript runtime; with
-`TUBEKEEP_YTDLP_UPDATE` it keeps yt-dlp current by itself. Pin a version (`ghcr.io/alneb/tubekeep:0.1.0`) on a
-server you do not want to change under you, or build the image yourself (`podman build --format docker -t tubekeep .`).
+`TUBEKEEP_YTDLP_UPDATE` it keeps yt-dlp current by itself. Pin a version (`ghcr.io/alneb/tubekeep:1.0.0`, or `:1` for every 1.x
+release) on a server you do not want to change under you, or build the image yourself (`podman build --format docker -t tubekeep .`).
 See [docs/DOCKER.md](docs/DOCKER.md).
 
 ### From source
@@ -85,10 +85,11 @@ accounts, tokens, settings, the TubeArchivist import and the Jellyfin sync.
 
 ## Status
 
-Young but complete enough for daily use: everything above works and is covered by tests (Rust unit and API
-tests, and browser tests of the UI, player and extension in headless Chromium). Expect rough edges, and keep
-backups of anything you cannot download again. The index format may still change between versions;
-`tubekeep rebuild` always recovers it from the files.
+1.0: everything above works and is covered by tests (Rust unit and API tests, and browser tests of the UI,
+player and extension in headless Chromium), and it runs a library of a few thousand videos every day. Within 1.x,
+a newer version opens an older index by itself (its schema steps run once, at start) and the files on disk
+keep their names and layout; the API under `/api/v1` only grows. `tubekeep rebuild` recovers the index from the
+files whatever happens to it. Keep backups of anything you cannot download again.
 
 ## Development
 

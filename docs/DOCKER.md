@@ -10,12 +10,12 @@ One image holds everything tubekeep runs:
 
 Only yt-dlp is ever updated while it runs, and only when asked to ([Updating yt-dlp](#updating-yt-dlp)).
 
-Released images are on GitHub's registry: `ghcr.io/alneb/tubekeep:<version>` (for example `0.1.0`), `:<major>.<minor>`
-and `:latest`. A `v*` tag builds and publishes them (`.github/workflows/release.yml`). Or build it yourself:
+Released images are on GitHub's registry: `ghcr.io/alneb/tubekeep:<version>` (for example `1.0.0`), `:<major>.<minor>`,
+`:<major>` (`:1`: every 1.x release, none that breaks it) and `:latest`. A `v*` tag builds and publishes them (`.github/workflows/release.yml`). Or build it yourself:
 
 ```sh
 podman build --format docker -t tubekeep .          # --format docker keeps the HEALTHCHECK
-podman run -d --name tubekeep -p 8090:8090 -v /srv/tubekeep:/library tubekeep   # or ghcr.io/alneb/tubekeep:0.1.0
+podman run -d --name tubekeep -p 8090:8090 -v /srv/tubekeep:/library tubekeep   # or ghcr.io/alneb/tubekeep:1
 podman exec -it tubekeep tubekeep user add <name> --admin   # the first account
 ```
 
