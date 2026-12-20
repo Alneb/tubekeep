@@ -365,8 +365,7 @@ impl Library {
             }
         }
 
-        let hour = json.get("timestamp").and_then(Value::as_i64).map(|t| (t.rem_euclid(86_400) / 3600) as u8);
-        write_atomic(&at(".nfo"), nfo::episode(info, hour).as_bytes())?;
+        write_atomic(&at(".nfo"), nfo::episode(info).as_bytes())?;
         let show = dir.join("tvshow.nfo");
         if !show.exists() {
             write_atomic(&show, nfo::show(&info.channel_name, info.channel_id.as_str(), "").as_bytes())?;
@@ -431,6 +430,34 @@ impl Library {
     pub fn entry(&self, channel_dir: &str, stem: &str, files: &[String]) -> Result<Entry, FilesError> {
         let mut notes = Vec::new();
         read_entry(&self.root.join(channel_dir), channel_dir, stem, files, &mut notes)
+    }
+
+    /// Takes the old episode numbers (`MMDD`·100 + hour) out of every episode `.nfo` in the channel folders, so
+    /// Jellyfin orders episodes by date. Returns how many files changed; a file that cannot be read or written is
+    /// left as it was. Cheap when there is nothing to do: one read per `.nfo`.
+    pub fn drop_episode_numbers(&self) -> usize {
+        let Ok(dirs) = fs::read_dir(&self.root) else { return 0 };
+        let mut changed = 0;
+        for d in dirs.filter_map(Result::ok) {
+            let name = d.file_name().to_string_lossy().into_owned();
+            if names::channel_id_of_dir(&name).is_none() || !d.path().is_dir() {
+                continue;
+            }
+            let Ok(files) = fs::read_dir(d.path()) else { continue };
+            for f in files.filter_map(Result::ok) {
+                let path = f.path();
+                if path.extension().is_none_or(|e| e != "nfo") || f.file_name() == "tvshow.nfo" {
+                    continue;
+                }
+                let Some(text) = fs::read_to_string(&path).ok().and_then(|t| nfo::without_episode_number(&t)) else {
+                    continue;
+                };
+                if write_atomic(&path, text.as_bytes()).is_ok() {
+                    changed += 1;
+                }
+            }
+        }
+        changed
     }
 
     /// Reads the whole library back into entries, trusting only the bracketed ids (docs/LAYOUT.md).

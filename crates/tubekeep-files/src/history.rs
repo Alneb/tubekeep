@@ -264,8 +264,7 @@ impl Library {
                     write_atomic(&path(".description"), new.description.as_bytes())?;
                 }
                 if changes.touches_metadata() {
-                    let hour = json.get("timestamp").and_then(Value::as_i64).map(|t| (t.rem_euclid(86_400) / 3600) as u8);
-                    write_atomic(&path(".nfo"), nfo::episode(&new, hour).as_bytes())?;
+                    write_atomic(&path(".nfo"), nfo::episode(&new).as_bytes())?;
                 }
                 next.info = new;
             }

@@ -214,7 +214,9 @@ impl Worker {
             if unix_now() < until {
                 let mins = (until - unix_now() + 59) / 60;
                 let left = if mins >= 90 { format!("{}h{:02}", mins / 60, mins % 60) } else { format!("{mins} min") };
-                return Err(format!("YouTube pushed back on the last run (a rate limit or its bot check): tubekeep leaves it alone for {left} more"));
+                return Err(format!(
+                    "YouTube pushed back on the last run (a rate limit or its bot check): tubekeep leaves it alone for {left} more"
+                ));
             }
             st.blocked_until = None;
         }

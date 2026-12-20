@@ -165,7 +165,10 @@ impl YtDlp {
         tubekeep_core::problems::report(
             "yt-dlp",
             if moved {
-                format!("YouTube no longer accepts the cookies file (rotated in the browser): moved to {}; going on without cookies", aside.display())
+                format!(
+                    "YouTube no longer accepts the cookies file (rotated in the browser): moved to {}; going on without cookies",
+                    aside.display()
+                )
             } else {
                 format!("YouTube no longer accepts the cookies file {}, and it could not be moved aside", c.display())
             },
@@ -876,7 +879,10 @@ mod tests {
         assert!(!a.contains("mweb"), "no browser standing by: no client that needs a token");
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_secs() as i64;
         pot.browser_seen.store(now, std::sync::atomic::Ordering::Relaxed);
-        assert!(y.common_args().join(" ").contains("youtube:player_client=default,mweb;fetch_pot=always"), "every request a token can go on gets one");
+        assert!(
+            y.common_args().join(" ").contains("youtube:player_client=default,mweb;fetch_pot=always"),
+            "every request a token can go on gets one"
+        );
         pot.browser_seen.store(now - POT_BROWSER_FRESH_SECS - 1, std::sync::atomic::Ordering::Relaxed);
         assert!(!y.common_args().join(" ").contains("mweb"), "the browser went quiet");
     }
@@ -960,6 +966,9 @@ mod tests {
         assert_eq!(DownloadPlan::new(&foreign, only).manual_langs, ["live_chat"], "a language not asked for is left out");
         let subs = plan(DownloadSettings { auto_caption_langs: vec!["de".into(), "pt".into()], ..DownloadSettings::default() });
         let a = subs.args(Path::new("/w"), None).join(" ");
-        assert!(a.contains("--sub-langs en,live_chat,fr-orig,de,pt") && a.contains("--sleep-subtitles 5"), "half the pause between two caption files: {a}");
+        assert!(
+            a.contains("--sub-langs en,live_chat,fr-orig,de,pt") && a.contains("--sleep-subtitles 5"),
+            "half the pause between two caption files: {a}"
+        );
     }
 }

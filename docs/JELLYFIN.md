@@ -9,6 +9,12 @@ tubekeep's library is already a Jellyfin TV library: every channel is a show (`t
 every video an episode with its `.nfo`, thumbnail and subtitles beside it (see [LAYOUT.md](LAYOUT.md)). Point a
 Jellyfin library ("Shows", metadata from the `.nfo` files) at the library folder and it needs no plugin.
 
+Each upload year is a season. Episodes carry no number, as with TubeArchivist's plugin by default, so
+Jellyfin orders them by air date (the upload date in the `.nfo`). Versions before 0.2.4 wrote a number made
+of the month, day and hour (`10417` for 4 January, 17:00); the server takes it out of the existing `.nfo`
+files when it starts, including the ones Jellyfin saved. Jellyfin shows the change after a scan, and an item
+that keeps its old number needs Refresh metadata → Replace all metadata.
+
 What Jellyfin cannot know on its own is what you watched in tubekeep, and the other way round. The sync keeps
 **watched** and the **resume position** the same on both sides.
 

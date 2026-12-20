@@ -368,7 +368,9 @@ pub fn settings(app: &Value, settings: &mut Settings) -> Vec<String> {
         // A provider on TA's own loopback ran beside TA (a sidecar sharing its network); it does not come along,
         // and inside tubekeep's container that address answers nothing. The browser broker takes its place.
         if loopback(u) {
-            note(format!("downloads.pot_provider_url: {u} (TA) not carried over: a sidecar of TA's; the tubekeep extension makes PO tokens instead"));
+            note(format!(
+                "downloads.pot_provider_url: {u} (TA) not carried over: a sidecar of TA's; the tubekeep extension makes PO tokens instead"
+            ));
         } else {
             note(format!("downloads.pot_provider_url: → {u} (TA)"));
             d.pot_provider_url = Some(u.to_owned());

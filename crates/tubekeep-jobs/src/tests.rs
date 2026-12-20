@@ -392,7 +392,9 @@ fn a_refused_caption_file_keeps_the_video_without_subtitles() {
     let langs = fake.download_langs.borrow();
     assert_eq!((langs[0].as_slice(), langs[1].as_slice(), langs[2].as_slice()), (&["es".to_owned()][..], &[][..], &["es".to_owned()][..]));
     assert!(
-        events.iter().any(|e| matches!(e, Event::Note { id, text } if id.as_str() == A && text.contains("subtitles skipped") && text.contains("429"))),
+        events.iter().any(
+            |e| matches!(e, Event::Note { id, text } if id.as_str() == A && text.contains("subtitles skipped") && text.contains("429"))
+        ),
         "the note says why and what comes next"
     );
     assert!(world.store().queue_get(&vid(A)).expect("get").is_none(), "downloaded, off the queue");
@@ -1098,7 +1100,8 @@ fn channels_and_playlists_are_looked_at_again_once_per_interval() {
 fn a_routine_scan_asks_for_one_page_and_goes_deeper_only_when_all_of_it_is_new() {
     let w = World::new(&[]);
     let store = w.store();
-    let own = tubekeep_core::Limits { shorts: Some(tubekeep_core::Limit::Off), streams: Some(tubekeep_core::Limit::Off), ..Default::default() };
+    let own =
+        tubekeep_core::Limits { shorts: Some(tubekeep_core::Limit::Off), streams: Some(tubekeep_core::Limit::Off), ..Default::default() };
     subscribe(&store, JAWED, tubekeep_store::SubKind::Channel, own);
     let videos = tab_url(&JAWED.parse().expect("c"), tubekeep_core::Tab::Videos);
     let ids: Vec<String> = (0..40).map(|i| format!("n{i:010}")).collect();

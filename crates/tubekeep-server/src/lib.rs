@@ -122,6 +122,13 @@ pub fn build(cfg: &ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Res
         .collect::<Result<Vec<_>, _>>()?;
     let transcripts = Arc::new(transcripts::Indexer::start(cfg.library.clone(), db.clone()));
     files_job::start(cfg.library.clone(), db.clone());
+    let nfo_root = cfg.library.clone();
+    std::thread::spawn(move || {
+        let n = Library::new(nfo_root).drop_episode_numbers();
+        if n > 0 {
+            eprintln!("[files] took the old episode numbers out of {n} .nfo files (Jellyfin orders episodes by date)");
+        }
+    });
     let worker = Worker::start(
         Library::new(&cfg.library),
         db.clone(),
