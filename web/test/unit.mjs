@@ -263,7 +263,7 @@ test("the refresh in words: groups, how it ended, when the next runs", async () 
   const now = new Date(2026, 11, 20, 14, 30).getTime();
   assert.equal(whenText(now / 1000 + 30, now), "now");
   assert.equal(whenText(now / 1000 + 25 * 60, now), "in 25 min");
-  assert.match(whenText(new Date(2026, 11, 21, 3, 0).getTime() / 1000, now), /^tomorrow 03:00$/);
+  assert.match(whenText(new Date(2026, 11, 21, 3, 0).getTime() / 1000, now), /^tomorrow 0?3:00( AM)?$/i); // the browser's clock format: 03:00, 3:00 AM…
   assert.equal(whenText(null, now), null);
 });
 
