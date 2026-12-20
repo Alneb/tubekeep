@@ -389,7 +389,7 @@ impl Library {
             let want_chapters = plan.chapters.len();
             if after.av != before.av
                 || after.pictures < pictures_kept
-                || (after.duration - before.duration).abs() > 1.0
+                || !same_length(before.duration, after.duration)
                 || after.subtitles != want_subs
                 || (want_chapters > 1 && after.chapters != want_chapters)
             {
@@ -434,9 +434,25 @@ impl Library {
     }
 }
 
+/// Is a stream-copied file as long as its original? Shorter by more than a second means something was cut off.
+/// Somewhat longer is normal: an MP4's edit list (a trimmed start, an audio priming delay) is not carried into MKV,
+/// so the container reports the streams' full length (seen: 199.0 s → 200.3 s).
+fn same_length(before: f64, after: f64) -> bool {
+    after >= before - 1.0 && after <= before * 1.02 + 2.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_may_come_out_a_little_longer_never_shorter() {
+        assert!(same_length(199.0, 200.3), "an MP4 edit list dropped in MKV");
+        assert!(same_length(3600.0, 3600.4));
+        assert!(!same_length(199.0, 150.0), "cut off");
+        assert!(!same_length(199.0, 197.5), "shorter by more than a second");
+        assert!(!same_length(199.0, 400.0), "twice as long is not the same video");
+    }
 
     fn ch(a: f64, b: f64, t: &str) -> Chapter {
         Chapter { start_s: a, end_s: b, title: t.into() }

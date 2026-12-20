@@ -2,15 +2,21 @@
 
 /** The groups of a refresh, in the order it takes them, with the words for each. */
 export const GROUPS = [
-  ["queued", "put in the queue"],
-  ["recheck", "second looks at a “gone” answer"],
-  ["still_gone", "weekly looks at gone videos"],
-  ["ladder", "young videos (1, 7, 30 days after publication)"],
-  ["missing", "videos lacking subtitles or comments"],
-  ["slow", "older videos getting tracks they never had (slow lane)"],
-  ["oldest", "least recently checked"],
-  ["asked", "asked for by hand"],
+  ["queued", "put in the queue", "Refresh queue"],
+  ["recheck", "second looks at a “gone” answer", "Second look at “gone”"],
+  ["still_gone", "weekly looks at gone videos", "Gone (weekly)"],
+  ["ladder", "young videos (1, 7, 30 days after publication)", "Young (1, 7, 30 days)"],
+  ["missing", "videos lacking subtitles or comments", "Missing subs / comments"],
+  ["slow", "older videos getting tracks they never had (slow lane)", "Slow lane (old videos)"],
+  ["oldest", "least recently checked", "Least recently checked"],
+  ["asked", "asked for by hand", "Asked by hand"],
 ];
+
+/** A run's end as a badge word (the full sentence is endText's). */
+export function endBadge(end) {
+  if (!end) return "Running";
+  return { drained: "Finished", stopped: "Stopped", back_off: "YouTube said wait", needs_fix: "Needs a fix" }[end.reason] ?? end.reason;
+}
 
 const total = (g) => (g ? GROUPS.reduce((n, [k]) => n + (g[k] ?? 0), 0) : 0);
 export { total as groupTotal };

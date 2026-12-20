@@ -162,8 +162,10 @@ Each refresh sends its numbers after every video (`refresh_report` events) and k
 at, how many changed on YouTube, tracks added and replaced, subtitle fetches spent and whether YouTube refused one,
 comment passes, gaps filled, "gone" answers waiting, videos without an answer, and how it ended.
 `GET /api/v1/schedule` adds what a refresh would take now, the whole gap, the nightly limits and when the scan,
-the refresh and the backup run next. The Background page shows it as the **Refresh** card; Downloads shows the
-"Coming up" line.
+the refresh and the backup run next. The Background page shows it as the **Refresh** card, in numbers rather
+than sentences: tiles (due now, the last run's looked-at and subtitle fetches, tracks still missing, and only the
+non-zero results), a table of the groups (due now, and looked at / due in the last run; each row's full wording in
+its tooltip), and tiles for when the scan, refresh and backup run next. Downloads shows that last part as one line.
 
 ## The queue
 

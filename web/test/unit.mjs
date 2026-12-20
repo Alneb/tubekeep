@@ -250,7 +250,9 @@ test("a comment's spoiler gap hides what follows; short gaps shrink to one line"
 });
 
 test("the refresh in words: groups, how it ended, when the next runs", async () => {
-  const { doneText, endText, groupsText, groupTotal, whenText } = await import("../src/lib/refresh.js");
+  const { doneText, endBadge, endText, groupsText, groupTotal, whenText, GROUPS } = await import("../src/lib/refresh.js");
+  assert.deepEqual([endBadge(null), endBadge({ reason: "drained" }), endBadge({ reason: "back_off" })], ["Running", "Finished", "YouTube said wait"]);
+  assert.ok(GROUPS.every((g) => g.length === 3 && g[2].length <= 24), "every group has a short label for the table");
   const g = { recheck: 0, still_gone: 0, ladder: 3, missing: 40, oldest: 0, asked: 0 };
   assert.equal(groupTotal(g), 43);
   assert.equal(groupsText(g), "3 young videos (1, 7, 30 days after publication) · 40 videos lacking subtitles or comments");
