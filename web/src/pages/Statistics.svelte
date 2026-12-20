@@ -293,7 +293,7 @@
   .col i { display: block; min-height: 1px; background: var(--viz-1); border-radius: 4px 4px 0 0; grid-row: 1; }
   .col:hover i { filter: brightness(1.25); }
   .col .v { position: absolute; top: -1.1rem; left: 50%; transform: translateX(-50%); font-size: 11px; color: var(--heading); white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .col .y { grid-row: 2; font-size: 11px; color: var(--txt-dim); text-align: center; padding-top: 4px; border-top: 1px solid var(--line); min-height: 1.2rem; white-space: nowrap; }
+  .col .y { grid-row: 2; font-size: 11px; color: var(--txt-dim); text-align: center; padding-top: 4px; border-top: 1px solid var(--line); box-sizing: border-box; height: 1.3rem; line-height: 1; white-space: nowrap; }
   details summary { cursor: pointer; margin-top: .3rem; }
   .rank { list-style: none; margin: .5rem 0 0; padding: 0; display: grid; gap: 8px; }
   .rank li { display: grid; grid-template-columns: 1fr auto; column-gap: 8px; row-gap: 3px; font-size: 13px; }

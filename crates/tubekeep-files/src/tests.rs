@@ -466,3 +466,44 @@ fn an_mp4_kept_as_mp4_holds_the_same_as_an_mkv_but_the_info_json() {
     let again = probe(&mp4).expect("probe");
     assert_eq!((again.pictures, again.subtitles, again.chapters), (1, p.subtitles, 3), "nothing doubled: {again:?}");
 }
+
+#[test]
+fn a_subtitle_with_a_cue_ffmpeg_would_cut_stays_out_of_the_media_file() {
+    let d = tempfile::tempdir().expect("dir");
+    let ok = d.path().join("ok.srt");
+    let cue = |n: usize, text: &str| format!("{n}\r\n00:00:0{n},000 --> 00:00:0{n},900\r\n{text}\r\n\r\n");
+    fs::write(&ok, format!("{}{}", cue(1, "Olá, amigos"), cue(2, &"é".repeat(1500)))).expect("write");
+    assert!(embeddable(&ok));
+    // YouTube's machine translation, now and then: a whole episode's text in one cue
+    let whole = d.path().join("whole.srt");
+    fs::write(&whole, cue(1, &"Olá, amigos, e sejam bem-vindos. ".repeat(500))).expect("write");
+    assert!(!embeddable(&whole));
+    assert!(!embeddable(&d.path().join("missing.srt")));
+}
+
+#[test]
+fn a_subtitle_ffmpeg_cannot_read_stays_a_sidecar_and_the_video_is_still_updated() {
+    use crate::chapters::{Gentle, Plan, probe};
+    let ok = |c: &mut std::process::Command| c.output().is_ok_and(|o| o.status.success());
+    if !ok(std::process::Command::new("ffmpeg").arg("-version")) || !ok(std::process::Command::new("ffprobe").arg("-version")) {
+        eprintln!("skipped: ffmpeg/ffprobe not on PATH");
+        return;
+    }
+    let (_tmp, lib, mut entry) = library_with_video();
+    let media = lib.root.join(entry.media_rel_path().expect("media"));
+    assert!(ok(std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=3:s=64x48:r=5", "-f", "lavfi", "-i", "sine=d=3"])
+        .args(["-c:v", "mpeg4", "-c:a", "aac"])
+        .arg(&media)));
+    // The automatic French track is not a subtitle file at all; the English one is fine.
+    let fr = lib.root.join(&entry.channel_dir).join(format!("{}.fr.auto.srt", entry.stem));
+    assert!(fr.is_file(), "the fixture has it");
+    fs::write(&fr, "this is not a subtitle file\njust words\n").expect("write");
+    assert_eq!(lib.embed_subtitles(&entry).expect("embedded without the broken track"), 1);
+    let plan = Plan { ext: "mkv".into(), chapters: Vec::new(), subtitles: true, metadata: false };
+    assert_eq!(lib.conform(&entry, &plan, Gentle::default(), 0).expect("updated without the broken track"), "mkv");
+    entry.media_ext = Some("mkv".into());
+    let p = probe(&media.with_extension("mkv")).expect("probe");
+    assert_eq!((p.av, p.subtitles), (2, 1), "{p:?}");
+    assert!(fr.is_file(), "the broken track stays beside the video");
+}

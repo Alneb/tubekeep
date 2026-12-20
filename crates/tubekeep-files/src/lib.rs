@@ -698,39 +698,85 @@ impl Library {
         let tracks: Vec<(&SubtitleFile, PathBuf)> = tracks
             .into_iter()
             .map(|t| (t, dir.join(format!("{}.{}.{sidecar}", entry.stem, t.label()))))
-            .filter(|(_, p)| p.is_file())
+            .filter(|(_, p)| p.is_file() && embeddable(p))
             .collect();
         if tracks.is_empty() {
             return Ok(0);
         }
         let media = dir.join(format!("{}.{ext}", entry.stem));
         let tmp = dir.join(format!("{}.embedding.{ext}", entry.stem));
-        let mut c = std::process::Command::new("ffmpeg");
-        c.args(["-nostdin", "-loglevel", "error", "-y", "-i"]).arg(&media);
-        for (_, p) in &tracks {
-            sub_input(&mut c, p);
-        }
-        // Everything of the original but its old subtitles, then the new ones; streams copied, not re-encoded.
-        c.args(["-map", "0", "-map", "-0:s"]);
-        for i in 1..=tracks.len() {
-            c.args(["-map", &i.to_string()]);
-        }
-        c.args(["-c", "copy", "-c:s", codec]);
-        for (i, (t, _)) in tracks.iter().enumerate() {
-            let lang = t.lang.split(['-', '_']).next().unwrap_or(&t.lang);
-            let title = if t.auto { format!("{} (auto)", t.lang) } else { t.lang.clone() };
-            c.args([format!("-metadata:s:s:{i}"), format!("language={lang}")]);
-            c.args([format!("-metadata:s:s:{i}"), format!("title={title}")]);
-        }
-        c.arg(&tmp);
-        let out = c.output().map_err(|e| format!("ffmpeg could not run: {e}"))?;
-        if !out.status.success() {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!("ffmpeg: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        // One ffmpeg run with these tracks; `Err` carries ffmpeg's own words.
+        let run = |tracks: &[(&SubtitleFile, PathBuf)]| -> Result<(), String> {
+            let mut c = std::process::Command::new("ffmpeg");
+            c.args(["-nostdin", "-loglevel", "error", "-y", "-i"]).arg(&media);
+            for (_, p) in tracks {
+                sub_input(&mut c, p);
+            }
+            // Everything of the original but its old subtitles, then the new ones; streams copied, not re-encoded.
+            c.args(["-map", "0", "-map", "-0:s"]);
+            for i in 1..=tracks.len() {
+                c.args(["-map", &i.to_string()]);
+            }
+            c.args(["-c", "copy", "-c:s", codec]);
+            for (i, (t, _)) in tracks.iter().enumerate() {
+                let lang = t.lang.split(['-', '_']).next().unwrap_or(&t.lang);
+                let title = if t.auto { format!("{} (auto)", t.lang) } else { t.lang.clone() };
+                c.args([format!("-metadata:s:s:{i}"), format!("language={lang}")]);
+                c.args([format!("-metadata:s:s:{i}"), format!("title={title}")]);
+            }
+            c.arg(&tmp);
+            let out = c.output().map_err(|e| format!("ffmpeg could not run: {e}"))?;
+            if !out.status.success() {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("ffmpeg: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            }
+            Ok(())
+        };
+        // A track ffmpeg cannot read stays a sidecar only; the others still go in.
+        let mut tracks = tracks;
+        if let Err(e) = run(&tracks) {
+            let (readable, unreadable): (Vec<_>, Vec<_>) = tracks.into_iter().partition(|(_, p)| sub_converts(p, codec));
+            if unreadable.is_empty() {
+                return Err(e);
+            }
+            for (_, p) in &unreadable {
+                eprintln!("[files] {}: {} stays beside the video only: ffmpeg cannot read it", entry.stem, p.display());
+            }
+            if readable.is_empty() {
+                return Ok(0);
+            }
+            tracks = readable;
+            run(&tracks)?;
         }
         fs::rename(&tmp, &media).map_err(|e| format!("{}: {e}", media.display()))?;
         Ok(tracks.len())
     }
+}
+
+/// The longest cue text ffmpeg's subtitle decoders take whole: a longer one is cut off, often inside a character,
+/// and the cut text is refused ("Invalid UTF-8 in decoded subtitles text"). Real cues are a few hundred bytes.
+const MAX_CUE_BYTES: usize = 4096;
+
+/// Whether a subtitle sidecar can go inside the media file: no cue over [`MAX_CUE_BYTES`]. A track that is one
+/// cue holding a whole video's text (YouTube's machine translation does this now and then) stays a sidecar only.
+pub(crate) fn embeddable(p: &std::path::Path) -> bool {
+    let Ok(b) = fs::read(p) else { return false };
+    let t = String::from_utf8_lossy(&b).replace("\r\n", "\n");
+    t.split("\n\n").all(|cue| cue.len() <= MAX_CUE_BYTES)
+}
+
+/// Whether ffmpeg can turn this sidecar into a `codec` subtitle stream (tried alone, the output thrown away).
+pub(crate) fn sub_converts(p: &std::path::Path, codec: &str) -> bool {
+    let format = match codec {
+        "mov_text" => "mp4",
+        "webvtt" => "webvtt",
+        _ => "srt",
+    };
+    let mut c = std::process::Command::new("ffmpeg");
+    c.args(["-nostdin", "-loglevel", "error", "-y"]);
+    sub_input(&mut c, p);
+    c.args(["-map", "0:s", "-c:s", codec, "-f", format]).arg(if cfg!(windows) { "NUL" } else { "/dev/null" });
+    c.output().is_ok_and(|o| o.status.success())
 }
 
 /// `-i <subtitle file>` for ffmpeg, which refuses a text track that is not UTF-8 ("Invalid UTF-8 in decoded

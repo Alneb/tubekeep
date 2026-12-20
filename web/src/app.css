@@ -284,7 +284,7 @@ textarea.tk-input { height: auto; padding: .5rem .7rem; resize: vertical; width:
 .tk-chip { height: 30px; padding: 0 .85rem; border-radius: 999px; border: 0; background: var(--bg-elev); cursor: pointer; font-size: .84rem; }
 .tk-chip:hover { background: var(--bg-active); }
 .tk-chip.on { background: var(--heading); color: var(--bg-pane); }
-.tk-seg { display: inline-flex; border-radius: var(--radius-sm); background: var(--bg-alt); padding: 2px; }
+.tk-seg { display: inline-flex; border-radius: var(--radius-sm); background: var(--bg-alt); padding: 2px; position: relative; } /* holds its hidden radios: unanchored they sat in the page itself, which then scrolled */
 .tk-seg label { padding: .25rem .7rem; border-radius: 5px; cursor: pointer; font-size: .84rem; color: var(--txt-dim); }
 .tk-seg label.on { background: var(--bg-elev); color: var(--heading); box-shadow: var(--shadow-card); }
 .tk-seg input { position: absolute; opacity: 0; pointer-events: none; }

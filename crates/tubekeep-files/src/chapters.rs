@@ -248,7 +248,7 @@ fn subtitle_inputs(entry: &Entry, dir: &Path, ext: &str) -> Vec<(String, String,
             let title = if t.auto { format!("{} (auto)", t.lang) } else { t.lang.clone() };
             (lang, title, dir.join(format!("{}.{}.{sidecar}", entry.stem, t.label())))
         })
-        .filter(|(_, _, p)| p.is_file())
+        .filter(|(_, _, p)| p.is_file() && crate::embeddable(p))
         .collect()
 }
 
@@ -319,70 +319,88 @@ impl Library {
                 .is_some_and(|bytes| fs::write(&info_tmp, bytes).is_ok());
         fs::write(&meta, ffmetadata(&plan.chapters)).map_err(|e| format!("{}: {e}", meta.display()))?;
 
+        let sub_codec = match out_ext {
+            "mkv" => "srt",
+            "webm" => "webvtt",
+            _ => "mov_text",
+        };
         let result = (|| {
-            let mut c = gentle.command();
-            c.arg("-i").arg(&media).args(["-f", "ffmetadata", "-i"]).arg(&meta);
-            for (_, _, p) in &subs {
-                crate::sub_input(&mut c, p);
-            }
-            // Video (not a cover picture), audio and attachments always; the subtitles inside unless the
-            // sidecars replace them. Other data streams (an MP4's timecode track) stay out of an MKV.
-            if mkv {
-                c.args(["-map", "0:V?", "-map", "0:a?", "-map", "0:t?"]);
-                if !plan.subtitles {
-                    c.args(["-map", "0:s?"]);
+            // One ffmpeg run with these subtitle sidecars; `Err` carries ffmpeg's own words.
+            let run = |subs: &[(String, String, PathBuf)]| -> Result<(), String> {
+                let mut c = gentle.command();
+                c.arg("-i").arg(&media).args(["-f", "ffmetadata", "-i"]).arg(&meta);
+                for (_, _, p) in subs {
+                    crate::sub_input(&mut c, p);
                 }
-            } else {
-                c.args(["-map", "0"]);
-                if plan.subtitles {
-                    c.args(["-map", "-0:s"]);
-                }
-            }
-            for i in 0..subs.len() {
-                c.args(["-map", &(i + 2).to_string()]);
-            }
-            let sub_codec = match out_ext {
-                "mkv" => "srt",
-                "webm" => "webvtt",
-                _ => "mov_text",
-            };
-            c.args(["-map_metadata", "0", "-map_chapters", "1", "-c", "copy", "-c:s", sub_codec]);
-            let first_new_sub = if plan.subtitles { 0 } else { before.subtitles };
-            for (i, (lang, title, _)) in subs.iter().enumerate() {
-                c.args([format!("-metadata:s:s:{}", first_new_sub + i), format!("language={lang}")]);
-                c.args([format!("-metadata:s:s:{}", first_new_sub + i), format!("title={title}")]);
-            }
-            if plan.metadata {
-                let i = &entry.info;
-                let link = format!("https://www.youtube.com/watch?v={}", i.id.as_str());
-                let mut tag = |k: &str, v: &str| {
-                    if !v.is_empty() {
-                        c.arg("-metadata").arg(format!("{k}={v}"));
+                // Video (not a cover picture), audio and attachments always; the subtitles inside unless the
+                // sidecars replace them. Other data streams (an MP4's timecode track) stay out of an MKV.
+                if mkv {
+                    c.args(["-map", "0:V?", "-map", "0:a?", "-map", "0:t?"]);
+                    if !plan.subtitles {
+                        c.args(["-map", "0:s?"]);
                     }
-                };
-                tag("title", &i.title);
-                tag("artist", &i.channel_name);
-                tag("date", &i.upload_date.clone().unwrap_or_default().replace('-', ""));
-                tag("description", &i.description);
-                tag("synopsis", &i.description);
-                tag("comment", &link);
-                tag("purl", &link);
-            }
-            let mut n = before.attachments;
-            for (on, path, name, mime) in
-                [(attach_cover, &cover, "cover.jpg", "image/jpeg"), (attach_info, &info_tmp, "info.json", "application/json")]
-            {
-                if on {
-                    c.arg("-attach").arg(path);
-                    c.args([format!("-metadata:s:t:{n}"), format!("mimetype={mime}")]);
-                    c.args([format!("-metadata:s:t:{n}"), format!("filename={name}")]);
-                    n += 1;
+                } else {
+                    c.args(["-map", "0"]);
+                    if plan.subtitles {
+                        c.args(["-map", "-0:s"]);
+                    }
                 }
-            }
-            c.arg(&tmp);
-            let out = c.output().map_err(|e| format!("ffmpeg could not run: {e}"))?;
-            if !out.status.success() {
-                return Err(format!("ffmpeg: {}", String::from_utf8_lossy(&out.stderr).trim()));
+                for i in 0..subs.len() {
+                    c.args(["-map", &(i + 2).to_string()]);
+                }
+                c.args(["-map_metadata", "0", "-map_chapters", "1", "-c", "copy", "-c:s", sub_codec]);
+                let first_new_sub = if plan.subtitles { 0 } else { before.subtitles };
+                for (i, (lang, title, _)) in subs.iter().enumerate() {
+                    c.args([format!("-metadata:s:s:{}", first_new_sub + i), format!("language={lang}")]);
+                    c.args([format!("-metadata:s:s:{}", first_new_sub + i), format!("title={title}")]);
+                }
+                if plan.metadata {
+                    let i = &entry.info;
+                    let link = format!("https://www.youtube.com/watch?v={}", i.id.as_str());
+                    let mut tag = |k: &str, v: &str| {
+                        if !v.is_empty() {
+                            c.arg("-metadata").arg(format!("{k}={v}"));
+                        }
+                    };
+                    tag("title", &i.title);
+                    tag("artist", &i.channel_name);
+                    tag("date", &i.upload_date.clone().unwrap_or_default().replace('-', ""));
+                    tag("description", &i.description);
+                    tag("synopsis", &i.description);
+                    tag("comment", &link);
+                    tag("purl", &link);
+                }
+                let mut n = before.attachments;
+                for (on, path, name, mime) in
+                    [(attach_cover, &cover, "cover.jpg", "image/jpeg"), (attach_info, &info_tmp, "info.json", "application/json")]
+                {
+                    if on {
+                        c.arg("-attach").arg(path);
+                        c.args([format!("-metadata:s:t:{n}"), format!("mimetype={mime}")]);
+                        c.args([format!("-metadata:s:t:{n}"), format!("filename={name}")]);
+                        n += 1;
+                    }
+                }
+                c.arg(&tmp);
+                let out = c.output().map_err(|e| format!("ffmpeg could not run: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!("ffmpeg: {}", String::from_utf8_lossy(&out.stderr).trim()));
+                }
+                Ok(())
+            };
+            // A subtitle ffmpeg cannot read must not keep the video itself from being updated: when the run fails,
+            // each sidecar is tried alone, the ones that fail stay sidecars only, and the run is made again.
+            let mut subs = subs.clone();
+            if let Err(e) = run(&subs) {
+                let readable: Vec<_> = subs.iter().filter(|(_, _, p)| crate::sub_converts(p, sub_codec)).cloned().collect();
+                if readable.len() == subs.len() {
+                    return Err(e);
+                }
+                for (_, _, p) in subs.iter().filter(|t| !readable.contains(t)) {
+                    eprintln!("[files] {stem}: {} stays beside the video only: ffmpeg cannot read it", p.display());
+                }
+                subs = readable;
+                run(&subs)?;
             }
             let after = probe(&tmp)?;
             let want_subs = if plan.subtitles { subs.len() } else { before.subtitles };
