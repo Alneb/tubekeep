@@ -505,7 +505,15 @@ fn one(
         let until = unix_now() + i64::try_from(config.live_wait.as_secs()).unwrap_or(0);
         return Ok(Err((Verdict::Later { until }, "live, upcoming or still processing; looked at again later".into())));
     }
-    let mut plan = DownloadPlan { audio_only: item.audio_only, ..DownloadPlan::new(info, config.settings.clone()) };
+    let mut plan = DownloadPlan::new(info, config.settings.clone());
+    plan.audio_only = item.audio_only || plan.long_audio;
+    // A long video kept smaller says so, with its length, so the choice is never a mystery.
+    let long = info.duration_seconds.map(|d| format!("long video ({}:{:02} h)", d / 3600, d % 3600 / 60)).unwrap_or_default();
+    if plan.long_audio && !item.audio_only {
+        emit(Event::Note { id: id.clone(), text: format!("{long}: audio only, as Settings → Downloads → Long videos say") });
+    } else if let (Some(cap), false) = (plan.long_cap, plan.audio_only) {
+        emit(Event::Note { id: id.clone(), text: format!("{long}: at most {cap}p, as Settings → Downloads → Long videos say") });
+    }
     if after {
         plan.settings.comments.max = 0;
     }
@@ -546,6 +554,12 @@ fn one(
     stage(emit, Stage::Download, format!("into {}", work.display()));
     let mut last = std::time::Instant::now() - Duration::from_secs(1);
     let mut on_progress = |p: Progress| {
+        if let Some(step) = p.step_text() {
+            if p.status == "started" {
+                emit(Event::Stage { id: id.clone(), stage: Stage::Files, detail: format!("{step}…") });
+            }
+            return;
+        }
         if last.elapsed() >= Duration::from_millis(250) || p.status == "finished" {
             last = std::time::Instant::now();
             emit(Event::Progress {
@@ -596,7 +610,7 @@ fn one(
         }
         Err(e) => return Ok(Err((files_verdict(&e), e.to_string()))),
     };
-    if config.settings.embed_subtitles && !item.audio_only {
+    if config.settings.embed_subtitles && !plan.audio_only {
         stage(emit, Stage::Files, "putting the subtitles inside the video file".into());
         match library.embed_subtitles(&entry) {
             Ok(_) => {}

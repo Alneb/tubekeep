@@ -279,6 +279,37 @@ pub struct DownloadPlan {
     pub comment_count: Option<u64>,
     /// Only the best audio stream: no video is fetched and nothing is merged (podcasts, music).
     pub audio_only: bool,
+    /// The resolution limit applied because the video is long (already in `settings.format_sort`).
+    pub long_cap: Option<u32>,
+    /// The video is long and the settings keep long videos as audio only.
+    pub long_audio: bool,
+}
+
+/// The height a `-S` string limits to (`res:1080`), if any.
+fn sort_res(sort: &str) -> Option<u32> {
+    sort.split(',').find_map(|t| t.trim().strip_prefix("res:").and_then(|n| n.parse().ok()))
+}
+
+/// Is the video longer than the settings' limit for long videos?
+fn is_long(duration_seconds: Option<u64>, s: &DownloadSettings) -> bool {
+    s.long_video_minutes > 0 && duration_seconds.is_some_and(|d| d > u64::from(s.long_video_minutes) * 60)
+}
+
+/// The limit for this video by its length, when it is lower than what the sort order already asks.
+pub fn long_video_cap(duration_seconds: Option<u64>, s: &DownloadSettings) -> Option<u32> {
+    (is_long(duration_seconds, s)
+        && !s.long_video_audio_only
+        && s.long_video_max_height > 0
+        && sort_res(&s.format_sort).is_none_or(|r| r > s.long_video_max_height))
+    .then_some(s.long_video_max_height)
+}
+
+/// `sort` with its resolution limit set to `cap` (the other keys kept, in order).
+fn with_res(sort: &str, cap: u32) -> String {
+    let mut keys: Vec<String> =
+        sort.split(',').map(str::trim).filter(|t| !t.is_empty() && !t.starts_with("res:")).map(str::to_owned).collect();
+    keys.push(format!("res:{cap}"));
+    keys.join(",")
 }
 
 /// What an audio-only download asks for: AAC in M4A where YouTube has it (plays everywhere), else the best audio.
@@ -287,7 +318,12 @@ pub const AUDIO_ONLY_FORMAT: &str = "bestaudio[ext=m4a]/bestaudio/best";
 impl DownloadPlan {
     /// Chooses the subtitle tracks from what the video offers: every manual track, and automatic captions
     /// as the settings say.
-    pub fn new(info: &VideoInfo, settings: DownloadSettings) -> DownloadPlan {
+    pub fn new(info: &VideoInfo, mut settings: DownloadSettings) -> DownloadPlan {
+        let long_cap = long_video_cap(info.duration_seconds, &settings);
+        let settings_long_audio = settings.long_video_audio_only && is_long(info.duration_seconds, &settings);
+        if let Some(cap) = long_cap {
+            settings.format_sort = with_res(&settings.format_sort, cap);
+        }
         // The video's own language counts as asked for: its subtitles are the ones closest to what is said.
         let own: Vec<&str> = info.language.iter().chain(&info.original_audio).map(|l| base_lang(l)).collect();
         let keep = |l: &str| {
@@ -325,6 +361,8 @@ impl DownloadPlan {
             settings,
             comment_count: info.comment_count,
             audio_only: false,
+            long_cap,
+            long_audio: settings_long_audio,
         }
     }
 
@@ -391,6 +429,11 @@ impl DownloadPlan {
             "--progress-template".into(),
             // The progress and the stream it belongs to (yt-dlp fetches video and audio one after the other).
             format!("download:{PROGRESS_TAG}[%(progress)j,%(info.{{format_id,vcodec,acodec,height}})j]"),
+            "--progress-template".into(),
+            // The steps after the streams are in (merging, embedding): minutes for a long video, otherwise silent.
+            format!(
+                "postprocess:{PROGRESS_TAG}[{{\"status\":\"%(progress.status)s\",\"postprocessor\":\"%(progress.postprocessor)s\"}},{{}}]"
+            ),
             "-o".into(),
             format!("{}/%(id)s.%(ext)s", work_dir.display()),
             "-f".into(),
@@ -500,6 +543,8 @@ pub struct Progress {
     pub filename: Option<String>,
     /// The format being fetched, when yt-dlp said (a merged download is one stream after the other).
     pub stream: Option<Stream>,
+    /// A step after the download (`Merger`, `FFmpegEmbedSubtitle`, …) with `status` started/finished.
+    pub postprocessor: Option<String>,
 }
 
 /// Which piece of a download a progress report is about.
@@ -551,6 +596,7 @@ impl Progress {
             eta_seconds: u("eta"),
             filename: v.get("filename").and_then(Value::as_str).map(str::to_owned),
             stream,
+            postprocessor: v.get("postprocessor").and_then(Value::as_str).filter(|p| !p.is_empty() && *p != "NA").map(str::to_owned),
         })
     }
 
@@ -574,6 +620,27 @@ impl Progress {
             "jpg" | "jpeg" | "webp" | "png" => Part::Thumbnail,
             _ => Part::Other,
         }
+    }
+
+    /// A step after the download in words ("Putting the video and audio together"); `None` for a download report.
+    pub fn step_text(&self) -> Option<String> {
+        let p = self.postprocessor.as_deref()?;
+        Some(
+            match p {
+                "Merger" => "Putting the video and audio together (no re-encoding)",
+                "FFmpegEmbedSubtitle" => "Putting the subtitles into the file",
+                "FFmpegMetadata" => "Writing the title, chapters and tags into the file",
+                "EmbedThumbnail" => "Putting the cover into the file",
+                "FFmpegExtractAudio" => "Keeping only the audio",
+                "FFmpegSubtitlesConvertor" => "Converting the subtitles",
+                "SponsorBlock" | "ModifyChapters" => "Marking the SponsorBlock segments",
+                "FFmpegFixupM3u8" | "FFmpegFixupM4a" | "FFmpegFixupTimestamp" | "FFmpegFixupDuration" | "FFmpegFixupStretched" => {
+                    "Fixing up the file"
+                }
+                other => return Some(format!("Finishing the file ({other})")),
+            }
+            .to_owned(),
+        )
     }
 
     /// 0.0–1.0 when the total is known.
@@ -791,6 +858,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn long_videos_get_a_lower_limit_or_only_their_audio() {
+        let info = VideoInfo::from_json(&info::tests::fixture()).expect("fixture"); // 19 s long
+        let s = |sort: &str, minutes: u32, height: u32, audio: bool| DownloadSettings {
+            format_sort: sort.into(),
+            long_video_minutes: minutes,
+            long_video_max_height: height,
+            long_video_audio_only: audio,
+            ..DownloadSettings::default()
+        };
+        let off = DownloadPlan::new(&info, s("vcodec:av01,acodec:opus", 0, 1080, false));
+        assert_eq!((off.settings.format_sort.as_str(), off.long_cap, off.long_audio), ("vcodec:av01,acodec:opus", None, false));
+        let short = DownloadPlan::new(&info, s("", 1, 1080, true));
+        assert_eq!((short.long_cap, short.long_audio), (None, false), "19 s is not over a minute");
+        let mut long = info.clone();
+        long.duration_seconds = Some(3 * 3600);
+        let p = DownloadPlan::new(&long, s("vcodec:av01,acodec:opus,res:1440", 60, 1080, false));
+        assert_eq!((p.settings.format_sort.as_str(), p.long_cap), ("vcodec:av01,acodec:opus,res:1080", Some(1080)));
+        assert!(p.args(Path::new("/w"), None).join(" ").contains("-S vcodec:av01,acodec:opus,res:1080"));
+        let lower = DownloadPlan::new(&long, s("res:720", 60, 1080, false));
+        assert_eq!((lower.settings.format_sort.as_str(), lower.long_cap), ("res:720", None), "already lower: kept");
+        let audio = DownloadPlan::new(&long, s("res:1440", 60, 1080, true));
+        assert_eq!((audio.long_cap, audio.long_audio, audio.settings.format_sort.as_str()), (None, true, "res:1440"));
+    }
+
+    #[test]
+    fn steps_after_the_download_are_named() {
+        let p = Progress::parse_line(r#"tkprog [{"status":"started","postprocessor":"Merger"},{}]"#).expect("step");
+        assert_eq!(
+            (p.status.as_str(), p.step_text().as_deref()),
+            ("started", Some("Putting the video and audio together (no re-encoding)"))
+        );
+        assert_eq!(
+            Progress::parse_line(r#"tkprog [{"status":"started","postprocessor":"Odd"},{}]"#).and_then(|p| p.step_text()).as_deref(),
+            Some("Finishing the file (Odd)")
+        );
+        assert_eq!(Progress::parse_line(r#"tkprog [{"downloaded_bytes": 1}, {}]"#).and_then(|p| p.step_text()), None);
+        let plan = DownloadPlan::new(&VideoInfo::from_json(&info::tests::fixture()).expect("f"), DownloadSettings::default());
+        let a = plan.args(Path::new("/w"), None);
+        assert!(
+            a.iter()
+                .any(|x| x == r#"postprocess:tkprog [{"status":"%(progress.status)s","postprocessor":"%(progress.postprocessor)s"},{}]"#),
+            "{a:?}"
+        );
+    }
+
+    #[test]
     fn progress_lines() {
         let p = Progress::parse_line(
             r#"tkprog {"status":"downloading","downloaded_bytes":512,"total_bytes_estimate":2048,"speed":100.5,"eta":15,"filename":"/w/x.f137.mp4"}"#,
@@ -912,7 +1025,7 @@ mod tests {
             subs.starts_with("--skip-download") && subs.contains("--write-subs") && subs.ends_with("--load-info-json /w/x.probe.json"),
             "{subs}"
         );
-        let audio = DownloadPlan { audio_only: true, ..plan }.args(Path::new("/w"), None).join(" ");
+        let audio = DownloadPlan { audio_only: true, ..plan.clone() }.args(Path::new("/w"), None).join(" ");
         assert!(audio.contains(&format!("-f {AUDIO_ONLY_FORMAT}")), "{audio}");
         assert!(!audio.contains("--merge-output-format") && !audio.contains(" -S "), "nothing to merge or sort");
         assert!(audio.contains(" -x "), "extracted into an audio container");

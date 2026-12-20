@@ -496,6 +496,18 @@
         <input class="tk-input tk-wide" bind:value={lib.downloads.format_sort} spellcheck="false" autocapitalize="none" placeholder="yt-dlp's order" data-testid="format-sort" /></div>
       <div class="tk-setting"><span></span><button type="button" class="tk-btn" onclick={() => pickQuality("", "")}>Back to the simple choices</button></div>
     {/if}
+    <div class="tk-setting"><span>Long videos<span class="tk-sub">Talks and still pictures take a lot of disk at full resolution. Changes new downloads, not files already here</span></span>
+      <select class="tk-input" value={lib.downloads.long_video_minutes} onchange={(e) => (lib.downloads.long_video_minutes = +e.currentTarget.value)} data-testid="long-minutes">
+        {#each [...new Set([0, 30, 60, 90, 120, 180, lib.downloads.long_video_minutes])].sort((x, y) => x - y) as m}<option value={m}>{m === 0 ? "Same as the others" : `Over ${m < 60 ? `${m} min` : `${m / 60} h`}`}</option>{/each}
+      </select></div>
+    {#if lib.downloads.long_video_minutes > 0}
+      <div class="tk-setting"><span>Long videos get<span class="tk-sub">The largest at or under it; a bigger one only when there is nothing smaller</span></span>
+        <select class="tk-input" value={lib.downloads.long_video_audio_only ? "audio" : String(lib.downloads.long_video_max_height)} data-testid="long-get"
+          onchange={(e) => { const v = e.currentTarget.value; lib.downloads.long_video_audio_only = v === "audio"; if (v !== "audio") lib.downloads.long_video_max_height = +v; }}>
+          {#each [1440, 1080, 720, 480, 360] as h}<option value={String(h)}>At most {h}p</option>{/each}
+          <option value="audio">Only the audio</option>
+        </select></div>
+    {/if}
     <div class="tk-setting"><span>Pause between requests<span class="tk-sub">Seconds, ±50 %: between two videos and two channel listings</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="3600" value={lib.downloads.pause_seconds} oninput={(e) => (lib.downloads.pause_seconds = +e.currentTarget.value)} /></div>
     <div class="tk-setting"><span>Speed limit<span class="tk-sub">KiB/s; empty: none</span></span>

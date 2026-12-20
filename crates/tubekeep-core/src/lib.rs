@@ -300,6 +300,16 @@ pub struct DownloadSettings {
     pub format: String,
     /// yt-dlp `-S`, empty = yt-dlp's own order.
     pub format_sort: String,
+    /// Videos longer than this many minutes get at most [`long_video_max_height`](Self::long_video_max_height)
+    /// (0: no limit by length). Long videos are often talks or still pictures, where the extra resolution is
+    /// mostly disk.
+    pub long_video_minutes: u32,
+    /// The resolution limit for long videos, as a height (1080 = 1080p). Like *Video quality*: the largest at or
+    /// under it, a bigger one only when there is nothing smaller.
+    pub long_video_max_height: u32,
+    /// Long videos (see [`long_video_minutes`](Self::long_video_minutes)) are kept as audio only: talks,
+    /// podcasts and music over a still picture.
+    pub long_video_audio_only: bool,
     /// Container for merged streams. MKV keeps AV1/VP9 + Opus as served (no forced MP4 remux, unlike TA).
     pub container: Container,
     /// Also put the subtitles inside the video file (MKV, MP4, WebM), after the download; the separate subtitle
@@ -366,6 +376,9 @@ impl Default for DownloadSettings {
         DownloadSettings {
             format: "bv*+ba/b".into(),
             format_sort: String::new(),
+            long_video_minutes: 0,
+            long_video_max_height: 1080,
+            long_video_audio_only: false,
             container: Container::Mkv,
             embed_subtitles: false,
             embed_metadata: false,

@@ -138,6 +138,7 @@ impl Sources for Fake {
             eta_seconds: None,
             filename: None,
             stream: None,
+            postprocessor: None,
         });
         std::fs::remove_file(work.join(format!("{id}.f137.mp4.part"))).map_err(|e| YtError::Io(e.to_string()))?;
         w("mkv", b"video")?;
@@ -151,6 +152,7 @@ impl Sources for Fake {
             eta_seconds: None,
             filename: None,
             stream: None,
+            postprocessor: None,
         });
         Ok(())
     }
