@@ -57,6 +57,10 @@ pub trait Sources {
     fn metadata(&self, id: &VideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError>;
     /// The image at a thumbnail URL; `None` when the server has none.
     fn thumbnail(&self, url: &str) -> Result<Option<Vec<u8>>, NetError>;
+    /// Title and channel from YouTube's oEmbed (a name for a queued video before its probe). Fakes need not.
+    fn oembed(&self, _id: &VideoId) -> Result<Option<(String, String)>, NetError> {
+        Ok(None)
+    }
     /// A flat listing of a channel tab or a playlist, the first `cap` entries (`None`: all).
     fn list(&self, url: &str, cap: Option<u32>) -> Result<Listing, YtError>;
 }
@@ -93,6 +97,9 @@ impl Sources for Live {
     }
     fn thumbnail(&self, url: &str) -> Result<Option<Vec<u8>>, NetError> {
         tubekeep_net::fetch_thumbnail(url)
+    }
+    fn oembed(&self, id: &VideoId) -> Result<Option<(String, String)>, NetError> {
+        tubekeep_net::fetch_oembed(id)
     }
     fn list(&self, url: &str, cap: Option<u32>) -> Result<Listing, YtError> {
         self.ytdlp.list(url, cap)

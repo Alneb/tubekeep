@@ -708,6 +708,24 @@ async fn queue_add(State(app): State<Arc<App>>, user: User, Json(b): Json<AddIn>
             _ => "already in the library".into(),
         },
     }));
+    // A name for each new item at once (TubeArchivist shows one too): YouTube's oEmbed, in the background, a
+    // second apart; the probe at download time writes the full metadata over it anyway.
+    if !queued.is_empty() {
+        let (app2, ids) = (Arc::clone(&app), queued.clone());
+        tokio::task::spawn_blocking(move || {
+            for (i, id) in ids.iter().enumerate() {
+                if i > 0 {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+                if let Ok(Some((title, channel))) = app2.sources.oembed(id) {
+                    let s = app2.connection();
+                    if s.queue_get(id).ok().flatten().is_some_and(|q| q.title.is_empty()) {
+                        let _ = s.queue_describe(id, &title, &channel);
+                    }
+                }
+            }
+        });
+    }
     let run_refused = if b.run.unwrap_or(true) && !queued.is_empty() { app.worker.submit(Task::Download).err() } else { None };
     Ok(Json(AddOut { queued, skipped, run_refused, later }))
 }

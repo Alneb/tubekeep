@@ -458,6 +458,11 @@ impl DownloadPlan {
         // Video choices (merging, sort order, extra audio tracks) mean nothing for a single audio stream.
         if !self.audio_only {
             a.extend(["--merge-output-format".into(), s.container.ext().into()]);
+            // A format that comes as one file (video and audio together) is not merged: put it in the chosen
+            // container too (`-c copy`, no re-encoding), so it never waits for the background job to be remuxed.
+            if s.container == tubekeep_core::Container::Mkv {
+                a.extend(["--remux-video".into(), "mkv".into()]);
+            }
             if !s.format_sort.is_empty() {
                 a.extend(["-S".into(), s.format_sort.clone()]);
             }
@@ -1008,7 +1013,7 @@ mod tests {
         assert_eq!(plan.auto_langs, ["fr-orig"], "orig-language auto captions, none duplicating a manual one");
         let args = plan.args(Path::new("/w"), None);
         let joined = args.join(" ");
-        assert!(joined.contains("--merge-output-format mkv"));
+        assert!(joined.contains("--merge-output-format mkv") && joined.contains("--remux-video mkv"));
         assert!(joined.contains("--sub-langs en,live_chat,fr-orig"));
         assert!(joined.contains("--write-auto-subs"));
         assert!(joined.contains("youtube:max_comments=1000,all,all,10;comment_sort=top"), "comment count unknown: capped per thread");
@@ -1027,7 +1032,10 @@ mod tests {
         );
         let audio = DownloadPlan { audio_only: true, ..plan.clone() }.args(Path::new("/w"), None).join(" ");
         assert!(audio.contains(&format!("-f {AUDIO_ONLY_FORMAT}")), "{audio}");
-        assert!(!audio.contains("--merge-output-format") && !audio.contains(" -S "), "nothing to merge or sort");
+        assert!(
+            !audio.contains("--merge-output-format") && !audio.contains(" -S ") && !audio.contains("--remux-video"),
+            "nothing to merge or sort"
+        );
         assert!(audio.contains(" -x "), "extracted into an audio container");
         assert!(audio.contains("--sub-langs en,live_chat,fr-orig"), "subtitles, comments and the rest are kept as usual");
     }

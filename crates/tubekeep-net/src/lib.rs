@@ -112,6 +112,27 @@ pub fn fetch_ryd(id: &VideoId) -> Result<Option<Votes>, NetError> {
     }
 }
 
+/// Title and channel name from YouTube's oEmbed endpoint: one small public request, outside the player and its
+/// bot check, so a video added to the queue has a name before its probe. `Ok(None)`: YouTube has no such video
+/// (or it is private).
+pub fn fetch_oembed(id: &VideoId) -> Result<Option<(String, String)>, NetError> {
+    let url = format!("https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D{id}");
+    match get(&url, "oEmbed")? {
+        None => Ok(None),
+        Some(body) => parse_oembed(&body).map(Some),
+    }
+}
+
+pub fn parse_oembed(body: &str) -> Result<(String, String), NetError> {
+    let v: Value = serde_json::from_str(body).map_err(|e| NetError::Parse { service: "oEmbed", message: e.to_string() })?;
+    let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+    let title = s("title");
+    if title.is_empty() {
+        return Err(NetError::Parse { service: "oEmbed", message: "no `title`".into() });
+    }
+    Ok((title, s("author_name")))
+}
+
 /// Downloads a thumbnail (from YouTube's image CDN). Like TA: up to three tries with a growing pause
 /// (1 s, 2 s) on network errors; a 404 is an answer (`Ok(None)`: the video has no such image), not retried.
 pub fn fetch_thumbnail(url: &str) -> Result<Option<Vec<u8>>, NetError> {
@@ -150,6 +171,13 @@ fn fetch<T>(url: &str, service: &'static str, read: impl FnOnce(&mut ureq::Body)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oembed_gives_title_and_channel() {
+        let body = r#"{"title":"Me at the zoo","author_name":"jawed","author_url":"https://www.youtube.com/@jawed","type":"video"}"#;
+        assert_eq!(parse_oembed(body).expect("ok"), ("Me at the zoo".to_owned(), "jawed".to_owned()));
+        assert!(parse_oembed("{}").is_err());
+    }
 
     fn id() -> VideoId {
         "dQw4w9WgXcQ".parse().expect("id")
