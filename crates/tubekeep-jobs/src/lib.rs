@@ -518,8 +518,11 @@ fn one(
     {
         return Ok(Err((Verdict::Fail, format!("not replaced: {}", tubekeep_files::chapters::SHARED))));
     }
-    let pass = (s.comments.max > 0 && !after && replacing.is_none())
-        .then_some(CommentPass { limits: &s.comments, cap: s.comments.max, known: None });
+    let pass = (s.comments.max > 0 && !after && replacing.is_none()).then_some(CommentPass {
+        limits: &s.comments,
+        cap: s.comments.max,
+        known: None,
+    });
     let what =
         if pass.is_some() { format!("reading the metadata and up to {} comments", s.comments.max) } else { "reading the metadata".into() };
     stage(emit, Stage::Probe, what);

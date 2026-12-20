@@ -971,7 +971,10 @@ async fn public_pages_show_only_what_the_settings_and_links_allow() {
     assert_eq!((s, css.get("content-type").and_then(|v| v.to_str().ok())), (StatusCode::OK, Some("text/css; charset=utf-8")));
     let csp = h.get("content-security-policy").and_then(|v| v.to_str().ok()).unwrap_or("");
     assert!(
-        csp.contains("default-src 'none'") && csp.contains("script-src 'self';") && !csp.contains("unsafe-eval") && csp.contains("frame-ancestors 'none'"),
+        csp.contains("default-src 'none'")
+            && csp.contains("script-src 'self';")
+            && !csp.contains("unsafe-eval")
+            && csp.contains("frame-ancestors 'none'"),
         "{csp}"
     );
     assert_eq!(h.get("x-robots-tag").and_then(|v| v.to_str().ok()), Some("noindex, nofollow"));
