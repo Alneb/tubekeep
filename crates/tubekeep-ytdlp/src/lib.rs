@@ -836,6 +836,12 @@ pub(crate) fn failed(what: &str, stderr: &str) -> YtError {
     let err = classify(stderr);
     let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| l.starts_with("ERROR:") || l.starts_with("WARNING:")).collect();
     let tail = &lines[lines.len().saturating_sub(12)..];
+    // Refused caption files are handled where they happen (the video is kept, the refresh adds them later, a
+    // note says so): the log keeps them, the Problems page does not.
+    if matches!(err, YtError::Subtitles(_)) {
+        eprintln!("[yt-dlp] {what}: {err}");
+        return err;
+    }
     tubekeep_core::problems::report(
         "yt-dlp",
         format!("{what} failed: {err}"),

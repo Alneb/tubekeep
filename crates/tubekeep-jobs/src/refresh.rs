@@ -309,6 +309,10 @@ fn one(
                 Err(e) => {
                     let stop = e.retry();
                     emit(Event::Note { id: id.clone(), text: format!("subtitles not fetched: {e}") });
+                    // YouTube refusing caption files (HTTP 429) refuses the next ones too: no more this run.
+                    if matches!(e, YtError::Subtitles(_)) {
+                        budget.subtitles = 0;
+                    }
                     // A rate limit or a broken setup ends the run like any other call would.
                     match stop {
                         Retry::FixSetup => return Ok(Outcome::End(RunEnd::NeedsFix { message: e.to_string() })),
