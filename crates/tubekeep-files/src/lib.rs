@@ -12,6 +12,7 @@ use serde_json::Value;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use tubekeep_core::{ChannelId, Keep, VideoId};
 use tubekeep_ytdlp::VideoInfo;
 
@@ -753,6 +754,48 @@ impl Library {
     }
 }
 
+/// Runs `c` like [`Command::output`], telling `progress(written, total)` about twice a second the size of `out`,
+/// the file it writes. When `progress` answers false, the process is killed (its output then says it failed).
+pub(crate) fn output_watched(
+    c: &mut Command,
+    out: &Path,
+    total: u64,
+    progress: &mut dyn FnMut(u64, u64) -> bool,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    // Drained on their own threads, so a chatty ffmpeg never blocks on a full pipe.
+    fn drain(r: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut v);
+            }
+            v
+        })
+    }
+    let so = drain(child.stdout.take());
+    let se = drain(child.stderr.take());
+    let mut stopped = false;
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let written = fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+        if !stopped && !progress(written, total.max(written)) {
+            stopped = true;
+            let _ = child.kill();
+        }
+    };
+    let mut stderr = se.join().unwrap_or_default();
+    if stopped {
+        stderr.extend_from_slice(b"\nstopped");
+    }
+    Ok(std::process::Output { status, stdout: so.join().unwrap_or_default(), stderr })
+}
+
 /// The longest cue text ffmpeg's subtitle decoders take whole: a longer one is cut off, often inside a character,
 /// and the cut text is refused ("Invalid UTF-8 in decoded subtitles text"). Real cues are a few hundred bytes.
 const MAX_CUE_BYTES: usize = 4096;
@@ -760,6 +803,14 @@ const MAX_CUE_BYTES: usize = 4096;
 /// Whether a subtitle sidecar can go inside the media file: no cue over [`MAX_CUE_BYTES`]. A track that is one
 /// cue holding a whole video's text (YouTube's machine translation does this now and then) stays a sidecar only.
 pub(crate) fn embeddable(p: &std::path::Path) -> bool {
+    // An SRT from before its writer escaped `-->` is repaired first (a timing line inside a cue).
+    if p.extension().is_some_and(|e| e == "srt")
+        && let Ok(text) = fs::read_to_string(p)
+        && let Some(fixed) = subs::repair_srt(&text)
+        && write_atomic(p, fixed.as_bytes()).is_ok()
+    {
+        eprintln!("[files] {}: a timing line inside a cue made plain text", p.display());
+    }
     let Ok(b) = fs::read(p) else { return false };
     let t = String::from_utf8_lossy(&b).replace("\r\n", "\n");
     t.split("\n\n").all(|cue| cue.len() <= MAX_CUE_BYTES)

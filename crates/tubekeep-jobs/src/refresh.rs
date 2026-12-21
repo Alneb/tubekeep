@@ -487,7 +487,7 @@ impl Visit<'_> {
             emit(Event::Note { id: id.clone(), text });
         }
         if self.config.community {
-            for text in community(self.store, self.library, self.sources, &refreshed)? {
+            for text in community(self.store, self.library, self.sources, &refreshed, None)? {
                 emit(Event::Note { id: id.clone(), text });
             }
         }

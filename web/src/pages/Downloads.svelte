@@ -71,7 +71,7 @@
   const inFilter = (q, f) => f === "all" || q.state === f || (f === "pending" && q.state === "priority");
   const counts = $derived(Object.fromEntries(FILTERS.map(([f]) => [f, queue.filter((q) => inFilter(q, f)).length])));
   const stateText = { pending: "waiting", priority: "next", ignored: "ignored", failed: "failed" };
-  const runningText = { download: "Downloading", refresh: "Refreshing", scan: "Scanning subscriptions" };
+  const runningText = { download: "Downloading", refresh: "Refreshing", scan: "Scanning subscriptions", comments: "Reading comments of new videos" };
 
   // The queue as cards with YouTube's picture (fetched by the server), filtered by state, a page at a time.
   let filter = $state("pending"); // what is still to come, first
@@ -95,6 +95,16 @@
   });
   const pauseLeft = $derived(st?.pause_until ? Math.max(0, Math.ceil(st.pause_until - now)) : 0);
   const stageAt = $derived(STAGES.findIndex(([k]) => k === st?.current?.stage));
+  // When the step on screen began (seen here): a step with no percentage still says how long it has run.
+  let stepKey = "";
+  let stepSince = $state(0);
+  $effect(() => {
+    const k = `${st?.current?.id}|${st?.current?.stage}|${st?.current?.detail}`;
+    if (k !== stepKey) {
+      stepKey = k;
+      stepSince = Date.now() / 1000;
+    }
+  });
   const outcomeText = { done: "Done", failed: "Failed", waiting: "Will retry" };
   const coverOf = (id) => `/cover/${encodeURIComponent(id)}`;
 </script>
@@ -144,6 +154,12 @@
           <div class="tk-bar" class:busy={c.fraction == null}><i style={`width:${((c.fraction ?? 0) * 100).toFixed(1)}%`}></i></div>
         {:else if c.detail}
           <div class="tk-sub">{c.detail}</div>
+          {#if c.fraction != null}
+            <div class="tk-sub tk-num-text" data-testid="progress">{progressText(c)}</div>
+            <div class="tk-bar"><i style={`width:${(c.fraction * 100).toFixed(1)}%`}></i></div>
+          {:else if now - stepSince >= 5}
+            <div class="tk-sub tk-num-text">for {duration(Math.round(now - stepSince))}</div>
+          {/if}
         {/if}
         {#each c.notes ?? [] as n}<div class="tk-sub tk-note">Note: {n}</div>{/each}
       </div>

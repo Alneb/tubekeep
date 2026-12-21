@@ -34,6 +34,8 @@ pub enum TaskKind {
     Download,
     Refresh,
     Scan,
+    /// The comments of the videos a download filed ("after the video is filed"), once nothing else waits.
+    Comments,
 }
 
 /// The video being worked on, as far as the events have told.
@@ -260,30 +262,107 @@ struct Shared {
 
 impl Shared {
     fn thread(&self, rx: &Receiver<Task>, store: &Store, library: &Library, sources: &dyn Sources, config: &Config) {
-        while let Ok(first) = rx.recv() {
+        let mut backlog: Vec<Task> = Vec::new();
+        // Filed videos whose comments come once the runner has nothing else to do.
+        let mut comments: std::collections::VecDeque<VideoId> = std::collections::VecDeque::new();
+        loop {
+            backlog.extend(rx.try_iter());
+            if backlog.is_empty() && !comments.is_empty() {
+                self.comments(&mut comments, rx, &mut backlog, store, library, sources, config);
+                continue;
+            }
+            if backlog.is_empty() {
+                match rx.recv() {
+                    Ok(t) => backlog.push(t),
+                    Err(_) => return,
+                }
+            }
             // Everything queued meanwhile joins: downloads become one run, refresh ids merge.
-            let mut tasks = vec![first];
+            let mut tasks = std::mem::take(&mut backlog);
             tasks.extend(rx.try_iter());
             lock(&self.status).queued = 0;
             for task in coalesce(tasks) {
-                let queued = self.one(&task, store, library, sources, config);
+                let (queued, filed) = self.one(&task, store, library, sources, config);
+                comments.extend(filed);
                 // A scan that queued something starts the downloads when the library says so (TA's auto_start).
                 let auto = library.load_settings().map(|s| s.subscriptions.auto_start).unwrap_or(false);
                 if matches!(task, Task::Scan(_)) && queued > 0 && auto && lock(&self.status).blocked_until.is_none() {
-                    self.one(&Task::Download, store, library, sources, config);
+                    comments.extend(self.one(&Task::Download, store, library, sources, config).1);
                 }
             }
         }
     }
 
-    /// Runs one task; returns how many videos a scan queued (0 for the others).
-    fn one(&self, task: &Task, store: &Store, library: &Library, sources: &dyn Sources, config: &Config) -> u32 {
+    /// The comments of filed videos, one video at a time with the runner's pause between two. A task that arrives
+    /// meanwhile goes first (into `backlog`): the rest wait for the next quiet moment. Stopped, held off by YouTube
+    /// or with the server ending, what is left is not lost: the download recorded the gap, and the refresh fills it.
+    #[allow(clippy::too_many_arguments)] // the thread's parts
+    fn comments(
+        &self,
+        ids: &mut std::collections::VecDeque<VideoId>,
+        rx: &Receiver<Task>,
+        backlog: &mut Vec<Task>,
+        store: &Store,
+        library: &Library,
+        sources: &dyn Sources,
+        config: &Config,
+    ) {
+        if lock(&self.status).blocked_until.is_some_and(|u| u > unix_now()) {
+            ids.clear();
+            return;
+        }
+        let Ok(_held) = RunLock::acquire_patiently(&library.run_lock(), std::time::Duration::from_secs(5)) else {
+            ids.clear();
+            return;
+        };
+        let settings = library.load_settings().unwrap_or_default();
+        let config = config.clone().with_settings(settings.downloads);
+        let stop = Stop::new();
+        *lock(&self.stop) = stop.clone();
+        lock(&self.status).running = Some(TaskKind::Comments);
+        RUNNER_BUSY.store(true, std::sync::atomic::Ordering::SeqCst);
+        eprintln!("[runner] comments of {} filed videos", ids.len());
+        while let Some(id) = ids.pop_front() {
+            if let Err(e) = tubekeep_jobs::comments_for(store, library, sources, &config, &id, &mut |e| self.publish(e)) {
+                tubekeep_core::problems::report("runner", format!("comments of {id}: {e}"), vec![]);
+            }
+            if stop.requested() {
+                ids.clear();
+                break;
+            }
+            if ids.is_empty() {
+                break;
+            }
+            self.publish(Event::Pause { seconds: config.pause.as_secs_f64() });
+            match rx.recv_timeout(config.pause) {
+                Ok(t) => {
+                    backlog.push(t);
+                    break;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if stop.requested() {
+                ids.clear();
+                break;
+            }
+        }
+        RUNNER_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        let mut st = lock(&self.status);
+        st.running = None;
+        st.current = None;
+        st.pause_until = None;
+    }
+
+    /// Runs one task; returns how many videos a scan queued (0 for the others), and the videos a download filed
+    /// whose comments come afterwards.
+    fn one(&self, task: &Task, store: &Store, library: &Library, sources: &dyn Sources, config: &Config) -> (u32, Vec<VideoId>) {
         let _held = match RunLock::acquire_patiently(&library.run_lock(), std::time::Duration::from_secs(5)) {
             Ok(l) => l,
             Err(e) => {
                 tubekeep_core::problems::report("runner", e.to_string(), vec![]);
                 lock(&self.status).problem = Some(e.to_string());
-                return 0;
+                return (0, Vec::new());
             }
         };
         let stop = Stop::new();
@@ -308,9 +387,18 @@ impl Shared {
         let config = config.clone().with_schedule(&settings.schedule).with_settings(settings.downloads.clone());
         let config = &config;
         let mut finished: Option<(usize, usize)> = None;
+        let comments_later = kind == TaskKind::Download
+            && settings.downloads.comments.max > 0
+            && settings.downloads.comments.when == tubekeep_core::CommentTiming::AfterFiling;
+        let mut filed: Vec<VideoId> = Vec::new();
         let mut emit = |e: Event| {
             if let Event::RunFinished { done, failed, .. } = &e {
                 finished = Some((*done, *failed));
+            }
+            if let Event::ItemDone { id, .. } = &e
+                && comments_later
+            {
+                filed.push(id.clone());
             }
             self.publish(e);
         };
@@ -403,7 +491,7 @@ impl Shared {
             tubekeep_core::problems::report("runner", format!("state export failed: {e}"), vec![]);
             st.problem = Some(format!("state export: {e}"));
         }
-        queued
+        (queued, filed)
     }
 
     /// Updates the snapshot, then fans the event out (nobody listening is fine).
@@ -510,7 +598,7 @@ fn coalesce(tasks: Vec<Task>) -> Vec<Task> {
                     out.push(Task::Refresh(Vec::new()));
                 }
             }
-            TaskKind::Download => {}
+            TaskKind::Download | TaskKind::Comments => {}
             // "Everything" covers the named ones (all active ones; a paused one named alone is scanned alone).
             TaskKind::Scan if scan_all => out.push(Task::Scan(Vec::new())),
             TaskKind::Scan => out.push(Task::Scan(scan_ids.clone())),

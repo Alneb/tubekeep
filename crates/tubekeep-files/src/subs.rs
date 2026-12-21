@@ -144,6 +144,34 @@ fn tidy(mut cues: Vec<Cue>) -> Vec<Cue> {
     out
 }
 
+/// An SRT written before [`to_srt`] escaped `-->`: every `-->` after a cue's own timing line becomes `→`. `None`
+/// when there is nothing to change.
+pub fn repair_srt(text: &str) -> Option<String> {
+    let text = text.replace("\r\n", "\n");
+    let mut changed = false;
+    let blocks: Vec<String> = text
+        .split("\n\n")
+        .map(|b| {
+            let mut timing_seen = false;
+            b.lines()
+                .map(|l| {
+                    if l.contains("-->") {
+                        if !timing_seen {
+                            timing_seen = true;
+                            return l.to_owned();
+                        }
+                        changed = true;
+                        return l.replace("-->", "→");
+                    }
+                    l.to_owned()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect();
+    changed.then(|| blocks.join("\n\n"))
+}
+
 fn stamp(ms: u64, sep: char) -> String {
     format!("{:02}:{:02}:{:02}{sep}{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
 }
@@ -151,7 +179,9 @@ fn stamp(ms: u64, sep: char) -> String {
 pub fn to_srt(cues: &[Cue]) -> String {
     let mut s = String::new();
     for (i, c) in cues.iter().enumerate() {
-        s.push_str(&format!("{}\n{} --> {}\n{}\n\n", i + 1, stamp(c.start_ms, ','), stamp(c.end_ms, ','), c.text));
+        // `-->` inside a cue reads as a timing line of its own (seen: a cue ending before it starts, which ffmpeg
+        // takes as 49 days long); SRT has no escape for it either.
+        s.push_str(&format!("{}\n{} --> {}\n{}\n\n", i + 1, stamp(c.start_ms, ','), stamp(c.end_ms, ','), c.text.replace("-->", "→")));
     }
     s
 }
@@ -204,6 +234,20 @@ all right so\nhere<00:00:03.000><c> we</c><c> are</c>\n";
                 Cue { start_ms: 2560, end_ms: 5000, text: "here we are".into() },
             ]
         );
+    }
+
+    #[test]
+    fn an_arrow_inside_a_cue_is_not_a_timing_line() {
+        let cues = vec![Cue { start_ms: 1000, end_ms: 2000, text: "subtle.\n680\n00:40:00,420 --> 00:39:41,700\n.".into() }];
+        let srt = to_srt(&cues);
+        assert_eq!(srt.matches("-->").count(), 1, "{srt}");
+        // A file written before the fix (the 3Blue1Brown one) is repaired; a good one is left alone.
+        let old = "679\n00:39:40,640 --> 00:39:41,700\nIt's actually very subtle.\n680\n00:40:00,420 --> 00:39:41,700\n.\n\n";
+        let fixed = repair_srt(old).expect("changed");
+        assert_eq!(fixed.matches("-->").count(), 1);
+        assert!(fixed.contains("00:40:00,420 → 00:39:41,700"));
+        assert_eq!(repair_srt(&fixed), None);
+        assert_eq!(repair_srt(&srt), None);
     }
 
     #[test]

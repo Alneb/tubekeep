@@ -459,6 +459,12 @@ impl DownloadPlan {
         a
     }
 
+    /// Whether tubekeep puts the chapters, tags, cover and subtitles into the file itself, in one pass after the
+    /// download (an MKV video), rather than yt-dlp step by step (audio files, MP4).
+    pub fn bundles(&self) -> bool {
+        !self.audio_only && self.settings.container == tubekeep_core::Container::Mkv
+    }
+
     /// The full argument list for the download (without the program and `common_args`).
     pub fn args(&self, work_dir: &Path, cookies: Option<&Path>) -> Vec<String> {
         let s = &self.settings;
@@ -482,9 +488,13 @@ impl DownloadPlan {
             "--write-info-json".into(),
             "--write-description".into(),
             "--write-thumbnail".into(),
-            "--embed-chapters".into(),
         ];
-        if s.embed_metadata {
+        // An MKV video gets its chapters, tags, cover and subtitles from tubekeep in one pass after the download
+        // (tubekeep_jobs `bundle`): yt-dlp's own steps would each rewrite the whole file.
+        if !self.bundles() {
+            a.push("--embed-chapters".into());
+        }
+        if s.embed_metadata && !self.bundles() {
             a.extend(["--embed-metadata".into(), "--embed-thumbnail".into()]);
             // The whole info.json as an attachment: Matroska only (yt-dlp skips it with a warning elsewhere).
             if !self.audio_only && s.container == tubekeep_core::Container::Mkv {
@@ -674,9 +684,9 @@ impl Progress {
         Some(
             match p {
                 "Merger" => "Putting the video and audio together (no re-encoding)",
-                "FFmpegEmbedSubtitle" => "Putting the subtitles into the file",
-                "FFmpegMetadata" => "Writing the title, chapters and tags into the file",
-                "EmbedThumbnail" => "Putting the cover into the file",
+                "FFmpegEmbedSubtitle" => "Putting the subtitles into the file (the whole file is rewritten)",
+                "FFmpegMetadata" => "Writing the title, chapters and tags into the file (the whole file is rewritten)",
+                "EmbedThumbnail" => "Putting the cover into the file (the whole file is rewritten)",
                 "FFmpegExtractAudio" => "Keeping only the audio",
                 "FFmpegSubtitlesConvertor" => "Converting the subtitles",
                 "SponsorBlock" | "ModifyChapters" => "Marking the SponsorBlock segments",
@@ -693,6 +703,88 @@ impl Progress {
     pub fn fraction(&self) -> Option<f64> {
         self.total_bytes.filter(|t| *t > 0).map(|t| (self.downloaded_bytes as f64 / t as f64).min(1.0))
     }
+}
+
+/// The progress of one of yt-dlp's ffmpeg steps (merge, metadata, cover, …), which report only their start and
+/// end. Each copies every stream into `<id>.temp.<ext>` beside its input, so the temp file's size against the
+/// input's is how far it is. The input is every media file of the work folder: the streams before the merge,
+/// the merged file after it.
+#[derive(Debug, Default)]
+struct StepWatch {
+    /// The running step: its name, the input's size, when it started.
+    step: Option<(String, u64, std::time::Instant)>,
+    last: Option<(std::time::Instant, u64)>,
+}
+
+impl StepWatch {
+    fn see(&mut self, p: &Progress, work_dir: &Path) {
+        let Some(pp) = &p.postprocessor else { return };
+        self.last = None;
+        self.step = (p.status == "started").then(|| (pp.clone(), media_bytes(work_dir), std::time::Instant::now()));
+    }
+
+    /// A report at most every half second while a step runs and its temp file grows.
+    fn tick(&mut self, work_dir: &Path) -> Option<Progress> {
+        let (pp, total, started) = self.step.as_ref()?;
+        let now = std::time::Instant::now();
+        if self.last.is_some_and(|(at, _)| now.duration_since(at) < Duration::from_millis(500))
+            || now.duration_since(*started) < Duration::from_millis(500)
+        {
+            return None;
+        }
+        let written = temp_bytes(work_dir)?;
+        let speed = match self.last {
+            Some((at, before)) => Some(written.saturating_sub(before) as f64 / now.duration_since(at).as_secs_f64()),
+            None => Some(written as f64 / now.duration_since(*started).as_secs_f64()),
+        };
+        self.last = Some((now, written));
+        // The copy is about the input's size (a cover adds a little): never past 99 % before yt-dlp says done.
+        let total = (*total > 0).then_some((*total).max(written + written / 100));
+        let eta_seconds = match (total, speed) {
+            (Some(t), Some(v)) if v > 1.0 => Some((t.saturating_sub(written) as f64 / v) as u64),
+            _ => None,
+        };
+        Some(Progress {
+            status: STEP_RUNNING.into(),
+            downloaded_bytes: written,
+            total_bytes: total,
+            speed,
+            eta_seconds,
+            filename: None,
+            stream: None,
+            postprocessor: Some(pp.clone()),
+        })
+    }
+}
+
+/// [`Progress::status`] of a report made from the size of an ffmpeg step's output ([`StepWatch`]).
+pub const STEP_RUNNING: &str = "running";
+
+const MEDIA_EXTS: &[&str] = &["mkv", "mp4", "webm", "m4a", "opus", "mov", "m4v", "ogg", "mp3", "aac", "flac"];
+
+fn media_ext(name: &str) -> bool {
+    name.rsplit('.').next().is_some_and(|e| MEDIA_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// The media files of the work folder (not ffmpeg's temp file, not the `.part` of a download), in bytes.
+fn media_bytes(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    rd.flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| media_ext(n) && !n.contains(".temp.")))
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum()
+}
+
+/// The size of the file an ffmpeg step is writing (`<id>.temp.<ext>`), when there is one.
+fn temp_bytes(dir: &Path) -> Option<u64> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| media_ext(n) && n.contains(".temp.")))
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .max()
 }
 
 /// The canonical watch URL for an id (tracking parameters never reach yt-dlp).
@@ -796,8 +888,8 @@ impl YtDlp {
     ///
     /// `cancelled` is polled about ten times a second; when it turns true yt-dlp is killed and
     /// [`YtError::Cancelled`] returned. The partial files stay in `work_dir`, and yt-dlp resumes them on the
-    /// next attempt (`.part` files are continued by default). Known gap: an ffmpeg that yt-dlp started for
-    /// the final merge is not in our hands and finishes on its own.
+    /// next attempt (`.part` files are continued by default). An ffmpeg yt-dlp started (the merge) is killed
+    /// with it.
     pub fn download(
         &self,
         plan: &DownloadPlan,
@@ -833,14 +925,26 @@ impl YtDlp {
             }
         });
 
+        // yt-dlp says nothing while its ffmpeg steps run (each rewrites the whole file): their progress is read
+        // from the size of the file ffmpeg is writing.
+        let mut watch = StepWatch::default();
         let status = loop {
             match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(p) => on_progress(p),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(p) => {
+                    watch.see(&p, work_dir);
+                    on_progress(p);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some(p) = watch.tick(work_dir) {
+                        on_progress(p);
+                    }
+                }
                 // stdout closed: yt-dlp is exiting; wait for it below.
                 Err(mpsc::RecvTimeoutError::Disconnected) => break child.wait().map_err(|e| YtError::Io(e.to_string()))?,
             }
             if cancelled() {
+                // The ffmpeg yt-dlp started (the merge) first, or it would finish on its own.
+                let _ = Command::new("pkill").args(["-KILL", "-P", &child.id().to_string()]).status();
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = out_thread.join();

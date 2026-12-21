@@ -10,6 +10,7 @@ use crate::{Entry, Library};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use tubekeep_core::watch::{SbAction, SbCategory};
 
 /// One SponsorBlock segment as the file gets it: the chapter's title and, for the `.edl`, Kodi's action
 /// (`Some(3)`: a commercial break, which Kodi offers to skip; `None`: not in the skip list).
@@ -183,16 +184,24 @@ pub fn free_bytes(dir: &Path) -> Option<u64> {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Gentle {
     pub ionice: bool,
+    /// Lowest CPU priority (and idle I/O with `ionice`); off for [`Gentle::full`].
+    pub nice: bool,
 }
 
 impl Gentle {
     /// Looks once whether `ionice` works here.
     pub fn detect() -> Gentle {
         let ok = Command::new("ionice").args(["-c", "3", "true"]).output().is_ok_and(|o| o.status.success());
-        Gentle { ionice: ok }
+        Gentle { ionice: ok, nice: true }
+    }
+    /// At normal priority: the download's own rewrite, which the next video waits for.
+    pub fn full() -> Gentle {
+        Gentle { ionice: false, nice: false }
     }
     fn command(self) -> Command {
-        let mut c = if self.ionice {
+        let mut c = if !self.nice {
+            Command::new("ffmpeg")
+        } else if self.ionice {
             let mut c = Command::new("ionice");
             c.args(["-c", "3", "nice", "-n", "19", "ffmpeg"]);
             c
@@ -222,6 +231,44 @@ pub fn shared(path: &Path) -> bool {
 /// Containers that carry chapters and are rewritten. Audio files and the rest are left alone.
 pub fn takes_chapters(ext: &str) -> bool {
     matches!(ext, "mkv" | "mp4" | "m4v" | "mov" | "webm")
+}
+
+/// The container a file ends in: MKV for an MP4 (or MOV) when the settings say MKV; otherwise its own.
+pub fn target_ext(src: &str, container: tubekeep_core::Container) -> String {
+    match (src, container) {
+        ("mp4" | "m4v" | "mov", tubekeep_core::Container::Mkv) => "mkv".into(),
+        _ => src.into(),
+    }
+}
+
+/// SponsorBlock's segments as chapters get them: titled as yt-dlp titles them (`[SponsorBlock]: Sponsor`), and in
+/// the `.edl` those the player skips by default (as a commercial break, which Kodi offers to skip). Highlights (a
+/// point, not a range) are left out.
+pub fn sponsor_spans(segments: impl IntoIterator<Item = (SbCategory, f64, f64)>) -> Vec<Span> {
+    segments
+        .into_iter()
+        .filter(|(c, a, b)| *c != SbCategory::PoiHighlight && b > a)
+        .map(|(c, start_s, end_s)| Span {
+            title: format!("[SponsorBlock]: {}", category_name(c)),
+            start_s,
+            end_s,
+            edl_action: (c.default_action() == SbAction::Skip).then_some(3),
+        })
+        .collect()
+}
+
+fn category_name(c: SbCategory) -> &'static str {
+    match c {
+        SbCategory::Sponsor => "Sponsor",
+        SbCategory::Selfpromo => "Self-promotion",
+        SbCategory::Interaction => "Interaction reminder",
+        SbCategory::Intro => "Intro",
+        SbCategory::Outro => "Outro",
+        SbCategory::Preview => "Preview",
+        SbCategory::MusicOfftopic => "Non-music section",
+        SbCategory::PoiHighlight => "Highlight",
+        SbCategory::Filler => "Filler",
+    }
 }
 
 /// What a file is brought to.
@@ -276,7 +323,17 @@ impl Library {
     /// in with the original's modification time. A new container replaces the old file (`.mp4` → `.mkv`). On any
     /// problem the original stays as it was and the error says why. `reserve`: free bytes that must be left after
     /// the copy. Returns the extension the file has now.
-    pub fn conform(&self, entry: &Entry, plan: &Plan, gentle: Gentle, reserve: u64) -> Result<String, String> {
+    ///
+    /// `progress(written, total)` hears about twice a second how far the copy is; when it answers false, ffmpeg is
+    /// stopped and the original stays.
+    pub fn conform(
+        &self,
+        entry: &Entry,
+        plan: &Plan,
+        gentle: Gentle,
+        reserve: u64,
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Result<String, String> {
         let Some(src) = entry.media_ext.as_deref() else { return Err("no media file".into()) };
         if !takes_chapters(src) || !takes_chapters(&plan.ext) {
             return Err(format!("a .{src} file is left as it is"));
@@ -326,7 +383,7 @@ impl Library {
         };
         let result = (|| {
             // One ffmpeg run with these subtitle sidecars; `Err` carries ffmpeg's own words.
-            let run = |subs: &[(String, String, PathBuf)]| -> Result<(), String> {
+            let mut run = |subs: &[(String, String, PathBuf)]| -> Result<(), String> {
                 let mut c = gentle.command();
                 c.arg("-i").arg(&media).args(["-f", "ffmetadata", "-i"]).arg(&meta);
                 for (_, _, p) in subs {
@@ -382,7 +439,8 @@ impl Library {
                     }
                 }
                 c.arg(&tmp);
-                let out = c.output().map_err(|e| format!("ffmpeg could not run: {e}"))?;
+                let out =
+                    crate::output_watched(&mut c, &tmp, original.len(), progress).map_err(|e| format!("ffmpeg could not run: {e}"))?;
                 if !out.status.success() {
                     return Err(format!("ffmpeg: {}", String::from_utf8_lossy(&out.stderr).trim()));
                 }

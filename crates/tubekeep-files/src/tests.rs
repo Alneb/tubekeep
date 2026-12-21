@@ -375,12 +375,12 @@ fn an_mp4_becomes_an_mkv_with_everything_inside_and_the_chapters() {
     let other = mp4.with_file_name("ta-copy.mp4");
     fs::hard_link(&mp4, &other).expect("link");
     let before = fs::read(&mp4).expect("read");
-    let e = lib.conform(&entry, &plan, Gentle::default(), 0).expect_err("shared data is refused");
+    let e = lib.conform(&entry, &plan, Gentle::default(), 0, &mut |_, _| true).expect_err("shared data is refused");
     assert!(e.starts_with(crate::chapters::SHARED), "{e}");
     assert_eq!(fs::read(&mp4).expect("read"), before, "the original as it was");
     assert!(!mp4.with_extension("mkv").exists(), "no copy left behind");
     fs::remove_file(&other).expect("the other copy goes");
-    assert_eq!(lib.conform(&entry, &plan, Gentle::default(), 0).expect("conform"), "mkv");
+    assert_eq!(lib.conform(&entry, &plan, Gentle::default(), 0, &mut |_, _| true).expect("conform"), "mkv");
     assert!(!mp4.exists(), "the MP4 is replaced");
     let mkv = mp4.with_extension("mkv");
     let p = probe(&mkv).expect("probe");
@@ -405,7 +405,7 @@ fn an_mp4_becomes_an_mkv_with_everything_inside_and_the_chapters() {
     entry.media_ext = Some("mkv".into());
     assert!(lib.conforms(&entry, &plan).expect("conforms"), "done: nothing left to do");
     // Again on the MKV: the attachments are kept, not doubled.
-    lib.conform(&entry, &plan, Gentle::default(), 0).expect("again");
+    lib.conform(&entry, &plan, Gentle::default(), 0, &mut |_, _| true).expect("again");
     let again = probe(&mkv).expect("probe");
     assert_eq!((again.pictures, again.attachments), (1, 1), "{again:?}");
 }
@@ -448,7 +448,7 @@ fn an_mp4_kept_as_mp4_holds_the_same_as_an_mkv_but_the_info_json() {
         metadata: true,
     };
     assert!(!lib.conforms(&entry, &plan).expect("conforms"));
-    assert_eq!(lib.conform(&entry, &plan, Gentle::default(), 0).expect("conform"), "mp4");
+    assert_eq!(lib.conform(&entry, &plan, Gentle::default(), 0, &mut |_, _| true).expect("conform"), "mp4");
     let p = probe(&mp4).expect("probe");
     // The same as the MKV: video and audio, the cover, the subtitles, the chapters and the tags; no attachments.
     assert_eq!((p.av, p.pictures, p.attachments, p.chapters), (2, 1, 0, 3), "{p:?}");
@@ -462,7 +462,7 @@ fn an_mp4_kept_as_mp4_holds_the_same_as_an_mkv_but_the_info_json() {
     assert!(tags.contains(&entry.info.title) && tags.contains("youtube.com/watch?v="), "{tags}");
     assert!(tags.contains("\"language\": \"eng\"") || tags.contains("\"language\": \"en\""), "subtitle languages: {tags}");
     assert!(lib.conforms(&entry, &plan).expect("conforms"), "done");
-    lib.conform(&entry, &plan, Gentle::default(), 0).expect("again");
+    lib.conform(&entry, &plan, Gentle::default(), 0, &mut |_, _| true).expect("again");
     let again = probe(&mp4).expect("probe");
     assert_eq!((again.pictures, again.subtitles, again.chapters), (1, p.subtitles, 3), "nothing doubled: {again:?}");
 }
@@ -501,7 +501,7 @@ fn a_subtitle_ffmpeg_cannot_read_stays_a_sidecar_and_the_video_is_still_updated(
     fs::write(&fr, "this is not a subtitle file\njust words\n").expect("write");
     assert_eq!(lib.embed_subtitles(&entry).expect("embedded without the broken track"), 1);
     let plan = Plan { ext: "mkv".into(), chapters: Vec::new(), subtitles: true, metadata: false };
-    assert_eq!(lib.conform(&entry, &plan, Gentle::default(), 0).expect("updated without the broken track"), "mkv");
+    assert_eq!(lib.conform(&entry, &plan, Gentle::default(), 0, &mut |_, _| true).expect("updated without the broken track"), "mkv");
     entry.media_ext = Some("mkv".into());
     let p = probe(&media.with_extension("mkv")).expect("probe");
     assert_eq!((p.av, p.subtitles), (2, 1), "{p:?}");

@@ -564,6 +564,9 @@ fn one(
     if after {
         plan.settings.comments.max = 0;
     }
+    // SponsorBlock before the download (its own server, no rate limit): its segments become chapters in the one
+    // rewrite after the download, so the file is not rewritten again for them later.
+    let segments = config.community.then(|| sources.sponsorblock(id));
     let langs = |l: &[String]| if l.is_empty() { "none".to_owned() } else { l.join(",") };
     stage(
         emit,
@@ -617,13 +620,8 @@ fn one(
         }
         Err(e) => return Ok(Err((files_verdict(&e), e.to_string()))),
     };
-    if config.settings.embed_subtitles && !plan.audio_only {
-        stage(emit, Stage::Files, "putting the subtitles inside the video file".into());
-        match library.embed_subtitles(&entry) {
-            Ok(_) => {}
-            // The sidecars hold the same subtitles: worth a note, never a failed download.
-            Err(e) => emit(Event::Note { id: id.clone(), text: format!("subtitles not embedded: {e}") }),
-        }
+    if let Some(next) = bundle(library, &entry, &probe.json, segments.as_ref(), &plan, stop, id, emit) {
+        entry = next;
     }
     // The channel's pictures, once: one listing (first entry only) names them. Never fails the download.
     if let Some(dir) = first_of_channel.filter(|d| !library.has_channel_art(d, tubekeep_files::ChannelArt::Poster))
@@ -653,38 +651,151 @@ fn one(
         eprintln!("[download] {id}: file details not read: {e}");
     }
 
-    if after && !stop.requested() {
-        stage(emit, Stage::Index, format!("reading up to {} comments", s.comments.max));
-        let pass = CommentPass { limits: &s.comments, cap: s.comments.max, known: info.comment_count };
-        // The video is filed: whatever happens here is a note, never a failed download.
-        match sources.metadata(id, Some(pass)) {
-            Ok(mut fetched) => {
-                let comments = tubekeep_files::comments::from_info(fetched.json.as_object_mut().and_then(|o| o.remove("comments")));
-                match library.merge_comments(&entry, comments, unix_now(), &now_rfc3339()) {
-                    Ok((next, m)) => {
-                        store.upsert(&next)?;
-                        entry = next;
-                        emit(Event::Note { id: id.clone(), text: format!("comments: {} kept", m.before + m.added) });
-                    }
-                    Err(e) => emit(Event::Note { id: id.clone(), text: format!("comments not saved: {e}") }),
-                }
-            }
-            Err(e) => emit(Event::Note {
-                id: id.clone(),
-                text: format!("comments not read ({e}); the video is kept, and the deeper pass at a later refresh brings them"),
-            }),
-        }
+    if after {
+        emit(Event::Note { id: id.clone(), text: format!("up to {} comments come once the downloads are done", s.comments.max) });
     }
 
     if config.community {
         stage(emit, Stage::Community, "SponsorBlock segments, Return YouTube Dislike votes".into());
-        for text in community(store, library, sources, &entry)? {
+        for text in community(store, library, sources, &entry, segments)? {
             emit(Event::Note { id: id.clone(), text });
         }
     }
     // A new download's gaps (refused tracks, translations that come later) wait in the soon lane.
     record_missing(store, &entry, &wanted, &s.comments, tubekeep_store::Turn::Keep, tubekeep_store::Lane::Soon)?;
     Ok(Ok(path))
+}
+
+/// The one rewrite after a download (yt-dlp only merges): the subtitles, tags, cover, info.json and chapters
+/// (YouTube's, with SponsorBlock's segments cut in) go into the file in a single ffmpeg pass, with its progress.
+/// Instead of yt-dlp's steps and the subtitle embed, each of which rewrote the whole file. Never fails the
+/// download: the file stays as yt-dlp left it, and File updates tries again. Returns the entry when it changed.
+#[allow(clippy::too_many_arguments)] // the run's parts, as for `one`
+fn bundle(
+    library: &Library,
+    entry: &Entry,
+    info_json: &serde_json::Value,
+    segments: Option<&Result<Vec<Segment>, NetError>>,
+    plan: &DownloadPlan,
+    stop: &Stop,
+    id: &VideoId,
+    emit: &mut dyn FnMut(Event),
+) -> Option<Entry> {
+    use tubekeep_files::chapters;
+    let ext = entry.media_ext.clone()?;
+    if !chapters::takes_chapters(&ext) || !plan.bundles() {
+        return None;
+    }
+    let s = &plan.settings;
+    let youtube = tubekeep_files::player::timeline(info_json).chapters;
+    let spans = match segments {
+        Some(Ok(segs)) => chapters::sponsor_spans(segs.iter().map(|s| (s.category, s.start_s, s.end_s))),
+        _ => Vec::new(),
+    };
+    let duration = entry.info.duration_seconds.map_or(0.0, |d| d as f64);
+    let chapters = if spans.is_empty() { youtube } else { chapters::merge(&youtube, &spans, duration) };
+    if let Err(e) = library.write_edl(&entry.channel_dir, &entry.stem, &spans) {
+        emit(Event::Note { id: id.clone(), text: format!("SponsorBlock skip list not written: {e}") });
+    }
+    let target = chapters::target_ext(&ext, s.container);
+    let cplan = chapters::Plan { ext: target, chapters, subtitles: s.embed_subtitles, metadata: s.embed_metadata };
+    let what: Vec<&str> = [
+        (s.embed_subtitles && !entry.subtitles.is_empty(), "subtitles"),
+        (s.embed_metadata, "title, tags, cover"),
+        (cplan.chapters.len() > 1, "chapters"),
+    ]
+    .into_iter()
+    .filter_map(|(on, w)| on.then_some(w))
+    .collect();
+    if what.is_empty() {
+        return None;
+    }
+    emit(Event::Stage {
+        id: id.clone(),
+        stage: Stage::Files,
+        detail: format!("Putting the {} into the file (one pass: the whole file is written once)…", what.join(", ")),
+    });
+    let started = std::time::Instant::now();
+    let mut last = started;
+    let mut progress = |written: u64, total: u64| {
+        let now = std::time::Instant::now();
+        let secs = now.duration_since(started).as_secs_f64().max(0.001);
+        let speed = written as f64 / secs;
+        if now.duration_since(last) >= Duration::from_millis(500) {
+            last = now;
+            emit(Event::Progress {
+                id: id.clone(),
+                fraction: (total > 0).then(|| (written as f64 / total as f64).min(0.99)),
+                downloaded_bytes: written,
+                total_bytes: Some(total),
+                part: tubekeep_ytdlp::Part::Other,
+                stream: None,
+                speed: Some(speed),
+                eta_seconds: (speed > 1.0).then(|| (total.saturating_sub(written) as f64 / speed) as u64),
+            });
+        }
+        !stop.requested()
+    };
+    // Downloads come first on this disk: no idle priority here (File updates uses it).
+    match library.conform(entry, &cplan, chapters::Gentle::full(), 0, &mut progress) {
+        Ok(new_ext) => {
+            let mut next = entry.clone();
+            next.media_ext = Some(new_ext);
+            Some(next)
+        }
+        // The sidecars hold all of it: worth a note, never a failed download.
+        Err(e) => {
+            emit(Event::Note { id: id.clone(), text: format!("not put inside the file ({e}); File updates tries again") });
+            None
+        }
+    }
+}
+
+/// Comments for a video already filed (Settings → Comments "after the video is filed"): asked once the downloads
+/// are done, so they never hold up the next video. Whatever happens is a note; the gap stays recorded for the
+/// refresh otherwise.
+pub fn comments_for(
+    store: &Store,
+    library: &Library,
+    sources: &dyn Sources,
+    config: &Config,
+    id: &VideoId,
+    emit: &mut dyn FnMut(Event),
+) -> Result<(), JobError> {
+    let s = &config.settings;
+    let Some((dir, stem)) = store.location(id)? else { return Ok(()) };
+    let Ok((entry, _)) = library.read_one(&dir, &stem) else { return Ok(()) };
+    if entry.has_comments || s.comments.max == 0 {
+        return Ok(());
+    }
+    emit(Event::ItemStarted { id: id.clone(), title: entry.info.title.clone() });
+    emit(Event::Described { id: id.clone(), title: entry.info.title.clone(), channel: entry.info.channel_name.clone() });
+    emit(Event::Stage { id: id.clone(), stage: Stage::Index, detail: format!("reading up to {} comments", s.comments.max) });
+    let pass = CommentPass { limits: &s.comments, cap: s.comments.max, known: entry.info.comment_count };
+    match sources.metadata(id, Some(pass)) {
+        Ok(mut fetched) => {
+            let comments = tubekeep_files::comments::from_info(fetched.json.as_object_mut().and_then(|o| o.remove("comments")));
+            match library.merge_comments(&entry, comments, unix_now(), &now_rfc3339()) {
+                Ok((next, m)) => {
+                    store.upsert(&next)?;
+                    emit(Event::Note { id: id.clone(), text: format!("comments: {} kept", m.before + m.added) });
+                    // The comment gap the download recorded is filled; its subtitle gaps stay.
+                    let gap = store.missing(id)?;
+                    let comments = missing_of(&next, &[], &s.comments).comments;
+                    store.missing_set(
+                        id,
+                        &tubekeep_store::Missing { comments, ..gap },
+                        unix_now(),
+                        tubekeep_store::Turn::Keep,
+                        tubekeep_store::Lane::Soon,
+                    )?;
+                }
+                Err(e) => emit(Event::Note { id: id.clone(), text: format!("comments not saved: {e}") }),
+            }
+        }
+        Err(e) => emit(Event::Note { id: id.clone(), text: format!("comments not read ({e}); a later refresh brings them") }),
+    }
+    Ok(())
 }
 
 /// Runs the download of `plan` into `work`, reporting progress. A caption file refused (YouTube rate-limits those
@@ -705,7 +816,9 @@ fn fetch_media(
                 if p.status == "started" {
                     emit(Event::Stage { id: id.clone(), stage: Stage::Files, detail: format!("{step}…") });
                 }
-                return;
+                if p.status != tubekeep_ytdlp::STEP_RUNNING {
+                    return;
+                }
             }
             if last.elapsed() >= Duration::from_millis(250) || p.status == "finished" {
                 last = std::time::Instant::now();
@@ -782,11 +895,8 @@ fn replace_one(
         Ok(e) => e,
         Err(e) => return Ok(Err((files_verdict(&e), e.to_string()))),
     };
-    if config.settings.embed_subtitles
-        && let Err(e) = library.embed_subtitles(&next)
-    {
-        emit(Event::Note { id: id.clone(), text: format!("subtitles not embedded: {e}") });
-    }
+    let segments = config.community.then(|| sources.sponsorblock(id));
+    let next = bundle(library, &next, &probe.json, segments.as_ref(), &plan, stop, id, emit).unwrap_or(next);
     let _ = std::fs::remove_dir_all(&work);
     let path = next.media_rel_path().unwrap_or_default();
     emit(Event::Stage { id: id.clone(), stage: Stage::Index, detail: path.clone() });
@@ -992,11 +1102,17 @@ struct CommunityFile<'a> {
 
 /// Fetches SponsorBlock and RYD for a video in the library, stores both and writes the sidecar.
 /// Returns notes: a community service being down never fails a video. Store errors still propagate.
-pub fn community(store: &Store, library: &Library, sources: &dyn Sources, entry: &Entry) -> Result<Vec<String>, JobError> {
+pub fn community(
+    store: &Store,
+    library: &Library,
+    sources: &dyn Sources,
+    entry: &Entry,
+    asked: Option<Result<Vec<Segment>, NetError>>,
+) -> Result<Vec<String>, JobError> {
     let id = &entry.info.id;
     let now = now_rfc3339();
     let mut notes = Vec::new();
-    let segments = match sources.sponsorblock(id) {
+    let segments = match asked.unwrap_or_else(|| sources.sponsorblock(id)) {
         Ok(s) => {
             // The list before this one, if SponsorBlock was asked before: what changed goes in the history.
             let before = store.sponsorblock_get(id)?.and_then(|(_, json)| serde_json::from_str::<Vec<Segment>>(&json).ok());

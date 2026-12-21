@@ -23,6 +23,7 @@ pub fn message(
         TaskKind::Download => "download",
         TaskKind::Refresh => "refresh",
         TaskKind::Scan => "subscription scan",
+        TaskKind::Comments => "comments",
     };
     let problem = match (end, error) {
         (_, Some(e)) => Some(e),

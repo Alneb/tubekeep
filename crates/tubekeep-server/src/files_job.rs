@@ -21,10 +21,10 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use tubekeep_core::watch::{SbAction, SbCategory};
-use tubekeep_core::{Container, VideoId};
+use tubekeep_core::VideoId;
+use tubekeep_core::watch::SbCategory;
 use tubekeep_files::Library;
-use tubekeep_files::chapters::{Gentle, NO_SPACE, Plan, Span, merge, shared, takes_chapters};
+use tubekeep_files::chapters::{Gentle, NO_SPACE, Plan, Span, merge, shared, sponsor_spans, takes_chapters, target_ext};
 use tubekeep_store::{ConformSource, Store};
 
 const ID: &str = "files";
@@ -87,43 +87,10 @@ struct StoredSegment {
     end_s: f64,
 }
 
-fn category_name(c: SbCategory) -> &'static str {
-    match c {
-        SbCategory::Sponsor => "Sponsor",
-        SbCategory::Selfpromo => "Self-promotion",
-        SbCategory::Interaction => "Interaction reminder",
-        SbCategory::Intro => "Intro",
-        SbCategory::Outro => "Outro",
-        SbCategory::Preview => "Preview",
-        SbCategory::MusicOfftopic => "Non-music section",
-        SbCategory::PoiHighlight => "Highlight",
-        SbCategory::Filler => "Filler",
-    }
-}
-
-/// The segments as chapters get them: titled as yt-dlp titles them (`[SponsorBlock]: Sponsor`), and in the `.edl`
-/// those the player skips by default (as a commercial break, which Kodi offers to skip).
+/// The segments as chapters get them ([`sponsor_spans`]).
 fn spans(json: Option<&str>) -> Vec<Span> {
     let list: Vec<StoredSegment> = json.and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default();
-    list.into_iter()
-        .filter_map(|s| {
-            let c = SbCategory::from_api(&s.category)?;
-            (c != SbCategory::PoiHighlight && s.end_s > s.start_s).then(|| Span {
-                title: format!("[SponsorBlock]: {}", category_name(c)),
-                start_s: s.start_s,
-                end_s: s.end_s,
-                edl_action: (c.default_action() == SbAction::Skip).then_some(3),
-            })
-        })
-        .collect()
-}
-
-/// The container a file ends in: MKV for an MP4 (or MOV) when the settings say MKV; otherwise its own.
-fn target_ext(src: &str, container: Container) -> String {
-    match (src, container) {
-        ("mp4" | "m4v" | "mov", Container::Mkv) => "mkv".into(),
-        _ => src.into(),
-    }
+    sponsor_spans(list.into_iter().filter_map(|s| Some((SbCategory::from_api(&s.category)?, s.start_s, s.end_s))))
 }
 
 /// The key of everything that decides what a file should be: when it is the one recorded, nothing is read.
@@ -302,7 +269,18 @@ fn pass(library: &Library, db: &std::path::Path, gentle: Gentle, rx: &Receiver<(
                 );
             });
             let started = Instant::now();
-            let ext = library.conform(&entry, &plan, gentle, u64::from(settings.files.reserve_gib) << 30)?;
+            let ext = library.conform(&entry, &plan, gentle, u64::from(settings.files.reserve_gib) << 30, &mut |written, total| {
+                background::update(ID, NAME, |j| {
+                    j.detail = format!(
+                        "{} ({} of {} MiB written{})",
+                        entry.info.title,
+                        written >> 20,
+                        total >> 20,
+                        if target != src.media_ext { format!(", {} → {target}", src.media_ext) } else { String::new() }
+                    );
+                });
+                true
+            })?;
             // Rest so that the average traffic (the file read once and written once) stays under the limit.
             let budget = f64::from(settings.files.max_mib_per_s.max(1)) * 1024.0 * 1024.0;
             let wait = Duration::from_secs_f64((2.0 * size as f64 / budget - started.elapsed().as_secs_f64()).max(2.0));
@@ -422,10 +400,10 @@ mod tests {
 
     #[test]
     fn mp4_becomes_mkv_only_when_the_settings_say_mkv() {
-        assert_eq!(target_ext("mp4", Container::Mkv), "mkv");
-        assert_eq!(target_ext("mp4", Container::Mp4), "mp4");
-        assert_eq!(target_ext("mkv", Container::Mp4), "mkv", "never MKV to MP4");
-        assert_eq!(target_ext("webm", Container::Mkv), "webm");
+        assert_eq!(target_ext("mp4", tubekeep_core::Container::Mkv), "mkv");
+        assert_eq!(target_ext("mp4", tubekeep_core::Container::Mp4), "mp4");
+        assert_eq!(target_ext("mkv", tubekeep_core::Container::Mp4), "mkv", "never MKV to MP4");
+        assert_eq!(target_ext("webm", tubekeep_core::Container::Mkv), "webm");
     }
 
     #[test]

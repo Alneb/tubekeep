@@ -430,12 +430,17 @@ fn comments_after_filing_come_in_a_call_of_their_own_and_never_fail_the_video() 
     w.config.settings.comments.when = tubekeep_core::CommentTiming::AfterFiling;
     let refused = YtError::NeedsCookies(tubekeep_ytdlp::CookieReason::BotCheck);
     let fake = Fake::default().answer(B, Err(refused));
-    let (end, events) = w.run(&fake, &Stop::new());
+    let (end, mut events) = w.run(&fake, &Stop::new());
     assert_eq!(end, RunEnd::Drained);
-    assert_eq!(finished(&events), (2, 0, 0), "a comment problem is not a failed download");
+    assert_eq!(finished(&events), (2, 0, 0));
     assert_eq!(*fake.probe_caps.borrow(), [None, None], "the probe asks for no comments");
-    assert_eq!(*fake.comment_caps.borrow(), [Some(1000), Some(1000)], "one comment call per filed video");
+    assert!(fake.comment_caps.borrow().is_empty(), "the downloads do not wait for comments");
+    // Once the runner is idle (the server's worker), each filed video gets its own comment call.
     let store = w.store();
+    for id in [A, B] {
+        comments_for(&store, &Library::new(&w.root), &fake, &w.config, &vid(id), &mut |e| events.push(e)).expect("comments");
+    }
+    assert_eq!(*fake.comment_caps.borrow(), [Some(1000), Some(1000)], "one comment call per filed video");
     assert!(store.video(&vid(A)).expect("v").expect("row").has_comments, "A got its comments");
     assert!(!store.video(&vid(B)).expect("v").expect("row").has_comments);
     assert!(events.iter().any(|e| matches!(e, Event::Note { id, text } if id.as_str() == B && text.starts_with("comments not read"))));
