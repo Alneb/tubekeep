@@ -58,6 +58,29 @@ pub struct Current {
     pub stream: Option<tubekeep_ytdlp::Stream>,
     /// Non-fatal notes so far (a subtitle that would not convert, SponsorBlock unreachable…).
     pub notes: Vec<String>,
+    /// Unix seconds (fractional): when the video was started.
+    pub started_at: f64,
+    /// Each stage as it began, in order: with the next one's start (or the end), how long each took.
+    pub steps: Vec<Step>,
+    /// A wait inside this video (unix seconds, fractional) and why ([`Event::Wait`]).
+    pub wait_until: Option<f64>,
+    pub wait_why: Option<String>,
+}
+
+/// One step of a video, as a stage event announced it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Step {
+    pub stage: Stage,
+    pub detail: String,
+    /// Unix seconds (fractional).
+    pub at: f64,
+}
+
+/// How many steps a video keeps (a video has about ten).
+const STEPS: usize = 40;
+
+fn now_f64() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
 impl Current {
@@ -76,6 +99,10 @@ impl Current {
             part: None,
             stream: None,
             notes: Vec::new(),
+            started_at: now_f64(),
+            steps: Vec::new(),
+            wait_until: None,
+            wait_why: None,
         }
     }
 }
@@ -113,6 +140,10 @@ pub struct Finished {
     pub at: i64,
     /// For waiting: when it is tried again (unix seconds).
     pub until: Option<i64>,
+    /// When it was started and when it ended (unix seconds, fractional), and its steps ([`Current::steps`]).
+    pub started_at: Option<f64>,
+    pub ended_at: f64,
+    pub steps: Vec<Step>,
 }
 
 /// How many finished videos the snapshot keeps.
@@ -148,9 +179,9 @@ pub struct Status {
 impl Status {
     /// A video ended: counted, put first in [`Status::recent`] with its notes, no longer current.
     fn finish(&mut self, id: &VideoId, outcome: Outcome, text: String, until: Option<i64>) {
-        let (title, notes) = match self.current.take() {
-            Some(c) if c.id == *id => (c.title, c.notes),
-            _ => (String::new(), Vec::new()),
+        let (title, notes, started_at, steps) = match self.current.take() {
+            Some(c) if c.id == *id => (c.title, c.notes, Some(c.started_at), c.steps),
+            _ => (String::new(), Vec::new(), None, Vec::new()),
         };
         if let Some(r) = &mut self.run {
             match outcome {
@@ -159,7 +190,18 @@ impl Status {
                 Outcome::Waiting => r.waiting += 1,
             }
         }
-        self.recent.push_front(Finished { id: id.clone(), title, outcome, text, notes, at: unix_now(), until });
+        self.recent.push_front(Finished {
+            id: id.clone(),
+            title,
+            outcome,
+            text,
+            notes,
+            at: unix_now(),
+            until,
+            started_at,
+            ended_at: now_f64(),
+            steps,
+        });
         self.recent.truncate(RECENT);
     }
 }
@@ -282,15 +324,22 @@ impl Shared {
             tasks.extend(rx.try_iter());
             lock(&self.status).queued = 0;
             for task in coalesce(tasks) {
-                let (queued, filed) = self.one(&task, store, library, sources, config);
+                let (queued, filed) = self.after(self.one(&task, store, library, sources, config));
                 comments.extend(filed);
                 // A scan that queued something starts the downloads when the library says so (TA's auto_start).
                 let auto = library.load_settings().map(|s| s.subscriptions.auto_start).unwrap_or(false);
                 if matches!(task, Task::Scan(_)) && queued > 0 && auto && lock(&self.status).blocked_until.is_none() {
-                    comments.extend(self.one(&Task::Download, store, library, sources, config).1);
+                    comments.extend(self.after(self.one(&Task::Download, store, library, sources, config)).1);
                 }
             }
         }
+    }
+
+    /// What a task leaves for the comments: nothing when it was stopped, ended by YouTube pushing back or by
+    /// something to fix, or failed (the gaps stay recorded; the refresh fills them).
+    fn after(&self, (queued, filed, end): (u32, Vec<VideoId>, Option<RunEnd>)) -> (u32, Vec<VideoId>) {
+        let ended_well = matches!(end, Some(RunEnd::Drained)) && !lock(&self.stop).requested();
+        (queued, if ended_well { filed } else { Vec::new() })
     }
 
     /// The comments of filed videos, one video at a time with the runner's pause between two. A task that arrives
@@ -322,29 +371,68 @@ impl Shared {
         lock(&self.status).running = Some(TaskKind::Comments);
         RUNNER_BUSY.store(true, std::sync::atomic::Ordering::SeqCst);
         eprintln!("[runner] comments of {} filed videos", ids.len());
-        while let Some(id) = ids.pop_front() {
-            if let Err(e) = tubekeep_jobs::comments_for(store, library, sources, &config, &id, &mut |e| self.publish(e)) {
-                tubekeep_core::problems::report("runner", format!("comments of {id}: {e}"), vec![]);
+        // The runner's pause before each request, the first one too (the last download asked YouTube just now). Cut
+        // short by a stop or a new task, which goes first.
+        let wait = |backlog: &mut Vec<Task>| -> bool {
+            let until = std::time::Instant::now() + config.pause;
+            self.publish(Event::Pause { seconds: config.pause.as_secs_f64() });
+            loop {
+                if stop.requested() {
+                    return false;
+                }
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    return true;
+                }
+                match rx.recv_timeout(left.min(std::time::Duration::from_millis(250))) {
+                    Ok(t) => {
+                        backlog.push(t);
+                        return false;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    // The server is ending: nothing more to do here.
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return false,
+                }
             }
-            if stop.requested() {
-                ids.clear();
-                break;
+        };
+        while !ids.is_empty() {
+            // Videos that need no request (comments already there, gone from the library) cost no pause.
+            while ids.front().is_some_and(|id| !tubekeep_jobs::comments_wanted(store, library, &config, id)) {
+                ids.pop_front();
             }
             if ids.is_empty() {
                 break;
             }
-            self.publish(Event::Pause { seconds: config.pause.as_secs_f64() });
-            match rx.recv_timeout(config.pause) {
-                Ok(t) => {
-                    backlog.push(t);
-                    break;
+            if !wait(backlog) {
+                // Stopped (the refresh brings them) or the server ending; a new task keeps them for later.
+                if backlog.is_empty() {
+                    ids.clear();
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                break;
+            }
+            let Some(id) = ids.pop_front() else { break };
+            match tubekeep_jobs::comments_for(store, library, sources, &config, &id, &mut |e| self.publish(e)) {
+                Ok(None) => {}
+                Ok(Some(end)) => {
+                    ids.clear();
+                    match &end {
+                        RunEnd::BackOff { until, message } => {
+                            tubekeep_core::problems::report("runner", format!("comments paused, YouTube is throttling: {message}"), vec![]);
+                            lock(&self.status).blocked_until = Some(*until);
+                            if let Err(e) = store.meta_set(HOLDOFF_KEY, &until.to_string()) {
+                                tubekeep_core::problems::report("runner", format!("the hold-off was not saved: {e}"), vec![]);
+                            }
+                        }
+                        RunEnd::NeedsFix { message } => {
+                            tubekeep_core::problems::report("runner", format!("comments stopped: {message}"), vec![]);
+                        }
+                        RunEnd::Drained | RunEnd::Stopped => {}
+                    }
+                }
+                Err(e) => tubekeep_core::problems::report("runner", format!("comments of {id}: {e}"), vec![]),
             }
             if stop.requested() {
                 ids.clear();
-                break;
             }
         }
         RUNNER_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -356,13 +444,20 @@ impl Shared {
 
     /// Runs one task; returns how many videos a scan queued (0 for the others), and the videos a download filed
     /// whose comments come afterwards.
-    fn one(&self, task: &Task, store: &Store, library: &Library, sources: &dyn Sources, config: &Config) -> (u32, Vec<VideoId>) {
+    fn one(
+        &self,
+        task: &Task,
+        store: &Store,
+        library: &Library,
+        sources: &dyn Sources,
+        config: &Config,
+    ) -> (u32, Vec<VideoId>, Option<RunEnd>) {
         let _held = match RunLock::acquire_patiently(&library.run_lock(), std::time::Duration::from_secs(5)) {
             Ok(l) => l,
             Err(e) => {
                 tubekeep_core::problems::report("runner", e.to_string(), vec![]);
                 lock(&self.status).problem = Some(e.to_string());
-                return (0, Vec::new());
+                return (0, Vec::new(), None);
             }
         };
         let stop = Stop::new();
@@ -453,6 +548,7 @@ impl Shared {
         st.running = None;
         st.current = None;
         st.pause_until = None;
+        let run_end = result.as_ref().ok().cloned();
         match result {
             Ok(end) => {
                 eprintln!("[runner] {kind:?} ended: {end:?}");
@@ -491,7 +587,7 @@ impl Shared {
             tubekeep_core::problems::report("runner", format!("state export failed: {e}"), vec![]);
             st.problem = Some(format!("state export: {e}"));
         }
-        (queued, filed)
+        (queued, filed, run_end)
     }
 
     /// Updates the snapshot, then fans the event out (nobody listening is fine).
@@ -515,6 +611,9 @@ impl Shared {
                     if let Some(c) = &mut st.current {
                         (c.stage, c.detail) = (Some(*stage), detail.clone());
                         (c.fraction, c.speed, c.eta_seconds) = (None, None, None);
+                        if c.steps.len() < STEPS {
+                            c.steps.push(Step { stage: *stage, detail: detail.clone(), at: now_f64() });
+                        }
                     }
                 }
                 Event::Progress { fraction, downloaded_bytes, total_bytes, speed, eta_seconds, part, stream, .. } => {
@@ -526,6 +625,11 @@ impl Shared {
                 Event::Note { text, .. } => {
                     if let Some(c) = &mut st.current {
                         c.notes.push(text.clone());
+                    }
+                }
+                Event::Wait { id, seconds, why } => {
+                    if let Some(c) = st.current.as_mut().filter(|c| c.id == *id) {
+                        (c.wait_until, c.wait_why) = (Some(now_f64() + seconds), Some(why.clone()));
                     }
                 }
                 Event::Pause { seconds } => {

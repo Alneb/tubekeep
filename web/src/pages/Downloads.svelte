@@ -7,7 +7,7 @@
   import { route } from "../lib/router.svelte.js";
   import Icon from "../lib/Icon.svelte";
   import { ago, duration } from "../lib/format.js";
-  import { STAGES, progressText, runText, streamText } from "../lib/progress.js";
+  import { STAGES, progressText, runText, stepTimes, stepsText, streamText } from "../lib/progress.js";
 
   let text = $state("");
   let later = $state(false); // also on the user's own Watch later list
@@ -86,10 +86,10 @@
     localStorage.setItem("tubekeep-queue-view", g ? "grid" : "list");
   }
   let broken = $state(new Set());
-  // A clock for the pause countdown, ticking only while there is a pause to count.
+  // A clock for the pause countdown and the step times, ticking only while something runs.
   let now = $state(Date.now() / 1000);
   $effect(() => {
-    if (!st?.pause_until) return;
+    if (!st?.pause_until && !st?.running) return;
     const t = setInterval(() => (now = Date.now() / 1000), 1000);
     return () => clearInterval(t);
   });
@@ -147,6 +147,15 @@
           <ol class="tk-steps" aria-label="Stages">
             {#each STAGES as [k, name], i}<li class:done={i < stageAt} class:on={i === stageAt}>{name}</li>{/each}
           </ol>
+          {#if c.steps?.length}
+            {@const times = stepTimes(c.steps, now)}
+            <ol class="tk-step-times" data-testid="steps" aria-label="How long each step has taken">
+              {#each times as t, i}<li class:on={i === times.length - 1}><span>{t.name}</span><span class="tk-num-text">{duration(Math.round(t.seconds))}</span></li>{/each}
+            </ol>
+          {/if}
+        {/if}
+        {#if c.wait_until && c.wait_until > now}
+          <div class="tk-sub tk-num-text" data-testid="wait">Waiting {Math.ceil(c.wait_until - now)} s: {c.wait_why}</div>
         {/if}
         {#if c.stage === "download"}
           {#if streamText(c.part, c.stream)}<div class="tk-sub" data-testid="part">{streamText(c.part, c.stream)}</div>{/if}
@@ -183,6 +192,7 @@
             <span class="tk-pill">{outcomeText[r.outcome]}</span>
             <a href={r.outcome === "done" ? `/watch/${r.id}` : `https://www.youtube.com/watch?v=${r.id}`}>{r.title || r.id}</a>
             <span class="tk-sub">{ago(new Date(r.at * 1000).toISOString())}</span>
+            {#if r.steps?.length && r.started_at}<div class="tk-sub tk-num-text">took {duration(Math.round(r.ended_at - r.started_at))}: {stepsText(r.steps, r.ended_at)}</div>{/if}
             {#if r.outcome !== "done"}<div class="tk-sub">{r.text}{r.until ? ` — tried again ${ago(new Date(r.until * 1000).toISOString())}` : ""}</div>{/if}
             {#each r.notes as n}<div class="tk-sub tk-note">Note: {n}</div>{/each}
           </li>

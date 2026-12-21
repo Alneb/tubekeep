@@ -43,6 +43,33 @@ export function progressText(c) {
   ].filter(Boolean).join(" · ");
 }
 
+/** The steps of one video ([{stage, detail, at}], as the server records them) as [{name, seconds}], ended by `end`
+ * (unix seconds: now while it runs). Stages that come twice in a row are one step, but each "Filing" step is its
+ * own (the merge, the one pass, …), named by what it does. */
+export function stepTimes(steps, end) {
+  const out = [];
+  (steps ?? []).forEach((s, i) => {
+    const next = steps[i + 1]?.at ?? end;
+    const secs = Math.max(0, (next ?? s.at) - s.at);
+    const name = STAGES.find(([k]) => k === s.stage)?.[1] ?? s.stage;
+    const label = s.stage === "files" && s.detail ? stepName(s.detail) : name;
+    const last = out[out.length - 1];
+    if (last && last.stage === s.stage && s.stage !== "files") last.seconds += secs;
+    else out.push({ stage: s.stage, name: label, seconds: secs });
+  });
+  return out;
+}
+
+/** A filing step's words, short: "Putting the subtitles, … into the file (one pass: …)…" → "Putting the subtitles, … into the file". */
+function stepName(detail) {
+  return detail.replace(/…$/, "").replace(/ \((?:one pass|the whole file|no re-encoding)[^)]*\)/, "").replace(/^moving into the library, writing sidecars$/, "Into the library");
+}
+
+/** "Reading 0:04 · Downloading 2:10 · …": a video's steps with their times. */
+export function stepsText(steps, end) {
+  return stepTimes(steps, end).map((s) => `${s.name} ${duration(Math.round(s.seconds))}`).join(" · ");
+}
+
 /** "Video 4 of 12 · 3 done · 1 failed · 1 later" while running; "Last run: …" after. */
 export function runText(run, running) {
   if (!run) return "";
@@ -62,7 +89,7 @@ export function apply(st, e) {
   const c = st.current;
   switch (e.event) {
     case "item_started":
-      st.current = { id: e.id, title: e.title, channel: "", stage: null, detail: "", fraction: null, downloaded_bytes: 0, total_bytes: null, speed: null, eta_seconds: null, part: null, stream: null, notes: [] };
+      st.current = { id: e.id, title: e.title, channel: "", stage: null, detail: "", fraction: null, downloaded_bytes: 0, total_bytes: null, speed: null, eta_seconds: null, part: null, stream: null, notes: [], started_at: Date.now() / 1000, steps: [] };
       st.pause_until = null;
       return false; // the queue's row changes too
     case "described":
@@ -72,10 +99,16 @@ export function apply(st, e) {
     case "stage":
       if (c?.id !== e.id) return false;
       Object.assign(c, { stage: e.stage, detail: e.detail, fraction: null, speed: null, eta_seconds: null });
+      // As many as the server keeps (worker.rs STEPS).
+      if ((c.steps ?? []).length < 40) c.steps = [...(c.steps ?? []), { stage: e.stage, detail: e.detail, at: Date.now() / 1000 }];
       return true;
     case "progress":
       if (c?.id !== e.id) return false;
       Object.assign(c, { fraction: e.fraction, downloaded_bytes: e.downloaded_bytes, total_bytes: e.total_bytes, speed: e.speed, eta_seconds: e.eta_seconds, part: e.part, stream: e.stream });
+      return true;
+    case "wait":
+      if (c?.id !== e.id) return false;
+      Object.assign(c, { wait_until: Date.now() / 1000 + e.seconds, wait_why: e.why });
       return true;
     case "note":
       if (c?.id !== e.id) return false;

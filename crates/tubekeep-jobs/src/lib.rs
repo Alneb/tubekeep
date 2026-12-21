@@ -241,6 +241,12 @@ pub enum Event {
     Pause {
         seconds: f64,
     },
+    /// A wait inside the current video: yt-dlp's spacing between subtitle files, or YouTube asking it to wait.
+    Wait {
+        id: VideoId,
+        seconds: f64,
+        why: String,
+    },
     /// A refresh got its answer and wrote it; `changed` names the fields (empty: nothing new).
     Refreshed {
         id: VideoId,
@@ -367,22 +373,32 @@ pub fn run(
     let mut art_tried = std::collections::HashSet::new();
     emit(Event::RunStarted { pending: store.queue_pending_count()? });
     let mut first = true;
+    // When YouTube was last asked something: the pause between two videos counts from there, so the time spent
+    // filing (which asks YouTube nothing) is part of it.
+    let mut last_asked: Option<std::time::Instant> = None;
     let end = loop {
         if stop.requested() {
             break RunEnd::Stopped;
         }
-        let Some(item) = store.queue_next(unix_now())? else { break RunEnd::Drained };
+        let Some(item) = store.queue_next_in(unix_now(), config.settings.queue_newest_first)? else { break RunEnd::Drained };
         if !first {
-            let pause = jitter.pause(config.pause);
-            emit(Event::Pause { seconds: pause.as_secs_f64() });
-            if stop.sleep(pause) {
-                break RunEnd::Stopped;
+            let pause = jitter.pause(config.pause).saturating_sub(last_asked.map_or(Duration::ZERO, |t| t.elapsed()));
+            if !pause.is_zero() {
+                emit(Event::Pause { seconds: pause.as_secs_f64() });
+                if stop.sleep(pause) {
+                    break RunEnd::Stopped;
+                }
             }
         }
         first = false;
         let id = item.id.clone();
         emit(Event::ItemStarted { id: id.clone(), title: item.title.clone() });
-        let verdict = match one(store, library, sources, config, stop, &item, &mut art_tried, emit)? {
+        let outcome = one(store, library, sources, config, stop, &item, &mut art_tried, &mut last_asked, emit);
+        // An item that ended before a time was noted (an early failure): YouTube was asked until now.
+        if last_asked.is_none() {
+            last_asked = Some(std::time::Instant::now());
+        }
+        let verdict = match outcome? {
             Ok(path) => {
                 done += 1;
                 emit(Event::ItemDone { id, path });
@@ -496,8 +512,10 @@ fn one(
     stop: &Stop,
     item: &QueueItem,
     art_tried: &mut std::collections::HashSet<String>,
+    last_asked: &mut Option<std::time::Instant>,
     emit: &mut dyn FnMut(Event),
 ) -> Result<Result<String, (Verdict, String)>, JobError> {
+    *last_asked = None;
     let id = &item.id;
     let stage = |emit: &mut dyn FnMut(Event), stage: Stage, detail: String| emit(Event::Stage { id: id.clone(), stage, detail });
     let yt_fail = |e: YtError| (decide(&e, item.attempts, unix_now(), config.max_attempts), e.to_string());
@@ -603,6 +621,8 @@ fn one(
     }
     stage(emit, Stage::Download, format!("into {}", work.display()));
     let done = fetch_media(sources, &mut plan, &work, stop, id, emit);
+    // YouTube's part ends with the streams (yt-dlp's merge runs after them, but asks nothing).
+    *last_asked = Some(std::time::Instant::now());
     if let Err(e) = done {
         return Ok(Err(yt_fail(e)));
     }
@@ -622,12 +642,16 @@ fn one(
     };
     if let Some(next) = bundle(library, &entry, &probe.json, segments.as_ref(), &plan, stop, id, emit) {
         entry = next;
+    } else if !plan.bundles() && config.settings.embed_subtitles && !plan.audio_only {
+        embed_subtitles(library, &entry, id, emit);
     }
     // The channel's pictures, once: one listing (first entry only) names them. Never fails the download.
     if let Some(dir) = first_of_channel.filter(|d| !library.has_channel_art(d, tubekeep_files::ChannelArt::Poster))
         && art_tried.insert(info.channel_id.to_string())
     {
-        match sources.list(&format!("{}/videos", tubekeep_ytdlp::channel_url(&info.channel_id)), Some(1)) {
+        let listing = sources.list(&format!("{}/videos", tubekeep_ytdlp::channel_url(&info.channel_id)), Some(1));
+        *last_asked = Some(std::time::Instant::now());
+        match listing {
             Ok(listing) => {
                 for text in channel_pictures(library, sources, &dir, &listing) {
                     emit(Event::Note { id: id.clone(), text });
@@ -700,7 +724,7 @@ fn bundle(
     let target = chapters::target_ext(&ext, s.container);
     let cplan = chapters::Plan { ext: target, chapters, subtitles: s.embed_subtitles, metadata: s.embed_metadata };
     let what: Vec<&str> = [
-        (s.embed_subtitles && !entry.subtitles.is_empty(), "subtitles"),
+        (s.embed_subtitles && entry.subtitles.iter().any(|t| t.lang != "live_chat"), "subtitles"),
         (s.embed_metadata, "title, tags, cover"),
         (cplan.chapters.len() > 1, "chapters"),
     ]
@@ -751,6 +775,25 @@ fn bundle(
     }
 }
 
+/// The subtitles put inside a file yt-dlp made (MP4: tubekeep's one pass is for MKV). A note on failure only.
+fn embed_subtitles(library: &Library, entry: &Entry, id: &VideoId, emit: &mut dyn FnMut(Event)) {
+    emit(Event::Stage {
+        id: id.clone(),
+        stage: Stage::Files,
+        detail: "Putting the subtitles into the file (the whole file is rewritten)…".into(),
+    });
+    if let Err(e) = library.embed_subtitles(entry) {
+        // The sidecars hold the same subtitles: worth a note, never a failed download.
+        emit(Event::Note { id: id.clone(), text: format!("subtitles not embedded: {e}") });
+    }
+}
+
+/// Whether [`comments_for`] would ask YouTube for this video (filed, without comments, comments wanted).
+pub fn comments_wanted(store: &Store, library: &Library, config: &Config, id: &VideoId) -> bool {
+    config.settings.comments.max > 0
+        && matches!(store.location(id), Ok(Some((dir, stem))) if library.read_one(&dir, &stem).is_ok_and(|(e, _)| !e.has_comments))
+}
+
 /// Comments for a video already filed (Settings → Comments "after the video is filed"): asked once the downloads
 /// are done, so they never hold up the next video. Whatever happens is a note; the gap stays recorded for the
 /// refresh otherwise.
@@ -761,12 +804,12 @@ pub fn comments_for(
     config: &Config,
     id: &VideoId,
     emit: &mut dyn FnMut(Event),
-) -> Result<(), JobError> {
+) -> Result<Option<RunEnd>, JobError> {
     let s = &config.settings;
-    let Some((dir, stem)) = store.location(id)? else { return Ok(()) };
-    let Ok((entry, _)) = library.read_one(&dir, &stem) else { return Ok(()) };
+    let Some((dir, stem)) = store.location(id)? else { return Ok(None) };
+    let Ok((entry, _)) = library.read_one(&dir, &stem) else { return Ok(None) };
     if entry.has_comments || s.comments.max == 0 {
-        return Ok(());
+        return Ok(None);
     }
     emit(Event::ItemStarted { id: id.clone(), title: entry.info.title.clone() });
     emit(Event::Described { id: id.clone(), title: entry.info.title.clone(), channel: entry.info.channel_name.clone() });
@@ -793,9 +836,16 @@ pub fn comments_for(
                 Err(e) => emit(Event::Note { id: id.clone(), text: format!("comments not saved: {e}") }),
             }
         }
-        Err(e) => emit(Event::Note { id: id.clone(), text: format!("comments not read ({e}); a later refresh brings them") }),
+        Err(e) => {
+            emit(Event::Note { id: id.clone(), text: format!("comments not read ({e}); a later refresh brings them") });
+            // YouTube pushing back (a rate limit, its bot check) or a setup problem ends the comments, as it would a
+            // run: asking again for the next video would only make it worse.
+            if let Verdict::Stop(end) | Verdict::WaitAndStop { end, .. } = decide(&e, 0, unix_now(), config.max_attempts) {
+                return Ok(Some(end));
+            }
+        }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Runs the download of `plan` into `work`, reporting progress. A caption file refused (YouTube rate-limits those
@@ -812,6 +862,14 @@ fn fetch_media(
     let done = {
         let mut last = std::time::Instant::now() - Duration::from_secs(1);
         let mut on_progress = |p: Progress| {
+            if p.status == tubekeep_ytdlp::SLEEPING {
+                let why = match p.note.as_deref() {
+                    Some(n) if n.contains("required by the site") => "YouTube asks for a wait before the stream".to_owned(),
+                    _ => "the pause between two subtitle files, so YouTube is not hurried".to_owned(),
+                };
+                emit(Event::Wait { id: id.clone(), seconds: p.eta_seconds.unwrap_or(0) as f64, why });
+                return;
+            }
             if let Some(step) = p.step_text() {
                 if p.status == "started" {
                     emit(Event::Stage { id: id.clone(), stage: Stage::Files, detail: format!("{step}…") });
@@ -890,13 +948,19 @@ fn replace_one(
     if let Err(e) = fetch_media(sources, &mut plan, &work, stop, id, emit) {
         return Ok(Err((decide(&e, item.attempts, unix_now(), config.max_attempts), e.to_string())));
     }
+    // The segments already stored (File updates makes its chapters from the same ones): nothing new is asked.
+    let stored = store.sponsorblock_get(id).ok().flatten().and_then(|(_, json)| serde_json::from_str::<Vec<Segment>>(&json).ok());
+    let segments = stored.map(Ok);
     emit(Event::Stage { id: id.clone(), stage: Stage::Files, detail: "putting the new file in place of the old one".into() });
     let next = match library.replace_media(&entry, &work) {
         Ok(e) => e,
         Err(e) => return Ok(Err((files_verdict(&e), e.to_string()))),
     };
-    let segments = config.community.then(|| sources.sponsorblock(id));
-    let next = bundle(library, &next, &probe.json, segments.as_ref(), &plan, stop, id, emit).unwrap_or(next);
+    let bundled = bundle(library, &next, &probe.json, segments.as_ref(), &plan, stop, id, emit);
+    if bundled.is_none() && !plan.bundles() && config.settings.embed_subtitles && !plan.audio_only {
+        embed_subtitles(library, &next, id, emit);
+    }
+    let next = bundled.unwrap_or(next);
     let _ = std::fs::remove_dir_all(&work);
     let path = next.media_rel_path().unwrap_or_default();
     emit(Event::Stage { id: id.clone(), stage: Stage::Index, detail: path.clone() });

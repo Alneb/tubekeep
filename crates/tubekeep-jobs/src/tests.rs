@@ -154,6 +154,7 @@ impl Sources for Fake {
             filename: None,
             stream: None,
             postprocessor: None,
+            note: None,
         });
         std::fs::remove_file(work.join(format!("{id}.f137.mp4.part"))).map_err(|e| YtError::Io(e.to_string()))?;
         w("mkv", b"video")?;
@@ -169,6 +170,7 @@ impl Sources for Fake {
             filename: None,
             stream: None,
             postprocessor: None,
+            note: None,
         });
         Ok(())
     }
@@ -437,10 +439,17 @@ fn comments_after_filing_come_in_a_call_of_their_own_and_never_fail_the_video() 
     assert!(fake.comment_caps.borrow().is_empty(), "the downloads do not wait for comments");
     // Once the runner is idle (the server's worker), each filed video gets its own comment call.
     let store = w.store();
-    for id in [A, B] {
-        comments_for(&store, &Library::new(&w.root), &fake, &w.config, &vid(id), &mut |e| events.push(e)).expect("comments");
-    }
+    let ends: Vec<Option<RunEnd>> = [A, B]
+        .iter()
+        .map(|id| comments_for(&store, &Library::new(&w.root), &fake, &w.config, &vid(id), &mut |e| events.push(e)).expect("comments"))
+        .collect();
     assert_eq!(*fake.comment_caps.borrow(), [Some(1000), Some(1000)], "one comment call per filed video");
+    assert_eq!(ends[0], None);
+    assert!(
+        matches!(ends[1], Some(RunEnd::BackOff { .. })),
+        "YouTube's bot check ends the comments with a hold-off, as it would a run: {:?}",
+        ends[1]
+    );
     assert!(store.video(&vid(A)).expect("v").expect("row").has_comments, "A got its comments");
     assert!(!store.video(&vid(B)).expect("v").expect("row").has_comments);
     assert!(events.iter().any(|e| matches!(e, Event::Note { id, text } if id.as_str() == B && text.starts_with("comments not read"))));

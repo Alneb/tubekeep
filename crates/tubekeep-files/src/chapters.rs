@@ -137,6 +137,9 @@ pub struct Probe {
     /// Cover pictures stored as a video stream (MP4's way).
     pub pictures: usize,
     pub duration: f64,
+    /// The longest video or audio stream (a subtitle cue timed past the end makes the container longer), when
+    /// the file says; else [`duration`](Self::duration).
+    pub av_duration: f64,
     pub chapters: usize,
     /// The file has a title tag (the metadata went in).
     pub titled: bool,
@@ -145,7 +148,12 @@ pub struct Probe {
 /// Reads a file's streams, length, chapters and tags with ffprobe.
 pub fn probe(path: &Path) -> Result<Probe, String> {
     let out = Command::new("ffprobe")
-        .args(["-v", "error", "-show_entries", "stream=codec_type:stream_disposition=attached_pic:format=duration:format_tags=title"])
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,duration:stream_disposition=attached_pic:stream_tags=DURATION:format=duration:format_tags=title",
+        ])
         .args(["-show_chapters", "-of", "json"])
         .arg(path)
         .output()
@@ -159,16 +167,37 @@ pub fn probe(path: &Path) -> Result<Probe, String> {
         let pic = st.pointer("/disposition/attached_pic").and_then(serde_json::Value::as_i64) == Some(1);
         match st.get("codec_type").and_then(serde_json::Value::as_str).unwrap_or("") {
             "video" if pic => p.pictures += 1,
-            "video" | "audio" => p.av += 1,
+            "video" | "audio" => {
+                p.av += 1;
+                // MP4 gives the stream's duration; Matroska a DURATION tag ("00:12:50.441000000").
+                let d = st
+                    .get("duration")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|d| d.parse::<f64>().ok())
+                    .or_else(|| st.pointer("/tags/DURATION").and_then(serde_json::Value::as_str).and_then(hms_seconds));
+                p.av_duration = p.av_duration.max(d.unwrap_or(0.0));
+            }
             "subtitle" => p.subtitles += 1,
             "attachment" => p.attachments += 1,
             _ => {}
         }
     }
     p.duration = v.pointer("/format/duration").and_then(serde_json::Value::as_str).and_then(|d| d.parse().ok()).unwrap_or(0.0);
+    if p.av_duration <= 0.0 {
+        p.av_duration = p.duration;
+    }
     p.chapters = v.get("chapters").and_then(serde_json::Value::as_array).map_or(0, Vec::len);
     p.titled = v.pointer("/format/tags/title").is_some() || v.pointer("/format/tags/TITLE").is_some();
     Ok(p)
+}
+
+/// `HH:MM:SS.fraction` → seconds.
+fn hms_seconds(t: &str) -> Option<f64> {
+    let mut parts = t.trim().split(':').rev();
+    let s: f64 = parts.next()?.parse().ok()?;
+    let m: f64 = parts.next().map_or(Ok(0.0), str::parse).ok()?;
+    let h: f64 = parts.next().map_or(Ok(0.0), str::parse).ok()?;
+    Some(h * 3600.0 + m * 60.0 + s)
 }
 
 /// Bytes free on the file system holding `dir` (`df`, which every image has).
@@ -360,7 +389,16 @@ impl Library {
         }
         let before = probe(&media)?;
         let mkv = out_ext == "mkv";
-        let subs = if plan.subtitles { subtitle_inputs(entry, &dir, out_ext) } else { Vec::new() };
+        let subs = if plan.subtitles {
+            // Sidecars whose cues ran together are repaired first (here, where the file is rewritten anyway).
+            for t in entry.subtitles.iter() {
+                let sidecar = if out_ext == "webm" { "vtt" } else { "srt" };
+                crate::repair_sidecar(&dir.join(format!("{stem}.{}.{sidecar}", t.label())));
+            }
+            subtitle_inputs(entry, &dir, out_ext)
+        } else {
+            Vec::new()
+        };
         let cover = dir.join(format!("{stem}{}", crate::names::THUMB_SUFFIX));
         let info_zst = dir.join(format!("{stem}.info.json.zst"));
         // A cover picture is never copied as a stream (ffmpeg would make a copied cover a second video track in an
@@ -465,13 +503,13 @@ impl Library {
             let want_chapters = plan.chapters.len();
             if after.av != before.av
                 || after.pictures < pictures_kept
-                || !same_length(before.duration, after.duration)
+                || !same_length(before.av_duration, after.av_duration)
                 || after.subtitles != want_subs
                 || (want_chapters > 1 && after.chapters != want_chapters)
             {
                 return Err(format!(
                     "the copy is not what was asked ({} video/audio streams, {:.1} s, {} subtitles, {} chapters; wanted {}, {:.1} s, {want_subs}, {want_chapters}); original kept",
-                    after.av, after.duration, after.subtitles, after.chapters, before.av, before.duration
+                    after.av, after.av_duration, after.subtitles, after.chapters, before.av, before.av_duration
                 ));
             }
             if let Ok(m) = original.modified() {
@@ -520,6 +558,13 @@ fn same_length(before: f64, after: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_durations_in_matroska_tags() {
+        assert_eq!(hms_seconds("00:12:50.441000000"), Some(770.441));
+        assert_eq!(hms_seconds("01:00:00.5"), Some(3600.5));
+        assert_eq!(hms_seconds("nonsense"), None);
+    }
 
     #[test]
     fn a_copy_may_come_out_a_little_longer_never_shorter() {

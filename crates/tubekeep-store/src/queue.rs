@@ -179,12 +179,20 @@ impl Store {
     /// ignored items are skipped (TA's rule: an error waits for a human "retry"), and so are items still
     /// waiting after a transient error.
     pub fn queue_next(&self, now: i64) -> Result<Option<QueueItem>, StoreError> {
+        self.queue_next_in(now, false)
+    }
+
+    /// [`queue_next`](Self::queue_next), the newest added first when `newest_first`.
+    pub fn queue_next_in(&self, now: i64, newest_first: bool) -> Result<Option<QueueItem>, StoreError> {
         let id: Option<String> = self
             .db
             .query_row(
-                "SELECT video_id FROM queue
-                 WHERE state IN ('priority', 'pending') AND (retry_at IS NULL OR retry_at <= ?1)
-                 ORDER BY state = 'priority' DESC, added_at, video_id LIMIT 1",
+                &format!(
+                    "SELECT video_id FROM queue
+                     WHERE state IN ('priority', 'pending') AND (retry_at IS NULL OR retry_at <= ?1)
+                     ORDER BY {} LIMIT 1",
+                    order(newest_first)
+                ),
                 [now],
                 |r| r.get(0),
             )
@@ -199,9 +207,22 @@ impl Store {
         Ok(self.queue_where("WHERE video_id = ?1", params![id.as_str()])?.into_iter().next())
     }
 
-    /// Every item, in download order.
+    /// Every item, in download order (oldest added first).
     pub fn queue_list(&self) -> Result<Vec<QueueItem>, StoreError> {
         self.queue_where("", [])
+    }
+
+    /// Every item in download order, the newest added first when `newest_first`.
+    pub fn queue_list_in(&self, newest_first: bool) -> Result<Vec<QueueItem>, StoreError> {
+        let mut items = self.queue_list()?;
+        if newest_first {
+            // Priority first either way; within each, the newest added first (the SQL order, reversed per group).
+            items.sort_by(|a, b| {
+                let p = |i: &QueueItem| i.state == (QueueState::Pending { priority: true });
+                p(b).cmp(&p(a)).then_with(|| b.added_at.cmp(&a.added_at)).then_with(|| a.id.as_str().cmp(b.id.as_str()))
+            });
+        }
+        Ok(items)
     }
 
     /// How many items a run could still download now or later (pending, including the waiting ones).
@@ -251,4 +272,9 @@ impl Store {
         })
         .collect()
     }
+}
+
+/// The download order: "next" items first, then by when they were added.
+fn order(newest_first: bool) -> &'static str {
+    if newest_first { "state = 'priority' DESC, added_at DESC, video_id" } else { "state = 'priority' DESC, added_at, video_id" }
 }

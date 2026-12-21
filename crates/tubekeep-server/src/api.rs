@@ -815,7 +815,13 @@ impl From<QueueItem> for QueueOut {
 }
 
 async fn queue(State(app): State<Arc<App>>, _: User) -> Result<Json<Vec<QueueOut>>, ApiError> {
-    Ok(Json(app.db(|s| s.queue_list()).await?.into_iter().map(QueueOut::from).collect()))
+    let lib = Arc::clone(&app);
+    let newest_first = tokio::task::spawn_blocking(move || lib.library.load_settings().map(|s| s.downloads.queue_newest_first))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(false);
+    Ok(Json(app.db(move |s| s.queue_list_in(newest_first)).await?.into_iter().map(QueueOut::from).collect()))
 }
 
 #[derive(Deserialize)]

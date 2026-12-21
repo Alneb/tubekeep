@@ -699,6 +699,7 @@ impl Library {
         let tracks: Vec<(&SubtitleFile, PathBuf)> = tracks
             .into_iter()
             .map(|t| (t, dir.join(format!("{}.{}.{sidecar}", entry.stem, t.label()))))
+            .inspect(|(_, p)| repair_sidecar(p))
             .filter(|(_, p)| p.is_file() && embeddable(p))
             .collect();
         if tracks.is_empty() {
@@ -803,14 +804,6 @@ const MAX_CUE_BYTES: usize = 4096;
 /// Whether a subtitle sidecar can go inside the media file: no cue over [`MAX_CUE_BYTES`]. A track that is one
 /// cue holding a whole video's text (YouTube's machine translation does this now and then) stays a sidecar only.
 pub(crate) fn embeddable(p: &std::path::Path) -> bool {
-    // An SRT from before its writer escaped `-->` is repaired first (a timing line inside a cue).
-    if p.extension().is_some_and(|e| e == "srt")
-        && let Ok(text) = fs::read_to_string(p)
-        && let Some(fixed) = subs::repair_srt(&text)
-        && write_atomic(p, fixed.as_bytes()).is_ok()
-    {
-        eprintln!("[files] {}: a timing line inside a cue made plain text", p.display());
-    }
     let Ok(b) = fs::read(p) else { return false };
     let t = String::from_utf8_lossy(&b).replace("\r\n", "\n");
     t.split("\n\n").all(|cue| cue.len() <= MAX_CUE_BYTES)
@@ -828,6 +821,18 @@ pub(crate) fn sub_converts(p: &std::path::Path, codec: &str) -> bool {
     sub_input(&mut c, p);
     c.args(["-map", "0:s", "-c:s", codec, "-f", format]).arg(if cfg!(windows) { "NUL" } else { "/dev/null" });
     c.output().is_ok_and(|o| o.status.success())
+}
+
+/// Repairs an SRT sidecar whose cues ran together (an import), before it goes into a media file: ffmpeg would read
+/// it wrong ([`subs::repair_srt`]). Only where a file is actually rewritten: a check must not change files.
+pub(crate) fn repair_sidecar(p: &std::path::Path) {
+    if p.extension().is_some_and(|e| e == "srt")
+        && let Ok(text) = fs::read_to_string(p)
+        && let Some(fixed) = subs::repair_srt(&text)
+        && write_atomic(p, fixed.as_bytes()).is_ok()
+    {
+        eprintln!("[files] {}: cues that ran together split again", p.display());
+    }
 }
 
 /// `-i <subtitle file>` for ffmpeg, which refuses a text track that is not UTF-8 ("Invalid UTF-8 in decoded

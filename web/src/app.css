@@ -397,6 +397,12 @@ textarea.tk-input { height: auto; padding: .5rem .7rem; resize: vertical; width:
 .tk-steps li { padding: .1rem .5rem; border-radius: 999px; background: var(--bg-alt); color: var(--txt-faint); }
 .tk-steps li.done { color: var(--txt-dim); }
 .tk-steps li.done::before { content: "✓ "; }
+/* How long each step of the current video has taken: the step name, its time; the running one stands out. */
+.tk-step-times { list-style: none; margin: .35rem 0; padding: 0; display: grid; grid-template-columns: minmax(0, max-content) max-content; column-gap: 1rem; font-size: .75rem; color: var(--txt-dim); }
+.tk-step-times li { display: contents; }
+.tk-step-times li > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-step-times li > span:last-child { text-align: right; }
+.tk-step-times li.on { color: var(--txt); font-weight: 600; }
 .tk-steps li.on { background: var(--accent); color: #fff; }
 .tk-note { color: var(--txt-dim); }
 .tk-recent { margin-top: .8rem; }

@@ -323,6 +323,9 @@ pub struct DownloadSettings {
     /// `--embed-metadata --embed-thumbnail`), and in an MKV the whole info.json as an attachment
     /// (`--embed-info-json`), for players and tools given only the file. The sidecars stay the source.
     pub embed_metadata: bool,
+    /// New videos go to the top of the queue and are downloaded first (newest added first); off: to the end, in the
+    /// order they came (TubeArchivist's). Videos made "next" come first either way.
+    pub queue_newest_first: bool,
     /// Which other-language audio tracks (dubs) to keep next to the original one.
     pub dubs: Dubs,
     /// Only dubs in these languages (`es`, `pt-BR`; a bare language matches its regions too). Empty: every language.
@@ -384,6 +387,7 @@ impl Default for DownloadSettings {
             container: Container::Mkv,
             embed_subtitles: false,
             embed_metadata: false,
+            queue_newest_first: false,
             dubs: Dubs::Off,
             dub_langs: Vec::new(),
             comments: CommentLimits::default(),

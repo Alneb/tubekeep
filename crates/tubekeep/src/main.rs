@@ -1055,6 +1055,7 @@ fn printer() -> impl FnMut(Event) {
             Event::ItemWaiting { until, error, .. } => eprintln!("  [later] {error} — tried again after {}", when(until)),
             Event::ItemFailed { error, .. } => eprintln!("  [failed] {error} — `tubekeep queue` lists it; it waits for a retry"),
             Event::Pause { seconds } => eprintln!("[pause] {seconds:.1} s before the next request to YouTube"),
+            Event::Wait { seconds, why, .. } => eprintln!("  [wait] {seconds:.0} s: {why}"),
             Event::RefreshReport { report } => {
                 if let Some(end) = &report.end {
                     eprintln!(

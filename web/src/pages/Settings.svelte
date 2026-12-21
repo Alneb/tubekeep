@@ -601,6 +601,11 @@
           <option value="audio">Only the audio</option>
         </select></div>
     {/if}
+    <div class="tk-setting"><span>New videos in the queue<span class="tk-sub">Where a newly added video goes, and so when it is downloaded; videos made "next" come first either way</span></span>
+      <select class="tk-input" value={lib.downloads.queue_newest_first ? "top" : "end"} onchange={(e) => (lib.downloads.queue_newest_first = e.currentTarget.value === "top")} data-testid="queue-order">
+        <option value="end">At the end (oldest first)</option>
+        <option value="top">At the top (newest first)</option>
+      </select></div>
     <div class="tk-setting"><span>Pause between requests<span class="tk-sub">Seconds, ±50 %: between two videos and two channel listings</span></span>
       <input class="tk-input tk-num" type="number" min="0" max="3600" value={lib.downloads.pause_seconds} oninput={(e) => (lib.downloads.pause_seconds = +e.currentTarget.value)} /></div>
     <div class="tk-setting"><span>Speed limit<span class="tk-sub">KiB/s; empty: none</span></span>

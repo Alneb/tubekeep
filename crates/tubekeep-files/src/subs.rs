@@ -73,11 +73,16 @@ fn parse_vtt(text: &str) -> Vec<Cue> {
         };
         let mut body = Vec::new();
         while let Some(l) = lines.peek() {
-            if l.trim().is_empty() {
+            // A blank line ends the cue; so does the next cue's timing line when the two ran together.
+            if l.trim().is_empty() || timing(l).is_some() {
                 break;
             }
             body.push(strip_tags(l));
             lines.next();
+        }
+        // The next cue's number, when the cues ran together.
+        if lines.peek().is_some_and(|l| timing(l).is_some()) && body.last().is_some_and(|l| l.trim().chars().all(|c| c.is_ascii_digit())) {
+            body.pop();
         }
         let body: Vec<String> = body.into_iter().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect();
         if !body.is_empty() {
@@ -144,32 +149,52 @@ fn tidy(mut cues: Vec<Cue>) -> Vec<Cue> {
     out
 }
 
-/// An SRT written before [`to_srt`] escaped `-->`: every `-->` after a cue's own timing line becomes `→`. `None`
-/// when there is nothing to change.
+/// A timing line (`00:00:01,000 --> 00:00:02,000`, SRT's comma or VTT's dot): its start and end in ms.
+fn timing(line: &str) -> Option<(u64, u64)> {
+    let (a, b) = line.split_once("-->")?;
+    let t = |x: &str| vtt_time(&x.trim().split(' ').next().unwrap_or("").replace(',', "."));
+    Some((t(a)?, t(b)?))
+}
+
+/// Repairs an SRT whose cues ran together (no blank line between them, as some imported tracks have): every timing
+/// line starts a cue of its own (the cue number before it is dropped), cues that end before they start are left
+/// out, and the cues are numbered again. ffmpeg read such a file as one cue holding the next ones' timing lines, and
+/// a cue ending before its start as 49 days long. `None` when the file is fine as it is.
 pub fn repair_srt(text: &str) -> Option<String> {
     let text = text.replace("\r\n", "\n");
-    let mut changed = false;
-    let blocks: Vec<String> = text
-        .split("\n\n")
-        .map(|b| {
-            let mut timing_seen = false;
-            b.lines()
-                .map(|l| {
-                    if l.contains("-->") {
-                        if !timing_seen {
-                            timing_seen = true;
-                            return l.to_owned();
-                        }
-                        changed = true;
-                        return l.replace("-->", "→");
-                    }
-                    l.to_owned()
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .collect();
-    changed.then(|| blocks.join("\n\n"))
+    let mut cues: Vec<Cue> = Vec::new();
+    let mut body: Vec<&str> = Vec::new();
+    let mut current: Option<(u64, u64)> = None;
+    let mut broken = false;
+    let flush = |current: Option<(u64, u64)>, body: &mut Vec<&str>, cues: &mut Vec<Cue>| {
+        while body.last().is_some_and(|l| l.trim().is_empty()) {
+            body.pop();
+        }
+        if let Some((start_ms, end_ms)) = current {
+            cues.push(Cue { start_ms, end_ms, text: body.join("\n") });
+        }
+        body.clear();
+    };
+    for line in text.lines() {
+        if let Some(t) = timing(line) {
+            // The cue number that belongs to this timing line.
+            if body.last().is_some_and(|l| !l.trim().is_empty() && l.trim().chars().all(|c| c.is_ascii_digit())) {
+                body.pop();
+            }
+            // No blank line before it: the cue before ran into this one.
+            if current.is_some() && body.last().is_some_and(|l| !l.trim().is_empty()) {
+                broken = true;
+            }
+            flush(current, &mut body, &mut cues);
+            current = Some(t);
+            continue;
+        }
+        body.push(line);
+    }
+    flush(current, &mut body, &mut cues);
+    let before = cues.len();
+    cues.retain(|c| c.end_ms > c.start_ms && !c.text.trim().is_empty());
+    (broken || cues.len() != before).then(|| to_srt(&cues))
 }
 
 fn stamp(ms: u64, sep: char) -> String {
@@ -237,17 +262,23 @@ all right so\nhere<00:00:03.000><c> we</c><c> are</c>\n";
     }
 
     #[test]
-    fn an_arrow_inside_a_cue_is_not_a_timing_line() {
-        let cues = vec![Cue { start_ms: 1000, end_ms: 2000, text: "subtle.\n680\n00:40:00,420 --> 00:39:41,700\n.".into() }];
-        let srt = to_srt(&cues);
-        assert_eq!(srt.matches("-->").count(), 1, "{srt}");
-        // A file written before the fix (the 3Blue1Brown one) is repaired; a good one is left alone.
-        let old = "679\n00:39:40,640 --> 00:39:41,700\nIt's actually very subtle.\n680\n00:40:00,420 --> 00:39:41,700\n.\n\n";
+    fn cues_that_ran_together_are_split_again() {
+        let cues = vec![Cue { start_ms: 1000, end_ms: 2000, text: "a --> b".into() }];
+        assert_eq!(to_srt(&cues).matches("-->").count(), 1, "an arrow in the text is not a timing line");
+        // The 3Blue1Brown tracks from the import: the next cues inside one, the last one ending before its start.
+        let old = "305\n00:16:32,820 --> 00:16:35,940\nNo debería\n309\n00:16:35,940 --> 00:16:37,000\nsiguiente\n\n\
+                   679\n00:39:40,640 --> 00:39:41,700\nIt's subtle.\n680\n00:40:00,420 --> 00:39:41,700\n.\n\n";
         let fixed = repair_srt(old).expect("changed");
-        assert_eq!(fixed.matches("-->").count(), 1);
-        assert!(fixed.contains("00:40:00,420 → 00:39:41,700"));
-        assert_eq!(repair_srt(&fixed), None);
-        assert_eq!(repair_srt(&srt), None);
+        assert_eq!(
+            fixed,
+            "1\n00:16:32,820 --> 00:16:35,940\nNo debería\n\n2\n00:16:35,940 --> 00:16:37,000\nsiguiente\n\n\
+             3\n00:39:40,640 --> 00:39:41,700\nIt's subtle.\n\n"
+        );
+        assert_eq!(repair_srt(&fixed), None, "a good file is left alone");
+        // The VTT reader splits them the same way.
+        let vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\none\n2\n00:00:02.000 --> 00:00:03.000\ntwo\n";
+        let c = parse(SourceFormat::Vtt, vtt).expect("parse");
+        assert_eq!(c.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["one", "two"]);
     }
 
     #[test]

@@ -66,6 +66,20 @@ fn queue_order_failures_and_force() {
     s.queue_put(&item("ccccccccccc", QueueState::Pending { priority: true }, "3"), false).expect("put");
     s.queue_put(&item("ddddddddddd", QueueState::Ignored, "0"), false).expect("put");
     assert_eq!(s.queue_next(0).expect("next").map(|i| i.id), Some(vid("ccccccccccc")), "priority first");
+    // New videos at the top: still "next" first, then the newest added; the list shows the same order.
+    s.queue_put(&item("eeeeeeeeeee", QueueState::Pending { priority: true }, "0"), false).expect("put");
+    let ids = |v: Vec<QueueItem>| v.into_iter().map(|i| i.id.as_str().chars().next().unwrap_or('?')).collect::<String>();
+    assert_eq!(ids(s.queue_list_in(true).expect("list")), "cebad", "next first, then newest first");
+    assert_eq!(ids(s.queue_list_in(false).expect("list")), "ecdab", "next first, then oldest first");
+    assert_eq!(s.queue_next_in(0, true).expect("next").map(|i| i.id), Some(vid("ccccccccccc")));
+    s.queue_remove(&vid("eeeeeeeeeee")).expect("remove");
+    s.queue_put(&item("fffffffffff", QueueState::Pending { priority: false }, "4"), false).expect("put");
+    assert_eq!(s.queue_next_in(0, true).expect("next").map(|i| i.id), Some(vid("ccccccccccc")));
+    s.queue_set_state(&vid("ccccccccccc"), &QueueState::Pending { priority: false }).expect("unprioritise");
+    assert_eq!(s.queue_next_in(0, true).expect("next").map(|i| i.id), Some(vid("fffffffffff")), "the newest added");
+    assert_eq!(s.queue_next_in(0, false).expect("next").map(|i| i.id), Some(vid("aaaaaaaaaaa")), "the oldest added");
+    s.queue_remove(&vid("fffffffffff")).expect("remove");
+    s.queue_set_state(&vid("ccccccccccc"), &QueueState::Pending { priority: true }).expect("prioritise");
     s.queue_set_state(&vid("ccccccccccc"), &QueueState::Failed { message: "bot check".into() }).expect("fail");
     assert_eq!(s.queue_next(0).expect("next").map(|i| i.id), Some(vid("aaaaaaaaaaa")), "failed skipped, then oldest");
     let failed = s.queue_get(&vid("ccccccccccc")).expect("get").expect("item");

@@ -231,7 +231,27 @@ test("the current download in words, and progress events applied at once", async
     assert.equal(st.current.title, "Real title");
     apply(st, { event: "note", id: "a", text: "n" });
     assert.deepEqual(st.current.notes, ["n"]);
+    assert.equal(apply(st, { event: "wait", id: "a", seconds: 15, why: "the pause between two subtitle files" }), true);
+    assert.ok(st.current.wait_until > Date.now() / 1000 + 14 && st.current.wait_why.startsWith("the pause"));
+    apply(st, { event: "stage", id: "a", stage: "probe", detail: "reading the metadata" });
+    assert.equal(st.current.steps.length, 1, "each stage is a step");
   }
+  const { stepTimes, stepsText } = await import("../src/lib/progress.js");
+  const steps = [
+    { stage: "probe", detail: "reading the metadata", at: 100 },
+    { stage: "probe", detail: "“T” — C · subtitles: en", at: 104 },
+    { stage: "download", detail: "into /work", at: 105 },
+    { stage: "files", detail: "Putting the video and audio together (no re-encoding)…", at: 235 },
+    { stage: "files", detail: "moving into the library, writing sidecars", at: 255 },
+    { stage: "files", detail: "Putting the subtitles, title, tags, cover into the file (one pass: the whole file is written once)…", at: 256 },
+    { stage: "index", detail: "x", at: 301 },
+  ];
+  assert.deepEqual(stepTimes(steps, 302).map((s) => [s.name, s.seconds]), [
+    ["Reading", 5], ["Downloading", 130], ["Putting the video and audio together", 20], ["Into the library", 1],
+    ["Putting the subtitles, title, tags, cover into the file", 45], ["Indexing", 1],
+  ]);
+  assert.equal(stepsText(steps.slice(0, 3), 110), "Reading 0:05 · Downloading 0:05");
+  assert.equal(stepsText([], 1), "");
 });
 
 test("a SponsorBlock change in the history reads as words", () => {

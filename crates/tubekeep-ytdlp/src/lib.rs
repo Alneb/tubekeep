@@ -601,7 +601,12 @@ pub struct Progress {
     pub stream: Option<Stream>,
     /// A step after the download (`Merger`, `FFmpegEmbedSubtitle`, …) with `status` started/finished.
     pub postprocessor: Option<String>,
+    /// With [`SLEEPING`]: why yt-dlp waits (its own spacing, or "as required by the site").
+    pub note: Option<String>,
 }
+
+/// [`Progress::status`] of yt-dlp's "Sleeping N seconds" line: `eta_seconds` says how long.
+pub const SLEEPING: &str = "sleeping";
 
 /// Which piece of a download a progress report is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -653,6 +658,27 @@ impl Progress {
             filename: v.get("filename").and_then(Value::as_str).map(str::to_owned),
             stream,
             postprocessor: v.get("postprocessor").and_then(Value::as_str).filter(|p| !p.is_empty() && *p != "NA").map(str::to_owned),
+            note: None,
+        })
+    }
+
+    /// yt-dlp's `[download] Sleeping 15.00 seconds ...` (its spacing between subtitle files or downloads) or
+    /// `... as required by the site...` (YouTube asked it to wait): a [`SLEEPING`] report; `None` for any other line.
+    pub fn parse_sleep(line: &str) -> Option<Progress> {
+        let rest = line.split_once("[download] Sleeping ")?.1;
+        let (secs, after) = rest.split_once(" seconds")?;
+        let secs: f64 = secs.trim().parse().ok()?;
+        let why = after.trim().trim_end_matches('.').trim();
+        Some(Progress {
+            status: SLEEPING.into(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            speed: None,
+            eta_seconds: Some(secs.ceil().max(0.0) as u64),
+            filename: None,
+            stream: None,
+            postprocessor: None,
+            note: (!why.is_empty()).then(|| why.to_owned()),
         })
     }
 
@@ -753,6 +779,7 @@ impl StepWatch {
             filename: None,
             stream: None,
             postprocessor: Some(pp.clone()),
+            note: None,
         })
     }
 }
@@ -917,7 +944,7 @@ impl YtDlp {
         let (tx, rx) = mpsc::channel();
         let out_thread = std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Some(p) = Progress::parse_line(&line)
+                if let Some(p) = Progress::parse_line(&line).or_else(|| Progress::parse_sleep(&line))
                     && tx.send(p).is_err()
                 {
                     break;
@@ -1057,6 +1084,15 @@ mod tests {
                 .any(|x| x == r#"postprocess:tkprog [{"status":"%(progress.status)s","postprocessor":"%(progress.postprocessor)s"},{}]"#),
             "{a:?}"
         );
+    }
+
+    #[test]
+    fn sleep_lines() {
+        let p = Progress::parse_sleep("[download] Sleeping 15.00 seconds ...").expect("sleep");
+        assert_eq!((p.status.as_str(), p.eta_seconds, p.note), (SLEEPING, Some(15), None));
+        let p = Progress::parse_sleep("[download] Sleeping 4.20 seconds as required by the site...").expect("site");
+        assert_eq!((p.eta_seconds, p.note.as_deref()), (Some(5), Some("as required by the site")));
+        assert_eq!(Progress::parse_sleep("[download] Destination: x.vtt"), None);
     }
 
     #[test]
