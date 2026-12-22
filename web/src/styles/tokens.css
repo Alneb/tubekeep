@@ -13,7 +13,7 @@
 
   /* The size of everything: vite.config.js turns every "38px" of the styles into 38 times this. A little smaller
      where there is a mouse; full size for fingers. */
-  --u: .86PX;
+  --u: .93PX;
 
   --gap: 10px;
   --pad: 28px; /* from the page's edge to what is on it */

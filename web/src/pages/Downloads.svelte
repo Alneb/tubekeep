@@ -84,7 +84,9 @@
   const runningText = { download: "Downloading", refresh: "Refreshing", scan: "Scanning subscriptions", comments: "Reading comments of new videos" };
 
   // The queue as cards with YouTube's picture (fetched by the server), filtered by state, a page at a time.
-  let filter = $state("pending"); // what is still to come, first
+  // What is still to come, first; when only failed ones are left, those: the number in the menu counts them.
+  let chosen = $state(null);
+  const filter = $derived(chosen ?? (counts.pending || !counts.failed ? "pending" : "failed"));
   let grid = $state(localStorage.getItem("tubekeep-queue-view") === "grid");
   const PAGE = 60;
   let shown = $state(PAGE);
@@ -257,7 +259,7 @@
   <div class="tk-chips" role="tablist">
     {#each FILTERS as [f, name]}
       {@const n = f === "all" ? queue.length : (counts[f] ?? 0)}
-      {#if f === "all" || f === filter || n}<button class="tk-chip" role="tab" aria-selected={filter === f} class:on={filter === f} onclick={() => { filter = f; shown = PAGE; }}>{name}<span class="n">{n}</span></button>{/if}
+      {#if f === "all" || f === filter || n}<button class="tk-chip" role="tab" aria-selected={filter === f} class:on={filter === f} onclick={() => { chosen = f; shown = PAGE; }}>{name}<span class="n">{n}</span></button>{/if}
     {/each}
     {#if admin && filter !== "all" && visible.length}
       <span class="tk-grow"></span>
