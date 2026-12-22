@@ -103,6 +103,7 @@ Make one in **Settings → API tokens** or with `tubekeep token add NAME LABEL`.
 | GET | `/api/v1/events` | user | server-sent events (below) |
 | GET, HEAD | `/media/{id}` | user | the video file, with Range (206, 416) |
 | GET | `/thumb/{id}` | user | `<stem>-thumb.jpg` |
+| GET | `/thumb/{id}/at/{second}` | user | the picture where a chapter starts (`start_s` rounded down), 320 wide; made from the file with ffmpeg the first time, then kept in the cache. 404 for any other second, and without a file |
 | GET | `/subs/{id}/{lang}[.auto].vtt` | user | a subtitle track as WebVTT (the `url` of each entry in `subtitles`); 404 when only the original could be kept |
 | GET | anything else | anyone | the web UI: `/assets/…` (hashed, cached a year) or `index.html` (never cached); unknown `/api/`, `/media/`, `/thumb/`, `/subs/` paths stay JSON 404s |
 
@@ -111,7 +112,8 @@ every match, not just the page.
 
 **Card** (a video in a list): `id, title, channel_id, channel_name, upload_date (YYYY-MM-DD), duration_s, kind
 (video|short|live), availability (public|unlisted|private|deleted|members_only|age_restricted|region_blocked|unknown),
-keep (archive|watch-later:N), media_url (null without a file), thumb_url`.
+keep (archive|watch-later:N), media_url (null without a file), thumb_url, bytes, height, vcodec`; the last three describe the media file and are
+null until it has been read (the background job “File details”).
 
 **Full video** = the card plus `description, tags, language, channel_handle, subtitles [{lang, auto, url}],
 has_comments, has_live_chat, added_at, availability_since, me {position_s, watched_at}, sponsorblock

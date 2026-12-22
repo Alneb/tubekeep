@@ -1,0 +1,120 @@
+/* The frame: the bar on top, the places at the side (or, by choice, in the bar), and the page as a sheet on the ground. */
+.tk-app { display: grid; grid-template: "top top" 60px "side page" minmax(0, 1fr) / 236px minmax(0, 1fr); height: 100dvh; background: var(--wall); }
+.tk-app.collapsed { grid-template-columns: 80px minmax(0, 1fr); }
+.tk-app.bar { grid-template: "top" 60px "page" minmax(0, 1fr) / minmax(0, 1fr); }
+
+.tk-top { grid-area: top; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0 12px 0 0; background: var(--wall); }
+.tk-brand { display: flex; align-items: center; gap: 4px; flex: none; width: 236px; padding-left: 13px; }
+.collapsed .tk-brand, .bar .tk-brand { width: auto; padding-right: 14px; }
+.tk-home { display: flex; align-items: center; gap: 10px; padding: 4px 6px; border-radius: 8px; color: var(--ink); font: 800 23px/1 var(--title); letter-spacing: -.03em; }
+.tk-logo { display: grid; place-items: center; width: 30px; height: 21px; border-radius: 6px; background: var(--fill); color: var(--on); }
+.tk-brand .tk-icon-btn:not(:hover) { background: none; color: var(--ink); }
+.tk-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.tk-actions .tk-btn { margin-right: 4px; }
+
+.tk-search { position: relative; display: flex; align-items: center; gap: 10px; flex: 0 1 560px; min-width: 150px; height: 40px; padding: 0 12px 0 14px; border-radius: var(--r-ctl); background: var(--hover); color: var(--soft); }
+.tk-search:focus-within { background: var(--press); }
+.tk-search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: none; outline: none; color: var(--ink); font: inherit; }
+.tk-search input::placeholder { color: var(--soft); opacity: 1; }
+.tk-kbd { padding: 0 7px; border: 1px solid var(--line); border-radius: 5px; font-size: 12.5px; font-weight: 650; }
+.tk-search:focus-within .tk-kbd { display: none; }
+.tk-suggest { position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 30; min-width: 300px; margin: 0; padding: 6px; list-style: none; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--raised); color: var(--ink); }
+.tk-suggest button { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 38px; padding: 0 12px; border: 0; border-radius: 9px; background: none; text-align: left; }
+.tk-suggest button:hover, .tk-suggest [aria-selected="true"] button { background: var(--hover); }
+.tk-suggest button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-suggest svg { color: var(--soft); }
+
+/* the places */
+.tk-nav { grid-area: side; overflow-y: auto; scrollbar-width: none; padding: 2px 12px 16px; background: var(--wall); }
+.bar .tk-nav { display: none; }
+.tk-nav :is(a, .tk-nav-more) { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 38px; padding: 0 10px; border: 0; border-radius: var(--r-ctl); background: none; color: var(--ink); font-weight: 550; text-align: left; white-space: nowrap; }
+.tk-nav :is(a, .tk-nav-more):hover { background: var(--hover); }
+.tk-nav a.on { background: var(--press); font-weight: 700; }
+.tk-nav .ico { position: relative; display: grid; flex: none; }
+.tk-nav .ico .tk-badge { top: -6px; right: -8px; }
+.tk-nav .ico .tk-badge.dot { top: -2px; right: -3px; }
+.tk-nav .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tk-nav .count { color: var(--soft); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.tk-nav h6 { margin: 18px 10px 4px; color: var(--soft); font-size: 13.5px; font-weight: 700; }
+.tk-nav hr { height: 1px; margin: 9px 10px; border: 0; background: var(--line); }
+.tk-nav-more { color: var(--soft) !important; }
+.tk-nav .short { display: none; }
+/* Collapsed: the places only, each an icon over a small label. */
+.collapsed .tk-nav { padding: 0 6px 10px; }
+.collapsed .tk-nav a { flex-direction: column; justify-content: center; gap: 4px; min-height: 58px; padding: 0 2px; font-size: 11.5px; }
+.collapsed .tk-nav :is(.label, .count, .chans, hr) { display: none; }
+.collapsed .tk-nav .short { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
+/* the places in the bar: as many as fit, the menu button has them all */
+.tk-places { display: flex; align-items: center; flex: 1 1 0; flex-wrap: wrap; gap: 0 2px; height: 36px; min-width: 0; overflow: hidden; }
+.tk-places a { display: flex; align-items: center; height: 36px; padding: 0 12px; border-radius: 18px; color: var(--soft); font-weight: 600; white-space: nowrap; }
+.tk-places a:hover { background: var(--hover); color: var(--ink); }
+.tk-places a.on { background: var(--press); color: var(--ink); font-weight: 700; }
+.bar .tk-search { flex: 0 1 250px; }
+.bar .tk-actions { margin-left: 0; }
+@media (max-width: 1560px) { .bar .tk-home .name { display: none; } }
+
+/* the page */
+.tk-main { grid-area: page; min-width: 0; margin: 0 var(--gap) var(--gap) 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; border-radius: var(--r-page); background: var(--panel); }
+.bar .tk-main { margin-left: var(--gap); }
+.tk-content { max-width: 1760px; margin: 0 auto; padding: 24px var(--pad) 40px; }
+.tk-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 40px; margin-bottom: 14px; }
+.tk-head h1 { min-width: 0; }
+.tk-head .n { margin: 0 auto 0 4px; padding-top: 8px; color: var(--soft); font-size: 14px; font-variant-numeric: tabular-nums; }
+.tk-head .end { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.tk-head .phone { display: none; }
+.tk-section { margin-bottom: 30px; }
+.tk-section-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 38px; margin-bottom: 8px; }
+.tk-section-head .n { color: var(--soft); font-size: 14px; font-variant-numeric: tabular-nums; }
+.tk-section-head .more { margin-left: auto; color: var(--accent); font-weight: 650; }
+.tk-h3 { margin: 22px 0 10px; font-size: 18px; }
+
+/* the menu slid over the page: on phones, and when the places are in the bar */
+.tk-drawer-back { position: fixed; z-index: 40; inset: 0; background: rgb(0 0 0 / .5); animation: tk-late .16s; }
+.tk-app.drawer .tk-nav { display: block; position: fixed; z-index: 41; inset: 0 auto 0 0; width: min(300px, 84vw); padding: 0 12px calc(16px + env(safe-area-inset-bottom)); animation: tk-slide .18s var(--ease); }
+.tk-nav-brand { display: none; }
+.tk-app.drawer .tk-nav-brand { display: flex; align-items: center; gap: 4px; height: 60px; margin-left: 1px; }
+.tk-app.drawer .tk-nav-brand a { width: auto; min-height: 0; padding: 4px 6px; font: 800 23px/1 var(--title); gap: 10px; }
+.tk-app.drawer .tk-nav-brand a:hover { background: none; }
+@keyframes tk-slide { from { transform: translateX(-100%); } }
+@keyframes tk-late { from { opacity: 0; } }
+
+.tk-splash { display: grid; place-items: center; height: 100dvh; color: var(--p-wall-ink); }
+.tk-splash span { animation: tk-late .3s .4s both; } /* said only when it takes a moment */
+
+/* on a phone: the page fills the screen, the main places are at the thumb */
+.tk-tabs, .tk-strip { display: none; }
+@media (max-width: 860px), (max-height: 520px) and (pointer: coarse) {
+  :root { --pad: 18px; }
+  .tk-app, .tk-app.collapsed, .tk-app.bar { grid-template: "page" minmax(0, 1fr) "strip" auto "tabs" auto / minmax(0, 1fr); }
+  .tk-top, .tk-nav { display: none; }
+  .tk-main, .bar .tk-main { margin: 0; border-radius: 0 0 var(--r-page) var(--r-page); }
+  .tk-content { padding: calc(14px + env(safe-area-inset-top)) var(--pad) 28px; }
+  h1 { font-size: 29px; }
+  .tk-head { flex-wrap: nowrap; gap: 0; margin: 0 -8px 10px 0; min-height: 44px; }
+  .tk-head.wraps { flex-wrap: wrap; row-gap: 8px; }
+  .tk-head .end { gap: 4px; }
+  .tk-head .end > .tk-btn:has(> svg) { gap: 0; width: 44px; padding: 0; background: none; color: var(--soft); font-size: 0; } /* the icon says it here */
+  .tk-head .end > .tk-btn > svg { width: 21px; height: 21px; }
+  .tk-head .end:has(.phone a[href="/problems"]) > a[href="/problems"] { display: none; }
+  .tk-head .phone { display: flex; }
+  .tk-head .n { white-space: nowrap; padding: 6px 8px 0 4px; }
+  .tk-nav a, .tk-nav .tk-nav-more { min-height: 46px !important; }
+  .tk-tabs { grid-area: tabs; display: flex; padding: 4px 8px calc(6px + env(safe-area-inset-bottom)); background: var(--wall); }
+  .tk-tabs a { flex: 1; display: grid; justify-items: center; align-content: center; gap: 3px; min-height: 52px; border-radius: 12px; color: var(--soft); font-size: 12.5px; font-weight: 550; }
+  .tk-tabs a > span:first-child { position: relative; display: grid; }
+  .tk-tabs a.on { color: var(--ink); font-weight: 750; }
+  .tk-tabs a.on svg { stroke-width: 2.4; }
+  .tk-tabs .tk-badge { top: -5px; right: -11px; }
+  .tk-tabs .tk-badge.dot { top: -2px; right: -5px; }
+  /* the video that goes on playing while one looks around */
+  .tk-strip { grid-area: strip; position: relative; display: flex; align-items: center; padding: 8px 6px 9px 12px; }
+  .tk-strip .what { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; }
+  .tk-strip img { width: 78px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; background: #000; }
+  .tk-strip .what span { min-width: 0; }
+  .tk-strip :is(b, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tk-strip small { color: var(--soft); font-size: 13px; }
+  .tk-strip .tk-icon-btn { color: var(--ink); }
+  .tk-strip .at { position: absolute; inset: auto 12px 1px; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .tk-strip .at i { display: block; height: 100%; background: var(--fill); }
+}

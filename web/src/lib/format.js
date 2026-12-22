@@ -23,6 +23,16 @@ export function ago(date) {
   return "just now";
 }
 
+/** "2024-05-03" → "3 May 2024" (in the browser's language). */
+let days;
+export function day(date) {
+  if (!date) return "";
+  const t = new Date(date.length === 10 ? date + "T00:00:00Z" : date);
+  if (Number.isNaN(+t)) return date;
+  days ??= new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  return days.format(t);
+}
+
 /** A stable hue for an avatar, from a channel id or a name. */
 export function hue(s) {
   let h = 0;

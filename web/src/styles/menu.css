@@ -1,0 +1,41 @@
+/* The app's menu (lib/Menu.svelte): a popup by its button, or a sheet from the bottom on touch screens. */
+.tk-menu-layer { position: fixed; inset: 0; width: auto; height: auto; margin: 0; padding: 0; border: 0; overflow: visible; background: none; color: var(--ink); pointer-events: none; z-index: 60; }
+.tk-menu { position: fixed; display: flex; flex-direction: column; pointer-events: auto; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--raised); font-size: 14.5px; font-weight: 500; line-height: 1.3; }
+.tk-menu-title { flex: none; display: flex; align-items: center; gap: 4px; min-height: 46px; padding: 0 18px; border-bottom: 1px solid var(--line); }
+.tk-menu-title b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-menu-title button { flex: none; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: none; }
+.tk-menu-title button:hover { background: var(--hover); }
+.tk-menu-back { margin-left: -10px; }
+.tk-menu-rows { overflow-y: auto; overscroll-behavior: contain; padding: 6px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.tk-menu-row { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 38px; padding: 4px 12px; border: 0; border-radius: 9px; background: none; color: inherit; font: inherit; text-align: left; }
+.tk-menu-row:is(button, a):hover, .tk-menu-row:focus-visible { background: var(--hover); }
+.tk-menu-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tk-menu-row:disabled { opacity: .5; cursor: default; }
+.tk-menu-row .l { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.tk-menu-row .l:has(+ .v) { flex: 0 0 auto; max-width: 72%; }
+.tk-menu-row .v { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--soft); text-align: right; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tk-menu-row > svg { color: var(--soft); }
+.tk-menu-row > .v + svg { margin-left: -5px; }
+.tk-menu-row .tick { flex: none; display: grid; width: 18px; color: var(--accent); }
+.tk-menu-row[role="menuitemradio"][aria-checked="true"] .l { font-weight: 700; color: var(--accent); }
+.tk-menu-row.danger, .tk-menu-row.danger > svg { color: var(--err); }
+.tk-menu-row .switch { flex: none; position: relative; width: 36px; height: 22px; border-radius: 11px; background: var(--press); }
+.tk-menu-row .switch::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--soft); transition: transform .15s; }
+.tk-menu-row .switch.on { background: var(--fill); }
+.tk-menu-row .switch.on::after { background: var(--on); transform: translateX(14px); }
+.tk-menu-line { height: 1px; margin: 6px 10px; background: var(--line); }
+.tk-menu-note { padding: 2px 12px 8px; color: var(--soft); font-size: 13px; line-height: 1.4; }
+.tk-menu-head { padding: 9px 12px 3px; color: var(--soft); font-size: 13px; font-weight: 650; }
+.tk-menu-head:not(:first-child) { margin-top: 5px; border-top: 1px solid var(--line); }
+
+.tk-menu-layer.sheet { pointer-events: auto; background: rgb(0 0 0 / .5); }
+.sheet .tk-menu { left: 0; right: 0; bottom: 0; width: min(560px, 100%); max-height: min(85dvh, calc(100dvh - 24px)); margin: 0 auto; border-width: 1px 0 0; border-radius: 20px 20px 0 0; font-size: 16px;
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); animation: tk-sheet .2s var(--ease); }
+.sheet .tk-menu::before { content: ""; flex: none; width: 36px; height: 4px; margin: 8px auto 0; border-radius: 2px; background: var(--line); }
+@keyframes tk-sheet { from { transform: translateY(24px); opacity: 0; } }
+.sheet .tk-menu-title { min-height: 54px; padding: 0 8px 0 20px; font-size: 17px; }
+.sheet .tk-menu-title button { width: 48px; height: 48px; }
+.sheet .tk-menu-back { margin-left: -14px; }
+.sheet .tk-menu-row { min-height: 52px; gap: 14px; }
+.sheet .tk-menu-note, .sheet .tk-menu-head { font-size: 14.5px; }
+@media (hover: none) { .tk-menu-row:is(button, a):hover:not(:focus-visible) { background: none; } .tk-menu-row:is(button, a):active { background: var(--hover) !important; } }

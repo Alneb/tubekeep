@@ -1,0 +1,165 @@
+/* The player (lib/player/): always on black, so it takes the palette's dark colours whatever the page has. */
+.tk-pl { color-scheme: dark; position: relative; background: #000; color: #fff; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden;
+  container-type: inline-size; user-select: none; -webkit-user-select: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.tk-pl.full { border-radius: 0; aspect-ratio: auto; width: 100%; height: 100%; }
+.tk-pl video { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+/* Listening: the thumbnail, blurred behind and whole in front, instead of the picture. */
+.tk-pl.listen { background: #000 var(--listen-art) center / cover no-repeat; }
+.tk-pl.listen::before { content: ""; position: absolute; inset: 0; backdrop-filter: blur(24px) brightness(.55); }
+.tk-pl.listen video { opacity: 0; }
+.tk-pl.listen::after { content: ""; position: absolute; inset: 18% 30%; background: var(--listen-art) center / contain no-repeat;
+  border-radius: 8px; pointer-events: none; }
+.tk-pl-surface { position: absolute; inset: 0; }
+.tk-pl.idle, .tk-pl.idle .tk-pl-surface { cursor: none; }
+.tk-pl-ctl { position: absolute; left: 0; right: 0; bottom: 0; padding: 2.2rem .8rem .3rem;
+  background: linear-gradient(transparent, rgba(0, 0, 0, .75)); transition: opacity .25s var(--ease); }
+.tk-pl.idle .tk-pl-ctl { opacity: 0; pointer-events: none; }
+.tk-pl-row { display: flex; align-items: center; gap: .15rem; height: 40px; }
+.tk-pl-btn { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border: 0; border-radius: 50%; background: none; color: #fff; cursor: pointer; }
+.tk-pl-btn:hover, .tk-pl-btn:focus-visible, .tk-pl-btn.open { background: rgba(255, 255, 255, .16); }
+.tk-pl-btn.on { color: var(--accent); } /* the controls sit on black in every theme */
+.tk-pl-btn:disabled { opacity: .35; cursor: default; background: none; }
+.tk-pl-time { font-variant-numeric: tabular-nums; font-size: .82rem; margin-left: .5rem; white-space: nowrap; }
+.tk-pl-text { height: 30px; padding: 0 .55rem; border: 0; border-radius: 8px; background: none; color: #fff; font: inherit; font-size: .82rem; white-space: nowrap; cursor: pointer; }
+.tk-pl-text:hover, .tk-pl-text:focus-visible, .tk-pl-text[aria-expanded="true"] { background: rgba(255, 255, 255, .16); }
+.tk-pl-chapter { margin-left: .2rem; flex: 0 1 auto; min-width: 3rem; }
+.tk-pl-chapter span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.tk-pl-rate { min-width: 44px; font-variant-numeric: tabular-nums; }
+.tk-pl-rate.on { color: var(--accent); font-weight: 600; }
+.tk-pl-grow { flex: 1; }
+.tk-pl-vol { appearance: none; width: 76px; height: 20px; margin: 0 .2rem; background: none; cursor: pointer; }
+.tk-pl-vol::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, #fff var(--vol), rgba(255, 255, 255, .3) var(--vol)); }
+.tk-pl-vol::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; margin-top: -4px; border-radius: 50%; background: #fff; }
+.tk-pl-vol::-moz-range-track { height: 4px; border-radius: 2px; background: rgba(255, 255, 255, .3); }
+.tk-pl-vol::-moz-range-progress { height: 4px; border-radius: 2px; background: #fff; }
+.tk-pl-vol::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: #fff; }
+.tk-pl-big { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 76px; height: 76px; border-radius: 50%;
+  border: 0; background: rgba(0, 0, 0, .55); color: #fff; display: grid; place-items: center; cursor: pointer; padding-left: 6px; }
+.tk-pl-big:hover { background: var(--fill); color: var(--on); }
+.tk-pl-osd { position: absolute; left: 50%; top: 18%; transform: translateX(-50%); background: rgba(0, 0, 0, .7); padding: .35rem .8rem;
+  border-radius: 8px; font-size: .95rem; pointer-events: none; animation: tk-fade .9s ease-out forwards; }
+@keyframes tk-fade { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
+.tk-pl-cap { position: absolute; left: 5%; right: 5%; bottom: 7%; text-align: center; pointer-events: none; transition: bottom .25s var(--ease); }
+.tk-pl:not(.idle) .tk-pl-cap { bottom: calc(80px + 2%); }
+.tk-pl.touch:not(.idle) .tk-pl-cap { bottom: 104px; }
+/* One box per line, stacked without overlapping (inline boxes taller than the line spacing overlapped, and a
+   see-through background showed the overlaps as darker stripes). A line too long for the width wraps inside its
+   own box. */
+.tk-pl-cap span { display: block; width: fit-content; max-width: 100%; margin: 0 auto; font-size: max(13px, calc(var(--cap-size) * 1cqw));
+  line-height: 1.3; padding: .05em .4em; color: #fff; font-weight: 500; overflow-wrap: anywhere;
+  background: rgba(8, 8, 8, var(--cap-bg)); text-shadow: 0 1px 2px rgba(0, 0, 0, .6); }
+/* Box opacity per setting; "none" outlines the letters instead, readable on white snow as on black. */
+.tk-pl-cap { --cap-bg: .8; }
+.tk-pl-cap[data-bg="light"] { --cap-bg: .5; }
+.tk-pl-cap[data-bg="solid"] { --cap-bg: 1; }
+.tk-pl-cap[data-bg="none"] { --cap-bg: 0; }
+/* The outline is drawn with shadows, which sit under every letter: a stroke painted each letter's edge over its
+   neighbours. */
+.tk-pl-cap[data-bg="none"] span { font-weight: 600;
+  text-shadow: -.06em -.06em 0 #000, .06em -.06em 0 #000, -.06em .06em 0 #000, .06em .06em 0 #000,
+    0 -.08em 0 #000, 0 .08em 0 #000, -.08em 0 0 #000, .08em 0 0 #000, 0 .06em .25em rgba(0, 0, 0, .9); }
+.tk-pl-spin { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 50%; pointer-events: none;
+  border: 4px solid rgba(255,255,255,.22); border-top-color: #fff; animation: tk-spin .8s linear infinite; }
+@keyframes tk-spin { to { transform: rotate(360deg); } }
+.tk-pl-float { position: absolute; right: .8rem; bottom: 88px; display: flex; flex-direction: column; align-items: flex-end; gap: .4rem; }
+.tk-pl.idle .tk-pl-float { bottom: 1.2rem; }
+.tk-pl-float[hidden] { display: none; }
+.tk-pl-toast, .tk-pl-ask { display: flex; align-items: center; gap: .6rem; background: rgba(20, 20, 20, .88); color: #fff;
+  border: 0; border-radius: 8px; padding: .45rem .75rem; font-size: .85rem; }
+.tk-pl-toast button { background: none; border: 0; color: var(--accent); font-weight: 600; cursor: pointer; padding: 0; }
+.tk-pl-ask { cursor: pointer; }
+.tk-pl-ask:hover { background: rgba(40, 40, 40, .95); }
+.tk-pl-ask i { width: 10px; height: 10px; border-radius: 2px; }
+.tk-pl-error, .tk-pl-warn { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(90%, 460px);
+  background: rgba(20, 20, 20, .92); border-radius: var(--r-pic); padding: 1rem 1.2rem; text-align: center; }
+.tk-pl-warn { top: 1rem; transform: translateX(-50%); font-size: .85rem; padding: .5rem .8rem; }
+.tk-pl-warn a { color: var(--accent); }
+.tk-pl-error .tk-btn { display: inline-flex; }
+
+/* the seek bar */
+.tk-seek { position: relative; height: 18px; }
+.tk-seek-heat { position: absolute; left: 0; right: 0; bottom: 9px; width: 100%; height: 30px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+.tk-seek-heat path { fill: rgba(255, 255, 255, .28); }
+.tk-seek.active .tk-seek-heat { opacity: 1; }
+.tk-seek-hit { position: absolute; inset: 0; cursor: pointer; touch-action: none; outline: none; }
+.tk-seek-track { position: absolute; left: 0; right: 0; top: 7px; height: 4px; background: rgba(255, 255, 255, .22); transition: height .12s, top .12s; }
+.tk-seek.active .tk-seek-track { top: 5.5px; height: 7px; }
+.tk-seek-hit:focus-visible .tk-seek-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tk-seek-buf, .tk-seek-played, .tk-seek-ghost, .tk-seek-sb { position: absolute; top: 0; bottom: 0; left: 0; }
+.tk-seek-buf { background: rgba(255, 255, 255, .3); }
+.tk-seek-ghost { background: rgba(255, 255, 255, .25); }
+.tk-seek-played { background: var(--fill); }
+.tk-seek-sb { opacity: .85; }
+.tk-seek-point { position: absolute; top: -2px; bottom: -2px; width: 4px; margin-left: -2px; border-radius: 2px; }
+.tk-seek-gap { position: absolute; top: -1px; bottom: -1px; width: 3px; margin-left: -1.5px; background: #000; }
+.tk-seek-knob { position: absolute; top: 9px; width: 13px; height: 13px; margin: -6.5px 0 0 -6.5px; border-radius: 50%; background: var(--fill);
+  transform: scale(0); transition: transform .12s; pointer-events: none; }
+.tk-seek.active .tk-seek-knob, .tk-seek-hit:focus-visible .tk-seek-knob { transform: scale(1); }
+.tk-seek-tip { position: absolute; bottom: 24px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center;
+  background: rgba(20, 20, 20, .9); border-radius: 8px; padding: .25rem .5rem; font-size: .78rem; white-space: nowrap; pointer-events: none; }
+.tk-seek-tip b { font-variant-numeric: tabular-nums; }
+.tk-seek-tip-sb { font-weight: 600; font-size: .72rem; }
+
+@container (max-width: 640px) {
+  .tk-pl-wide, .tk-pl-chapter, .tk-pl-vol { display: none; }
+  .tk-pl-ctl { padding: 1.6rem .3rem .1rem; }
+}
+
+/* ---- the player's controls for fingers (lib/player/TouchControls.svelte). Three bands that never overlap: the title
+   (48 px), the buttons, and the time with the seek bar (96 px); hence the least height. Only buttons take touches,
+   everything between them is the picture. */
+.tk-pl.touch { --u: 1PX; min-height: 240px; max-width: 100%; }
+.tk-tc { --edge: 6px; position: absolute; inset: 0; background: rgba(0, 0, 0, .45); pointer-events: none; transition: opacity .2s var(--ease); }
+.tk-pl.idle .tk-tc { opacity: 0; visibility: hidden; transition: opacity .2s var(--ease), visibility 0s .2s; }
+.tk-pl:not(.idle):not(.tapping) .tk-tc :is(.tk-tc-btn, .tk-seek-hit) { pointer-events: auto; }
+.tk-pl.tapping .tk-seek-hit { pointer-events: none; }
+.tk-tc-btn { flex: none; display: grid; place-items: center; width: 48px; height: 48px; padding: 0; border: 0; border-radius: 50%; background: none; color: #fff; touch-action: manipulation; }
+.tk-tc-btn:active { background: rgba(255, 255, 255, .2); }
+.tk-tc-btn:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+.tk-tc-btn.on { color: var(--accent); }
+.tk-tc-top { position: absolute; inset: 0 var(--edge) auto; display: flex; align-items: center; height: 48px; }
+.tk-tc-title { flex: 1; min-width: 0; padding: 0 .4rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .95rem; font-weight: 600; }
+.tk-tc-mid { position: absolute; inset: 48px 0 96px; display: flex; align-items: center; justify-content: center; gap: 34px; }
+.tk-tc-skip { width: 56px; height: 56px; }
+.tk-tc-play { width: 72px; height: 72px; background: rgba(0, 0, 0, .5); }
+.tk-tc-play svg { fill: currentColor; }
+.tk-tc-low { position: absolute; inset: auto var(--edge) 0; }
+.tk-tc-row { display: flex; align-items: center; height: 48px; padding-left: 10px; font-size: .92rem; }
+.tk-tc-time { flex: none; font-variant-numeric: tabular-nums; font-weight: 600; }
+.tk-tc-chapter { flex: 1; min-width: 0; padding: 0 .6rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .85; }
+/* the seek bar: 48 px to touch, a bar of 8 px (12 while dragging) and a knob to match */
+.tk-tc .tk-seek { height: 48px; margin: 0 14px; }
+.tk-tc .tk-seek-track, .tk-tc .tk-seek.active .tk-seek-track { top: 16px; height: 8px; }
+.tk-tc .tk-seek.dragging .tk-seek-track { top: 14px; height: 12px; }
+.tk-tc .tk-seek-knob { top: 20px; width: 20px; height: 20px; margin: -10px 0 0 -10px; transform: none; }
+.tk-tc .tk-seek.dragging .tk-seek-knob { transform: scale(1.4); }
+.tk-tc .tk-seek-heat { bottom: 32px; }
+.tk-tc .tk-seek-tip { bottom: 54px; padding: .4rem .8rem; font-size: .85rem; }
+.tk-tc .tk-seek-tip b { font-size: 1.35rem; line-height: 1.2; }
+/* what is in the way of a drag makes room */
+.tk-tc:has(.dragging) :is(.tk-tc-mid, .tk-tc-top, .tk-tc-row) { opacity: 0; }
+.tk-pl.touch:has(.dragging) .tk-pl-float { visibility: hidden; }
+.tk-pl.touch .tk-pl-spin { top: calc(50% - 24px); width: 88px; height: 88px; margin: -44px 0 0 -44px; }
+.tk-pl.touch .tk-pl-float { right: 58px; bottom: 50px; }
+.tk-pl.touch.idle .tk-pl-float { right: 12px; bottom: 12px; }
+.tk-pl.touch.tapping .tk-pl-float { pointer-events: none; }
+.tk-pl.touch :is(.tk-pl-ask, .tk-pl-toast) { min-height: 48px; padding: 0 .9rem; white-space: nowrap; }
+.tk-pl.touch:not(.idle) :is(.tk-pl-ask, .tk-pl-toast) { min-height: 44px; }
+.tk-pl.touch .tk-pl-toast button { align-self: stretch; min-width: 48px; min-height: 44px; margin-right: -.5rem; font-size: inherit; }
+.tk-pl-osd.left, .tk-pl-osd.right { top: calc(50% - 24px); left: 14%; transform: translate(-50%, -50%); font-size: 1.1rem; font-weight: 650; }
+.tk-pl-osd.right { left: 86%; }
+/* sideways and full screen: room to spread, away from the edges, the notch and the system's gestures */
+@container (min-width: 600px) {
+  .tk-tc { --edge: max(20px, env(safe-area-inset-left), env(safe-area-inset-right)); }
+  .tk-tc-top { top: 6px; }
+  .tk-tc-title { font-size: 1.1rem; }
+  .tk-tc-mid { gap: 72px; }
+  .tk-tc-skip { width: 64px; height: 64px; }
+  .tk-tc-play { width: 84px; height: 84px; }
+  .tk-tc-low { bottom: 10px; }
+  .tk-tc-row { font-size: 1rem; }
+  .touch .tk-pl-float { right: calc(var(--edge, 20px) + 56px); bottom: 60px; }
+}
+.tk-pl.touch.full .tk-tc-top { top: max(6px, env(safe-area-inset-top)); }
+.tk-pl.touch.full .tk-tc-low { bottom: max(14px, env(safe-area-inset-bottom)); }
+

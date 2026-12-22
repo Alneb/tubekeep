@@ -3,6 +3,8 @@
   // link to YouTube. The user's own playlist can be renamed, reordered, trimmed and deleted.
   import { del, get, patch, put } from "../lib/api.js";
   import { go } from "../lib/router.svelte.js";
+  import Head from "../lib/Head.svelte";
+  import { ask, sure } from "../lib/dialogs.svelte.js";
   import Icon from "../lib/Icon.svelte";
   import VideoCard from "../lib/VideoCard.svelte";
   import { count } from "../lib/format.js";
@@ -10,8 +12,6 @@
   let { id } = $props();
   let p = $state(null);
   let error = $state(null);
-  let renaming = $state(false);
-  let title = $state("");
   let busy = $state(false);
 
   function load() {
@@ -46,18 +46,18 @@
     order(l);
   }
   const drop = (i) => order(ids().filter((_, j) => j !== i));
-  async function rename(e) {
-    e.preventDefault();
+  async function rename() {
+    const a = await ask({ title: "Rename the playlist", ok: "Save", field: { label: "Title", value: p.title } });
+    if (!a?.text.trim()) return;
     try {
-      await patch(`/playlists/${encodeURIComponent(id)}`, { title: title.trim() });
-      renaming = false;
+      await patch(`/playlists/${encodeURIComponent(id)}`, { title: a.text.trim() });
       load();
     } catch (x) {
       error = x.message;
     }
   }
   async function remove() {
-    if (!confirm(`Delete the playlist “${p.title}”? The videos stay in the library.`)) return;
+    if (!(await sure("Delete this playlist?", `“${p.title}” goes; its videos stay in the library.`, "Delete"))) return;
     try {
       await del(`/playlists/${encodeURIComponent(id)}`);
       go("/playlists", { replace: true });
@@ -67,29 +67,18 @@
   }
 </script>
 
-{#if error}<p class="tk-error">{error}</p>{/if}
+{#if error}{#if !p}<Head title="Playlist" />{/if}<p class="tk-error">{error}</p>{/if}
 {#if p}
-  <div class="tk-section-head">
-    {#if renaming}
-      <form class="tk-search-page" onsubmit={rename}>
-        <input class="tk-input" bind:value={title} aria-label="Playlist title" maxlength="200" />
-        <button class="tk-btn primary" disabled={!title.trim()}>Save</button>
-        <button class="tk-btn" type="button" onclick={() => (renaming = false)}>Cancel</button>
-      </form>
-    {:else}
-      <h2>{p.title}</h2>
-      <span class="n">{p.held === p.items ? count(p.items, "video") : `${p.held} of ${p.items} archived`}</span>
-    {/if}
-  </div>
+  <Head title={p.title} n={p.held === p.items ? count(p.items, "video") : `${p.held} of ${p.items} archived`} />
   <p class="tk-hint">
-    {#if p.mine}Your playlist.{:else}YouTube playlist{p.channel_name ? ` by ${p.channel_name}` : ""} · as of {p.updated_at.slice(0, 10)} · <a href={`https://www.youtube.com/playlist?list=${p.id}`} target="_blank" rel="noreferrer">on YouTube</a>{/if}
+    {#if p.mine}Your playlist.{:else}YouTube playlist{p.channel_name ? ` by ${p.channel_name}` : ""} · as of {p.updated_at.slice(0, 10)} · <a class="tk-link" href={`https://www.youtube.com/playlist?list=${p.id}`} target="_blank" rel="noreferrer">on YouTube</a>{/if}
     {#if p.description}<br />{p.description}{/if}
   </p>
   <div class="tk-chips">
-    {#if first}<a class="tk-btn primary" href={href(first.id)}><Icon name="play" size={16} />Play all</a>{/if}
+    {#if first}<a class="tk-btn primary" href={href(first.id)}><Icon name="mark" size={16} />Play all</a>{/if}
     {#if p.mine}
-      <button class="tk-btn" onclick={() => ((title = p.title), (renaming = true))}><Icon name="edit" size={16} />Rename</button>
-      <button class="tk-btn" onclick={remove}><Icon name="trash" size={16} />Delete playlist</button>
+      <button class="tk-btn" onclick={rename}><Icon name="edit" size={16} />Rename</button>
+      <button class="tk-btn quiet-danger" onclick={remove}><Icon name="trash" size={16} />Delete playlist</button>
     {/if}
   </div>
   <div class="tk-pl-entries">
@@ -99,7 +88,7 @@
         {#if e.card}
           <VideoCard v={e.card} compact href={href(e.id)} />
         {:else}
-          <div class="absent">{e.title || e.id}{e.channel_name ? ` · ${e.channel_name}` : ""} — not archived · <a href={`https://www.youtube.com/watch?v=${e.id}`} target="_blank" rel="noreferrer">YouTube</a></div>
+          <div class="absent">{e.title || e.id}{e.channel_name ? ` · ${e.channel_name}` : ""}: not archived · <a class="tk-link" href={`https://www.youtube.com/watch?v=${e.id}`} target="_blank" rel="noreferrer">YouTube</a></div>
         {/if}
         {#if p.mine}
           <div class="tools">
@@ -110,6 +99,6 @@
         {/if}
       </div>
     {/each}
-    {#if !p.entries.length}<p class="tk-hint">Empty. Add videos with “Save” under a video.</p>{/if}
+    {#if !p.entries.length}<p class="tk-empty"><Icon name="list" size={34} />Empty. Add videos with Save under a video, or from a video's menu in a list.</p>{/if}
   </div>
 {/if}

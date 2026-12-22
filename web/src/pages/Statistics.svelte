@@ -4,7 +4,9 @@
   import { onMount } from "svelte";
   import { get, post } from "../lib/api.js";
   import { session } from "../lib/session.svelte.js";
-  import { hours } from "../lib/format.js";
+  import Head from "../lib/Head.svelte";
+  import { sure } from "../lib/dialogs.svelte.js";
+  import { count, hours } from "../lib/format.js";
   import { bytes, codecName } from "../lib/mediainfo.js";
 
   let s = $state(null);
@@ -51,7 +53,15 @@
     for (let y = Math.min(...ks); y <= Math.max(...ks); y++) out.push(have.get(y) ?? { key: String(y), videos: 0, bytes: 0, seconds: 0 });
     return out;
   });
+  /** A round number at or over `v` for the top of an axis: one or two figures of its unit. */
+  function top(v, m) {
+    const unit = m === "bytes" ? 1024 ** Math.max(0, Math.floor(Math.log(v) / Math.log(1024))) : m === "seconds" ? 3600 : 1;
+    const x = v / unit;
+    const ten = 10 ** Math.floor(Math.log10(x));
+    return ([1, 1.5, 2, 3, 4, 5, 6, 8, 10].find((k) => k * ten >= x) ?? 10) * ten * unit;
+  }
   const yearMax = $derived(Math.max(1, ...years.map((y) => y[metric])));
+  const axis = $derived(top(yearMax, metric));
   const chanMax = $derived(Math.max(1, ...(s?.channels ?? []).map((c) => c[metric])));
 
   let langNames;
@@ -92,7 +102,7 @@
   }
   async function queueBig() {
     const n = big.files.filter((f) => !f.queued).length;
-    if (!confirm(`Download ${n} videos again at most ${big.above}p? Each new file takes the old one's place once it is in; subtitles, comments and history stay.`)) return;
+    if (!(await sure(`Download ${n} videos again, at most ${big.above}p?`, "Each new file takes the old one's place once it is in. Subtitles, comments and history stay.", "Download again", false))) return;
     try {
       const r = await post(`/files/big?${query()}`);
       bigMsg = { text: `${r.queued} queued: they download one at a time, at the queue's usual pace (Downloads).`, bad: false };
@@ -109,7 +119,7 @@
 {#snippet mix(title, rows, name, color, note = "")}
   {@const segs = segments(rows, color)}
   <section class="tk-card-box">
-    <h3>{title}</h3>
+    <h2>{title}</h2>
     {#if note}<p class="tk-sub">{note}</p>{/if}
     <div class="stack" role="img" aria-label={`${title}, share of ${METRICS.find((m) => m[0] === metric)[1].toLowerCase()}`}>
       {#each segs as g (g.r.key)}
@@ -129,7 +139,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="tk-statpage" onpointermove={hover} onpointerleave={() => (tipText = "")}>
-<div class="tk-section-head"><h2>Statistics</h2></div>
+<Head title="Statistics" />
 {#if error}
   <p class="tk-error">The numbers could not be loaded: {error}</p>
 {:else if !s}
@@ -137,7 +147,7 @@
 {:else}
   <div class="tk-tiles">
     <div><span>Videos</span><b>{s.videos.toLocaleString()}</b><small>{s.videos ? `${Math.round(s.seconds / s.videos / 60)} min on average` : ""}</small></div>
-    <div><span>To watch</span><b>{longHours(s.seconds)}</b><small>{Math.round(s.seconds / 86400).toLocaleString()} days without a break</small></div>
+    <div><span>To watch</span><b>{longHours(s.seconds)}</b><small>{s.seconds >= 172800 ? `${Math.round(s.seconds / 86400).toLocaleString()} days without a break` : ""}</small></div>
     <div><span>On disk{s.files_read < withFile ? " so far" : ""}</span><b>{bytes(s.bytes)}</b><small>{s.files_read ? `${bytes(s.bytes / s.files_read)} a video` : ""}</small></div>
     <div><span>With subtitles</span><b>{share(s.with_subtitles, s.videos)}</b><div class="meter"><i style:width={`${pct(s.with_subtitles, s.videos)}%`}></i></div><small>{s.with_manual_subtitles.toLocaleString()} written by people</small></div>
     <div><span>With comments</span><b>{share(s.with_comments, s.videos)}</b><div class="meter"><i style:width={`${pct(s.with_comments, s.videos)}%`}></i></div><small>{s.with_live_chat ? `${s.with_live_chat.toLocaleString()} with live chat` : "no live chats"}</small></div>
@@ -147,32 +157,23 @@
   {/if}
   {#if s.without_file}<p class="tk-hint">{s.without_file.toLocaleString()} videos have no media file (only their metadata is kept).</p>{/if}
 
-  <div class="tk-chips tk-metric" role="radiogroup" aria-label="Measure shares by">
-    <span class="lbl">Shares by</span>
-    {#each METRICS as [k, label] (k)}
-      <button class="tk-chip" class:on={metric === k} role="radio" aria-checked={metric === k} onclick={() => (metric = k)}>{label}</button>
-    {/each}
+  <div class="tk-metric" role="radiogroup" aria-label="Measure by">
+    <span>Measured by</span>
+    <div class="tk-seg">{#each METRICS as [k, label] (k)}<button class:on={metric === k} role="radio" aria-checked={metric === k} onclick={() => (metric = k)}>{label}</button>{/each}</div>
   </div>
 
   <div class="tk-stats-grid">
-    {@render mix("Video codec", s.video_codecs, codecName, cat)}
-    {@render mix("Resolution", byRes(s.resolutions), (k) => k, ramp)}
-    {@render mix("Audio codec", s.audio_codecs, codecName, cat)}
-    {@render mix("Container", s.containers, (k) => k.toUpperCase(), cat)}
-
     <section class="tk-card-box tk-wide">
-      <h3>Uploaded in</h3>
+      <h2>Uploaded in</h2>
       <p class="tk-sub">{METRICS.find((m) => m[0] === metric)[1]} by the year YouTube got the video.</p>
-      <div class="cols" role="img" aria-label="By upload year">
-        {#each years as y (y.key)}
-          <div class="col" data-tip={`${y.key}: ${y.videos.toLocaleString()} videos · ${bytes(y.bytes)} · ${hours(y.seconds)}`}>
-            <span class="v">{y[metric] === yearMax ? fmt(y[metric]) : ""}</span>
-            <i style:height={`${(y[metric] / yearMax) * 100}%`}></i>
-            <span class="y">{+y.key % 5 === 0 || y === years[0] || y === years.at(-1) ? y.key : ""}</span>
-          </div>
-        {/each}
+      <div class="plot">
+        <div class="grid" aria-hidden="true">{#each [1, 0.5, 0] as g}<span style:bottom={`${g * 100}%`}>{g ? fmt(axis * g) : ""}</span>{/each}</div>
+        <div class="cols" role="img" aria-label="By upload year; the table below has the numbers">
+          {#each years as y (y.key)}<div class="col" data-tip={`${y.key}: ${y.videos.toLocaleString()} videos · ${bytes(y.bytes)} · ${hours(y.seconds)}`}><i style:height={`${(y[metric] / axis) * 100}%`}></i></div>{/each}
+        </div>
+        <div class="names" aria-hidden="true">{#each years as y (y.key)}<span>{years.length < 14 || +y.key % 5 === 0 ? y.key : ""}</span>{/each}</div>
       </div>
-      <details class="tk-sub"><summary>As a table</summary>
+      <details><summary>As a table</summary>
         <table class="tk-ntable">
           <thead><tr><th>Year</th><th>Videos</th><th>Size</th><th>Hours</th></tr></thead>
           <tbody>{#each [...years].reverse() as y (y.key)}<tr><td>{y.key}</td><td>{y.videos.toLocaleString()}</td><td>{bytes(y.bytes)}</td><td>{longHours(y.seconds)}</td></tr>{/each}</tbody>
@@ -180,8 +181,13 @@
       </details>
     </section>
 
+    {@render mix("Video codec", s.video_codecs, codecName, cat)}
+    {@render mix("Resolution", byRes(s.resolutions), (k) => k, ramp)}
+    {@render mix("Audio codec", s.audio_codecs, codecName, cat)}
+    {@render mix("Container", s.containers, (k) => k.toUpperCase(), cat)}
+
     <section class="tk-card-box">
-      <h3>Biggest channels</h3>
+      <h2>Biggest channels</h2>
       <p class="tk-sub">The {s.channels.length} channels that take the most space.</p>
       <ol class="rank">
         {#each s.channels as c (c.id)}
@@ -189,14 +195,15 @@
             <a href={`/channel/${c.id}`}>{c.name}</a>
             <span class="n">{fmt(c[metric])}</span>
             <div class="bar"><i style:width={`${(c[metric] / chanMax) * 100}%`}></i></div>
-            <small>{c.videos.toLocaleString()} videos · {bytes(c.bytes)} · {hours(c.seconds)}</small>
+            <small>{count(c.videos, "video")} · {bytes(c.bytes)} · {hours(c.seconds)}</small>
           </li>
         {/each}
       </ol>
     </section>
 
+    <div>
     <section class="tk-card-box">
-      <h3>Subtitles</h3>
+      <h2>Subtitles</h2>
       <p class="tk-sub">{s.with_subtitles.toLocaleString()} videos have subtitles ({s.with_manual_subtitles.toLocaleString()} written by people), {s.subtitle_tracks.toLocaleString()} tracks in all.
         {#if s.missing.videos}{s.missing.videos.toLocaleString()} videos still lack {s.missing.tracks.toLocaleString()} tracks the settings want{s.missing.slow ? ` (${s.missing.slow.toLocaleString()} older ones in the slow lane)` : ""}; the nightly refresh brings them.{/if}</p>
       <div class="legend"><span><i class="sw" style:background="var(--viz-1)"></i>By people</span><span><i class="sw" style:background="var(--viz-2)"></i>Automatic</span></div>
@@ -212,16 +219,17 @@
           </li>
         {/each}
       </ol>
-      {#if s.languages.length > 8}<button class="tk-btn tk-more" onclick={() => (allLangs = !allLangs)}>{allLangs ? "Fewer languages" : `All ${s.languages.length} languages`}</button>{/if}
+      {#if s.languages.length > 8}<button class="tk-btn small more" onclick={() => (allLangs = !allLangs)}>{allLangs ? "Fewer languages" : `All ${s.languages.length} languages`}</button>{/if}
     </section>
 
     <section class="tk-card-box">
-      <h3>Comments and chat</h3>
+      <h2>Comments and chat</h2>
       <p class="tk-sub">{s.with_comments.toLocaleString()} videos with kept comments{s.missing.videos_without_comments ? `; ${s.missing.videos_without_comments.toLocaleString()} more show comments on YouTube that are not kept yet` : ""}. {s.with_live_chat.toLocaleString()} streams with their live chat.</p>
     </section>
+    </div>
     {#if session.me?.admin}
       <section class="tk-card-box tk-big tk-wide">
-        <h3>Big files</h3>
+        <h2>Big files</h2>
         <p class="tk-sub">Kept files above a resolution, downloaded again smaller: only the media file changes (the smaller side counts, so a portrait 1080×1920 video is 1080p).</p>
         <form class="tk-inline" onsubmit={(e) => (e.preventDefault(), findBig())}>
           <label>above <select class="tk-input" bind:value={crit.above}>{#each [720, 1080, 1440] as h}<option value={h}>{h}p</option>{/each}</select></label>
@@ -248,74 +256,81 @@
     {/if}
   </div>
 {/if}
-{#if tipText}<div class="tk-viztip" style:left={`${tipX}px`} style:top={`${tipY}px`}>{tipText}</div>{/if}
+{#if tipText}<div class="tk-viztip" style:left={`${tipX}px`} style:top={`${tipY}px`} style:translate={tipX > innerWidth / 2 ? "calc(-100% - 12px) -120%" : "12px -120%"}>{tipText}</div>{/if}
 </div>
 
 <style>
-  /* Chart colors: six categorical slots and a six-step ramp, validated against the card surface in each theme. */
+  /* The six colours of the parts and their order are checked for each brightness: neighbours stay apart for every kind
+     of colour vision. Everything that is one thing (years, channels, resolution from large to small) takes the
+     palette's own colour. */
   .tk-statpage {
-    --viz-1: #338ced; --viz-2: #e76624; --viz-3: #00a888; --viz-4: #d28e05; --viz-5: #e24d8b; --viz-6: #0aac23;
-    --viz-other: #5c6370;
-    --viz-r1: #cce3fd; --viz-r2: #9dc8f7; --viz-r3: #6aabf1; --viz-r4: #338ced; --viz-r5: #2370cd; --viz-r6: #1757ac;
+    --viz-1: light-dark(#257de0, #338ced); --viz-2: light-dark(#f47230, #e76624); --viz-3: light-dark(#00b894, #00a888);
+    --viz-4: light-dark(#f2a600, #d28e05); --viz-5: light-dark(#ee7fac, #e24d8b); --viz-6: light-dark(#008a17, #0aac23);
+    --viz-other: color-mix(in oklab, var(--ink) 38%, var(--panel));
+    --viz-r1: color-mix(in oklab, var(--accent), var(--ink) 45%); --viz-r2: color-mix(in oklab, var(--accent), var(--ink) 15%);
+    --viz-r3: color-mix(in oklab, var(--accent) 84%, var(--panel)); --viz-r4: color-mix(in oklab, var(--accent) 66%, var(--panel));
+    --viz-r5: color-mix(in oklab, var(--accent) 50%, var(--panel)); --viz-r6: color-mix(in oklab, var(--accent) 35%, var(--panel));
+    max-width: 1320px;
   }
-  :global(:root[data-theme="light"]) .tk-statpage {
-    --viz-1: #257de0; --viz-2: #f47230; --viz-3: #00b894; --viz-4: #f2a600; --viz-5: #ee7fac; --viz-6: #008a17;
-    --viz-other: #a3a8b2;
-    --viz-r1: #0e3d7e; --viz-r2: #1757ac; --viz-r3: #2370cd; --viz-r4: #338ced; --viz-r5: #6aabf1; --viz-r6: #84b9f3;
-  }
-  .tk-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 8px; margin-bottom: 12px; max-width: 80rem; }
-  .tk-tiles > div { background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow-card); padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; }
-  .tk-tiles span { font-size: 12px; color: var(--txt-dim); }
-  .tk-tiles b { font-size: 1.6rem; color: var(--heading); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.2; }
-  .tk-tiles small { font-size: 12px; color: var(--txt-faint); }
-  .meter { height: 4px; border-radius: 2px; background: var(--bg-active); margin: 4px 0 2px; overflow: hidden; }
-  .meter i { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
-  .tk-metric { margin: 4px 0 10px; }
-  .tk-metric .lbl { font-size: .84rem; color: var(--txt-dim); margin-right: 2px; }
-  .tk-stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr)); gap: 8px; max-width: 80rem; align-items: start; }
-  .tk-stats-grid section { margin: 0; }
-  .tk-stats-grid h3 { margin: 0 0 .5rem; font-size: 1rem; }
+  .tk-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 20px 0; margin: 6px 0 26px; }
+  .tk-tiles > div { display: flex; flex-direction: column; padding: 0 22px; border-left: 1px solid var(--line); }
+  .tk-tiles > div:first-child { padding-left: 0; border: 0; }
+  .tk-tiles span { color: var(--soft); font-weight: 600; }
+  .tk-tiles b { font: 800 34px/1.2 var(--title); letter-spacing: -.03em; white-space: nowrap; }
+  .tk-tiles small { color: var(--soft); font-size: 13.5px; }
+  .meter { height: 6px; margin: 5px 0 6px; border-radius: 3px; background: var(--press); overflow: hidden; }
+  .meter i { display: block; height: 100%; border-radius: 3px; background: var(--fill); }
+  .tk-metric { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 12px; margin: 0 -4px 6px; padding: 8px 4px; background: var(--panel); font-weight: 600; }
+  .tk-stats-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+  .tk-stats-grid > section, .tk-stats-grid > div > :last-child { margin: 0; }
   .tk-wide { grid-column: 1 / -1; }
-  .stack { display: flex; gap: 2px; height: 14px; margin: .6rem 0 .7rem; }
-  .stack i { min-width: 3px; height: 100%; }
-  .stack i:first-child { border-radius: 4px 0 0 4px; }
-  .stack i:last-child { border-radius: 0 4px 4px 0; }
-  .stack i:only-child { border-radius: 4px; }
-  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 8px; vertical-align: -1px; }
-  .tk-ntable { width: 100%; border-collapse: collapse; font-size: 13px; }
-  .tk-ntable th { text-align: right; font-weight: 500; color: var(--txt-dim); font-size: 12px; padding: 2px 6px; }
-  .tk-ntable td { text-align: right; padding: 4px 6px; font-variant-numeric: tabular-nums; white-space: nowrap; border-top: 1px solid var(--line-soft); }
-  .tk-ntable tbody tr:hover td { background: var(--bg-hover); }
-  .tk-ntable td:first-child, .tk-ntable th:first-child { text-align: left; white-space: normal; overflow-wrap: break-word; min-width: 7rem; }
-  .tk-ntable td.share { color: var(--heading); font-weight: 600; }
-  .cols { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; height: 180px; margin: .8rem 0 .3rem; padding-top: 1.1rem; }
-  .col { display: grid; grid-template-rows: 1fr auto; align-items: end; position: relative; cursor: default; }
-  .col i { display: block; min-height: 1px; background: var(--viz-1); border-radius: 4px 4px 0 0; grid-row: 1; }
-  .col:hover i { filter: brightness(1.25); }
-  .col .v { position: absolute; top: -1.1rem; left: 50%; transform: translateX(-50%); font-size: 11px; color: var(--heading); white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .col .y { grid-row: 2; font-size: 11px; color: var(--txt-dim); text-align: center; padding-top: 4px; border-top: 1px solid var(--line); box-sizing: border-box; height: 1.3rem; line-height: 1; white-space: nowrap; }
-  details summary { cursor: pointer; margin-top: .3rem; }
-  .rank { list-style: none; margin: .5rem 0 0; padding: 0; display: grid; gap: 8px; }
-  .rank li { display: grid; grid-template-columns: 1fr auto; column-gap: 8px; row-gap: 3px; font-size: 13px; }
-  .rank li > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .rank .n { font-variant-numeric: tabular-nums; color: var(--heading); font-weight: 600; }
-  .rank .bar { grid-column: 1 / -1; }
-  .rank small { grid-column: 1 / -1; color: var(--txt-faint); font-size: 11.5px; display: none; }
-  .rank li:hover small { display: block; }
-  .bar { height: 8px; border-radius: 4px; background: var(--bg-active); overflow: hidden; }
-  .bar i { display: block; height: 100%; background: var(--viz-1); border-radius: 4px; }
-  .bar.two { display: flex; gap: 2px; background: none; }
-  .bar.two i { border-radius: 0; min-width: 2px; }
-  .bar.two i:first-child { border-radius: 4px 0 0 4px; }
-  .bar.two i:last-child { border-radius: 0 4px 4px 0; }
-  .bar.two i:only-child { border-radius: 4px; }
-  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--txt-dim); margin: .5rem 0 0; }
-  .legend .sw { margin-right: 6px; }
-  .tk-more { margin-top: .7rem; }
-  .tk-viztip { position: fixed; z-index: 50; pointer-events: none; transform: translate(12px, -120%); background: var(--bg-elev); color: var(--txt); box-shadow: var(--shadow-pop); border-radius: var(--radius-sm); padding: 5px 9px; font-size: 12px; max-width: 22rem; font-variant-numeric: tabular-nums; }
-  .tk-big form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
-  .tk-big .tk-num { width: 5rem; }
-  .tk-big td:first-child { max-width: 32rem; }
-  @media (max-width: 600px) { .tk-stats-grid { grid-template-columns: 1fr; } .tk-tiles { grid-template-columns: 1fr 1fr; } .cols { height: 140px; } }
-  @media (hover: none) { .rank small { display: block; } }
+  .stack { display: flex; gap: 2px; height: 22px; margin: 14px 0 12px; }
+  .stack i { min-width: 3px; }
+  .stack i:first-child { border-radius: 5px 0 0 5px; }
+  .stack i:last-child { border-radius: 0 5px 5px 0; }
+  .stack i:only-child { border-radius: 5px; }
+  .sw { display: inline-block; width: 11px; height: 11px; margin-right: 9px; border-radius: 3px; vertical-align: -1px; }
+  td.share { font-weight: 700; }
+  .plot { position: relative; margin: 26px 0 14px; padding-left: 76px; }
+  .grid { position: absolute; inset: 0 0 26px; }
+  .grid span { position: absolute; left: 0; right: 0; height: 0; color: var(--soft); font-size: 12.5px; line-height: 0; font-variant-numeric: tabular-nums; }
+  .grid span::after { content: ""; position: absolute; inset: 0 0 auto 76px; height: 1px; background: var(--line); }
+  .cols, .names { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; }
+  .cols { height: 230px; }
+  .col { display: flex; align-items: flex-end; justify-content: center; }
+  .col i { width: 100%; max-width: 56px; border-radius: 4px 4px 0 0; background: var(--fill); }
+  .col:hover { background: var(--hover); }
+  .names { height: 26px; align-items: end; color: var(--soft); font-size: 12.5px; text-align: center; font-variant-numeric: tabular-nums; }
+  .names span { display: flex; justify-content: center; white-space: nowrap; }
+  summary { color: var(--soft); font-weight: 600; font-size: 14px; }
+  .rank { display: grid; gap: 13px; margin: 14px 0 0; padding: 0; list-style: none; }
+  .rank li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 12px; }
+  .rank li > :first-child { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+  .rank a:hover { color: var(--accent); }
+  .rank .n { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .rank :is(.bar, small) { grid-column: 1 / -1; }
+  .rank small { color: var(--soft); font-size: 13px; margin-top: -3px; }
+  .bar { height: 10px; }
+  .bar i { display: block; height: 100%; min-width: 3px; border-radius: 0 4px 4px 0; background: var(--fill); }
+  .bar.two { display: flex; gap: 2px; }
+  .bar.two i:not(:last-child) { border-radius: 0; }
+  .legend { display: flex; gap: 18px; margin-top: 10px; color: var(--soft); font-size: 13.5px; }
+  .more { margin-top: 16px; }
+  .tk-viztip { position: fixed; z-index: 50; max-width: 340px; padding: 7px 11px; border-radius: 9px; background: var(--ink); color: var(--panel); font-size: 13.5px; font-weight: 550; pointer-events: none; font-variant-numeric: tabular-nums; }
+  .tk-big form { margin: 12px 0; gap: 10px 16px; }
+  .tk-big form label { display: flex; align-items: center; gap: 8px; }
+  .tk-big .tk-num { width: 80px; }
+  .tk-big .tk-btn.primary { margin-top: 14px; }
+  @media (max-width: 1000px) { .tk-stats-grid { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 860px) {
+    .tk-tiles { grid-template-columns: 1fr 1fr; gap: 18px 16px; }
+    .tk-tiles > div { padding: 0; border: 0; }
+    .tk-tiles b { font-size: 28px; }
+    .cols { height: 170px; }
+    .plot { padding-left: 62px; }
+    .grid span::after { left: 62px; }
+    .tk-ntable { font-size: 13px; }
+    .tk-ntable :is(th, td) { padding-inline: 4px; }
+    .tk-big td:nth-child(3) { display: none; }
+  }
 </style>

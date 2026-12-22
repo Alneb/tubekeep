@@ -4,6 +4,8 @@
   import { del, get, patch, post } from "../lib/api.js";
   import { session } from "../lib/session.svelte.js";
   import { tasks } from "../lib/tasks.svelte.js";
+  import Head from "../lib/Head.svelte";
+  import { sure } from "../lib/dialogs.svelte.js";
   import Icon from "../lib/Icon.svelte";
   import Avatar from "../lib/Avatar.svelte";
   import { ago } from "../lib/format.js";
@@ -11,6 +13,7 @@
   const admin = $derived(!!session.me?.admin);
   let subs = $state([]);
   let defaults = $state(null);
+  let loaded = $state(false);
   let target = $state("");
   let busy = $state(false);
   let note = $state(null);
@@ -22,6 +25,7 @@
       const r = await get("/subscriptions");
       subs = r.subscriptions;
       defaults = r.defaults;
+      loaded = true;
     } catch (e) {
       error = e.message;
     }
@@ -79,59 +83,62 @@
     act(() => patch(`/subscriptions/${s.id}`, { limits }), "Saved: the next scan uses it.");
     editing = null;
   }
+  async function unsubscribe(s) {
+    if (await sure(`Unsubscribe from ${s.name}?`, "Its videos stay in the library.", "Unsubscribe")) act(() => del(`/subscriptions/${s.id}`));
+  }
   const scanning = $derived(tasks.status?.running === "scan");
 </script>
 
-<div class="tk-section-head"><h2>Subscriptions</h2><span class="n">{subs.length}</span>
+<Head title="Subscriptions" n={subs.length || null}>
   {#if admin && subs.length}
-    <button class="tk-btn" disabled={scanning} onclick={() => act(() => post("/subscriptions/scan"), "Scanning every active subscription.")}><Icon name="refresh" size={14} />{scanning ? "Scanning…" : "Scan now"}</button>
+    <button class="tk-btn" disabled={scanning} onclick={() => act(() => post("/subscriptions/scan"), "Scanning every active subscription.")}><Icon name="refresh" size={16} />{scanning ? "Scanning…" : "Scan now"}</button>
   {/if}
-</div>
+</Head>
 
 {#if admin}
   <form class="tk-card-box tk-add" onsubmit={subscribe}>
-    <div class="tk-add-row">
-      <input class="tk-input grow" bind:value={target} placeholder="A channel or playlist link, @handle, or any video of the channel" aria-label="Channel or playlist" />
-      <button class="tk-btn primary" disabled={busy}><Icon name="plus" size={16} />{busy ? "Asking YouTube…" : "Subscribe"}</button>
+    <div class="row">
+      <input class="tk-input" bind:value={target} placeholder="A channel or playlist link, @handle, or any video of the channel" aria-label="Channel or playlist" />
+      <button class="tk-btn primary" disabled={busy || !target.trim()}><Icon name="plus" size={18} />{busy ? "Asking YouTube…" : "Subscribe"}</button>
     </div>
     <p class="tk-sub">A scan looks at the newest videos of each tab{defaults ? ` (videos ${show(defaults.videos)}, shorts ${show(defaults.shorts)}, live ${show(defaults.streams)}; playlists ${show(defaults.playlist)})` : ""} and queues what the library does not have; videos you deleted and ignored stay away. Sizes and schedule: <a class="tk-link" href="/settings#subscriptions">Settings</a>.</p>
   </form>
 {/if}
 
-{#if error}<p class="tk-error">{error}</p>{/if}
-{#if note}<p class="tk-ok">{note}</p>{/if}
+{#if error}<p class="tk-error" role="alert">{error}</p>{/if}
+{#if note}<p class="tk-ok" role="status">{note}</p>{/if}
 
-{#if !subs.length}
-  <p class="tk-empty">No subscriptions yet.</p>
+{#if loaded && !subs.length}
+  <p class="tk-empty"><Icon name="subs" size={34} />No subscriptions yet. {admin ? "Add a channel above: its new videos come in by themselves." : "An administrator adds them."}</p>
 {/if}
-<ul class="tk-queue tk-subs">
+<ul class="tk-subs">
   {#each subs as s (s.id)}
-    <li class:ignored={!s.active} class:failed={!!s.last_error}>
-      <Avatar id={s.id} name={s.name} size={36} />
+    <li class:paused={!s.active}>
+      <Avatar id={s.id} name={s.name} size={44} />
       <div class="what">
-        <div class="tk-title">
-          {#if s.kind === "channel"}<a href={`/channel/${s.id}`}>{s.name}</a>{:else}{s.name} <span class="tk-sub">playlist</span>{/if}
-          {#if !s.active}<span class="tk-sub"> · paused</span>{/if}
-        </div>
-        <div class="tk-sub">{sizes(s)}{s.limits.audio_only ? " · audio only" : ""} · {s.scanned_at ? `scanned ${ago(new Date(s.scanned_at * 1000).toISOString())}, ${s.last_added} new` : "not scanned yet"}</div>
-        {#if s.last_error}<div class="tk-sub msg">{s.last_error}</div>{/if}
-        {#if editing === s.id}
-          <div class="tk-sizes">
-            {#each s.kind === "playlist" ? [["playlist", "Newest"]] : TABS as [k, label]}
-              <label>{label} <input class="tk-input tk-num" bind:value={form[k]} placeholder={show(defaults?.[k])} title="a number, all, or off; empty: the library's default" /></label>
-            {/each}
-            <label class="tk-check" title="Download only the sound of what this subscription finds (podcasts, music)"><input type="checkbox" bind:checked={form.audio_only} /> Audio only</label>
-            <button class="tk-btn primary" onclick={() => saveSizes(s)}>Save</button>
-          </div>
-        {/if}
+        <div class="name">{#if s.kind === "channel"}<a href={`/channel/${s.id}`}>{s.name}</a>{:else}{s.name}{/if}
+          {#if s.kind === "playlist"}<span class="tk-pill">Playlist</span>{/if}{#if !s.active}<span class="tk-pill warn">Paused</span>{/if}</div>
+        <div class="tk-sub">{sizes(s)}{s.limits.audio_only ? " · audio only" : ""}</div>
+        {#if s.last_error}<div class="msg">{s.last_error}</div>{/if}
       </div>
+      <div class="when tk-sub">{#if s.scanned_at}scanned {ago(new Date(s.scanned_at * 1000).toISOString())}<span>{s.last_added ? `${s.last_added} new` : "nothing new"}</span>{:else}not scanned yet{/if}</div>
       {#if admin}
         <div class="acts">
-          <button class="tk-icon-btn" title="Scan now" aria-label="Scan now" onclick={() => act(() => post("/subscriptions/scan", { ids: [s.id] }), `Scanning ${s.name}.`)}><Icon name="refresh" size={16} /></button>
-          <button class="tk-icon-btn" title="Sizes" aria-label="Sizes" onclick={() => open(s)}><Icon name="sliders" size={16} /></button>
-          <button class="tk-icon-btn" title={s.active ? "Pause" : "Resume"} aria-label={s.active ? "Pause" : "Resume"} onclick={() => act(() => patch(`/subscriptions/${s.id}`, { active: !s.active }))}><Icon name={s.active ? "pause" : "play"} size={16} /></button>
-          <button class="tk-icon-btn" title="Unsubscribe (its videos stay)" aria-label="Unsubscribe" onclick={() => confirm(`Unsubscribe from ${s.name}? Its videos stay in the library.`) && act(() => del(`/subscriptions/${s.id}`))}><Icon name="trash" size={16} /></button>
+          <button class="tk-icon-btn" title="Scan now" aria-label={`Scan ${s.name} now`} onclick={() => act(() => post("/subscriptions/scan", { ids: [s.id] }), `Scanning ${s.name}.`)}><Icon name="refresh" size={17} /></button>
+          <button class="tk-icon-btn" title="How many videos" aria-label={`Sizes of ${s.name}`} aria-expanded={editing === s.id} onclick={() => open(s)}><Icon name="sliders" size={17} /></button>
+          <button class="tk-icon-btn" title={s.active ? "Pause" : "Resume"} aria-label={`${s.active ? "Pause" : "Resume"} ${s.name}`} onclick={() => act(() => patch(`/subscriptions/${s.id}`, { active: !s.active }))}><Icon name={s.active ? "pause" : "play"} size={17} /></button>
+          <button class="tk-icon-btn" title="Unsubscribe (its videos stay)" aria-label={`Unsubscribe from ${s.name}`} onclick={() => unsubscribe(s)}><Icon name="trash" size={17} /></button>
         </div>
+      {/if}
+      {#if editing === s.id}
+        <form class="sizes" onsubmit={(e) => (e.preventDefault(), saveSizes(s))}>
+          {#each s.kind === "playlist" ? [["playlist", "Newest"]] : TABS as [k, label]}
+            <label>{label}<input class="tk-input" bind:value={form[k]} placeholder={String(show(defaults?.[k]))} title="a number, all, or off; empty: the library's default" /></label>
+          {/each}
+          <label class="tk-check" title="Download only the sound of what this subscription finds (podcasts, music)"><input type="checkbox" bind:checked={form.audio_only} /> Audio only</label>
+          <button class="tk-btn primary">Save</button>
+          <span class="tk-sub">How many of the newest to look at: a number, all, or off. Empty: the library's default.</span>
+        </form>
       {/if}
     </li>
   {/each}

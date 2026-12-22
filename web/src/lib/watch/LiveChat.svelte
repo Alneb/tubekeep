@@ -34,18 +34,17 @@
 </script>
 
 <div class="tk-chat">
-  <div class="tk-chat-h">Live chat replay {#if all}<span class="tk-sub">· {all.length.toLocaleString()} messages</span>{/if}</div>
   <div class="tk-chat-list" bind:this={box} onscroll={() => (follow = box.scrollHeight - box.scrollTop - box.clientHeight < 40)}>
     {#if error}<p class="tk-sub">Could not load the chat: {error}.</p>
     {:else if !all}<p class="tk-sub">Loading…</p>
-    {:else if !shown.length}<p class="tk-sub">The chat starts as the video plays.</p>{/if}
+    {:else if !shown.length}<p class="tk-sub">{all.length.toLocaleString()} messages. They come as the video plays.</p>{/if}
     {#each shown as m}
       <div class="tk-chat-m" class:paid={m.paid} class:member={m.member}>
-        <b style:color={`hsl(${hue(m.author)} 55% 62%)`}>{m.author}</b>
-        {#if m.paid}<span class="tk-pill">{m.paid}</span>{/if}
+        <b style:--h={hue(m.author)}>{m.author}</b>
+        {#if m.paid}<span class="tk-pill accent">{m.paid}</span>{/if}
         <span>{m.text}</span>
       </div>
     {/each}
   </div>
-  {#if !follow}<button class="tk-btn tk-chat-jump" onclick={() => { follow = true; box.scrollTop = box.scrollHeight; }}>Jump to now</button>{/if}
+  {#if !follow}<button class="tk-btn primary small tk-chat-jump" onclick={() => { follow = true; box.scrollTop = box.scrollHeight; }}>Jump to now</button>{/if}
 </div>

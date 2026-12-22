@@ -1,26 +1,37 @@
 <script>
-  // The watch page: tubekeep's player (lib/player/), then the title, actions, the description with live
-  // timestamps and the chapters, and tabs for comments and the transcript. The side column has the live chat
-  // replay (streams) and more from the channel, with "autoplay the next one". Theater mode puts the player
-  // across the whole width; on a phone everything is one column.
-  import { api, del, get, post, put } from "../lib/api.js";
-  import { go, param, route } from "../lib/router.svelte.js";
+  // The watch page. The picture is as wide as the page allows with the title still in view; under it, on the same
+  // sheet, the title, what one can do, the chapters as a strip of pictures, the description and the comments, and
+  // beside those what comes next (the playlist it was opened from, more of the channel). The transcript and a stream's
+  // chat open beside the picture when asked for, and follow it. Theater mode gives the picture the window's whole
+  // height. On a phone the picture stays on top, everything is one column under it, and the comments, the transcript
+  // and the chat open as sheets under the picture.
+  import { untrack } from "svelte";
+  import { api, get } from "../lib/api.js";
+  import { go } from "../lib/router.svelte.js";
   import { session } from "../lib/session.svelte.js";
   import { setSetting, settings } from "../lib/settings.svelte.js";
   import Avatar from "../lib/Avatar.svelte";
+  import Head from "../lib/Head.svelte";
   import Icon from "../lib/Icon.svelte";
+  import Menu from "../lib/Menu.svelte";
+  import { shell } from "../lib/shell.svelte.js";
+  import { myPlaylists, newPlaylist, removeVideo, setLater, setQueued, setWatched, shareLink, toggleInPlaylist } from "../lib/actions.js";
   import VideoCard from "../lib/VideoCard.svelte";
   import Player from "../lib/player/Player.svelte";
   import Rich from "../lib/watch/Rich.svelte";
+  import Chapters from "../lib/watch/Chapters.svelte";
+  import Under from "../lib/watch/Under.svelte";
   import Comments from "../lib/watch/Comments.svelte";
   import LiveChat from "../lib/watch/LiveChat.svelte";
   import Transcript from "../lib/watch/Transcript.svelte";
-  import { ago, availabilityText, count, duration, isGone } from "../lib/format.js";
+  import { ago, availabilityText, count, day, isGone } from "../lib/format.js";
   import { lines as fileLines, summary as fileSummary } from "../lib/mediainfo.js";
   import { changeText as sbChangeText } from "../lib/player/sponsorblock.js";
 
   // readonly: a share link's page (Shared.svelte): the same page, without anything that saves or leads elsewhere.
-  let { id, readonly = false } = $props();
+  // list: opened from this playlist, which "next" follows. start: a moment (a transcript hit, a shared one) instead of
+  // the saved position. away: not shown, it only goes on playing (App.svelte); `onopen({id, list})` changes the video.
+  let { id, readonly = false, list = null, start = null, away = false, onopen = (w) => go(`/watch/${w.id}${w.list ? `?list=${encodeURIComponent(w.list)}` : ""}`) } = $props();
   // Videos played in this tab, so "next" never goes back to one (two videos would take turns forever).
   const played = (globalThis.__tkPlayed ??= new Set());
   let v = $state(null);
@@ -32,27 +43,18 @@
   let time = $state(0);
   let open = $state(false);
   let file = $state(null); // what the media file holds (ffprobe), or { error }
-  let tab = $state("comments");
-  let confirming = $state(false);
-  let ignore = $state(false);
-  let busy = $state(false);
-  // Opened from a playlist (`?list=`): its entries in the side column, and "next" follows it.
   let pl = $state(null);
-  const list = $derived((route.search, param("list")));
-  // `?t=83` (a transcript hit, a shared moment): start there instead of the saved position.
-  const startAt = $derived.by(() => {
-    route.search;
-    const t = Number(param("t"));
-    return Number.isFinite(t) && t > 0 ? t : null;
-  });
-  // The Save menu: the user's own playlists, ticked when they hold this video.
-  let saving = $state(false);
-  let saveBox = $state();
-  let mine = $state([]);
-  let newTitle = $state("");
+  let panel = $state(null); // beside the picture, or a sheet on a phone: "transcript" | "chat" | "comments" | null
+  let menu = $state(null); // "save" | "more", with { sheet }
+  let saveButton = $state();
+  let moreButton = $state();
+  let mine = $state(null); // the user's own playlists, for the Save menu
+  let top = $state(); // the picture's box: a phone's sheets start under it
+  let goesOn = $state(null); // the id of the video that plays by itself, coming from the one before
 
+  const video = $derived(id); // the same id given again is not another video (coming back from the strip)
   $effect(() => {
-    const want = id;
+    const want = video;
     v = null;
     error = null;
     time = 0;
@@ -60,12 +62,15 @@
     timeline = { chapters: [], heatmap: [] };
     more = [];
     moreMine = {};
+    menu = null;
+    if (untrack(() => goesOn) !== want) goesOn = null;
     played.add(want);
     get(`/videos/${want}`).then(
       (x) => {
         if (want !== id) return;
         v = x;
-        tab = x.has_comments ? "comments" : x.subtitles.length ? "transcript" : "comments";
+        // A chat is there from the start, as part of the stream; an open transcript stays open on the next video.
+        panel = untrack(() => (panel === "transcript" && x.subtitles.length ? panel : x.has_live_chat && !shell.phone ? "chat" : null));
         get(`/videos/${want}/timeline`).then((t) => want === id && (timeline = t), () => {});
         file = null;
         if (readonly) return;
@@ -91,7 +96,7 @@
   // Outside a playlist: the first one of the channel not watched and not played in this tab.
   const fresh = $derived(more.find((m) => !moreMine[m.id]?.watched_at && !played.has(m.id)) ?? null);
   const next = $derived(pl && here >= 0 ? plNext : fresh);
-  const nextHref = (n) => (pl && here >= 0 ? `/watch/${n.id}?list=${encodeURIComponent(pl.id)}` : `/watch/${n.id}`);
+  const open1 = (n) => ((goesOn = n.id), onopen({ id: n.id, list: pl && here >= 0 ? pl.id : null }));
 
   // A button's request failed: say so above the page instead of nothing happening.
   const safe = (fn) => async (...a) => {
@@ -103,29 +108,37 @@
     }
   };
 
-  const openSave = safe(async function () {
-    saving = !saving;
-    if (saving) mine = (await get("/playlists")).filter((p) => p.mine);
-  });
-  const holds = (p) => v.playlists.some((x) => x.id === p.id);
-  const toggleIn = safe(async function (p) {
-    const cur = await get(`/playlists/${encodeURIComponent(p.id)}`);
-    const ids = cur.entries.map((e) => e.id);
-    const now = ids.includes(v.id) ? ids.filter((x) => x !== v.id) : [...ids, v.id];
-    await put(`/playlists/${encodeURIComponent(p.id)}/items`, { videos: now });
-    v.playlists = now.includes(v.id) ? [...v.playlists, { id: p.id, title: p.title }] : v.playlists.filter((x) => x.id !== p.id);
-  });
-  const saveToNew = safe(async function (e) {
-    e.preventDefault();
-    if (!newTitle.trim()) return;
-    const r = await post("/playlists", { title: newTitle.trim(), videos: [v.id] });
-    v.playlists = [...v.playlists, { id: r.id, title: newTitle.trim() }];
-    mine = [...mine, { id: r.id, title: newTitle.trim(), mine: true }];
-    newTitle = "";
-  });
+  const openMenu = (which) => (e) => {
+    menu = menu ? null : { which, sheet: shell.phone || e.pointerType === "touch" };
+    if (which === "save" && menu) myPlaylists().then((l) => (mine = l), (x) => (error = x.message));
+  };
+  const saveRows = $derived([
+    ...(mine ?? []).map((p) => ({
+      label: p.title, toggle: v?.playlists.some((x) => x.id === p.id) ?? false,
+      on: safe(async () => {
+        const now = await toggleInPlaylist(v.id, p.id);
+        v.playlists = now ? [...v.playlists, { id: p.id, title: p.title }] : v.playlists.filter((x) => x.id !== p.id);
+      }),
+    })),
+    ...(mine && !mine.length ? [{ note: "No playlists of yours yet." }] : []),
+    { icon: "plus", label: "New playlist…", on: safe(async () => { const p = await newPlaylist([v.id]); if (p) v.playlists = [...v.playlists, p]; }) },
+  ]);
+  const moreRows = $derived(!v ? [] : [
+    ...(v.media_url ? [{ icon: "download", label: "Download the file", href: v.media_url, download: true }] : []),
+    { icon: "external", label: "Open on YouTube", href: `https://www.youtube.com/watch?v=${v.id}`, out: true },
+    ...(session.me?.admin && !readonly ? [
+      { icon: "share", label: "Share link…", on: share },
+      { icon: "refresh", label: v.refresh.queued ? "In the refresh queue" : "Refresh from YouTube", toggle: v.refresh.queued, on: toggleQueued },
+      { note: v.refresh.queued ? "Waits for the next nightly refresh." : "Looks at it again with the next nightly refresh: details, picture, subtitles, comments." },
+      { line: true },
+      { icon: "trash", label: "Delete…", danger: true, on: remove },
+    ] : []),
+  ]);
+  // Back from the player's touch controls: where one came from, or home when the video was opened directly.
+  const back = () => (history.length > 1 ? history.back() : go("/"));
   const seek = (t) => {
     player?.seek(t);
-    document.querySelector(".tk-main")?.scrollTo({ top: 0, behavior: "smooth" });
+    if (!shell.phone) document.querySelector(".tk-main")?.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   async function saveProgress(t, vid) {
@@ -135,7 +148,7 @@
 
   const toggleWatched = safe(async function () {
     const watched = !v.me.watched_at;
-    await put(`/videos/${v.id}/watched`, { watched });
+    await setWatched(v.id, watched);
     v.me.watched_at = watched ? new Date().toISOString() : null;
     if (!watched) v.me.position_s = 0;
   });
@@ -143,118 +156,96 @@
   // The next nightly refresh takes queued videos first (administrators: it asks YouTube).
   const toggleQueued = safe(async function () {
     const queued = !v.refresh.queued;
-    await put(`/videos/${v.id}/refresh`, { queued });
+    await setQueued(v.id, queued);
     v.refresh.queued = queued;
   });
 
-  // A share link (administrators): a public page of this video only, no sign-in (Settings → Sharing).
+  // A share link (administrators): a public page of this video only, no sign-in (Settings, Sharing).
   let shared = $state(null);
-  const share = safe(async function () {
-    const days = prompt("Share link: a public page of this video, no sign-in needed.\nDays until it stops working (empty: until you remove it):", "30");
-    if (days === null) return;
-    const l = await post("/shares", { target: v.id, expires_days: days.trim() ? +days : null });
-    shared = location.origin + l.path;
-    await navigator.clipboard?.writeText(shared).catch(() => {});
-    if (!l.working) alert("The link is made, but public pages are off (or this video is never public): turn them on in Settings → Sharing.");
-  });
+  const share = safe(async () => (shared = (await shareLink(v.id, "this video")) ?? shared));
 
   const toggleLater = safe(async function () {
     const later = !v.later;
-    await put(`/videos/${v.id}/later`, { later });
+    await setLater(v.id, later);
     v.later = later;
   });
+  const remove = safe(async () => (await removeVideo(v)) && go("/", { replace: true }));
 
-
-  async function remove() {
-    busy = true;
-    try {
-      await del(`/videos/${v.id}${ignore ? "?ignore=true" : ""}`);
-      go("/", { replace: true });
-    } catch (e) {
-      error = e.message;
-      confirming = false;
-    } finally {
-      busy = false;
-    }
-  }
+  const days = (d) => day(d) || "";
+  const has = $derived(v ? { transcript: v.subtitles.length > 0, chat: v.has_live_chat } : {});
+  const show = (what) => () => (panel = panel === what ? null : what);
+  const facts = $derived(!v ? [] : [
+    { text: days(v.upload_date), tip: ago(v.upload_date) },
+    v.counts.views != null && { text: `${v.counts.views.toLocaleString()} views` },
+    v.votes && { text: `${v.votes.likes.toLocaleString()} likes`, tip: `${v.votes.dislikes.toLocaleString()} dislikes` },
+    file && !file.error && { text: fileSummary(file), id: "file-summary" },
+    { text: `archived ${ago(v.added_at)}`, tip: days(v.added_at) },
+  ].filter((f) => f && f.text));
 </script>
 
-<svelte:window onpointerdown={(e) => saving && !saveBox?.contains(e.target) && (saving = false)} onkeydown={(e) => { if (e.key === "Escape") saving = confirming = false; }} />
+{#snippet transcript()}<Transcript subtitles={v.subtitles} language={v.language} {time} onseek={seek} />{/snippet}
+{#snippet chat()}<LiveChat id={v.id} {time} />{/snippet}
 
-{#if error}
-  <p class="tk-error">{error}</p>
+{#if error && v}
+  <p class="tk-error" role="alert">{error}</p>
+{:else if error}
+  <div class="tk-lost"><Head title="Video" /><p class="tk-empty"><Icon name="film" size={34} /><span class="tk-error" role="alert">{error}</span>{#if !readonly}<a class="tk-btn" href="/library">Library</a>{/if}</p></div>
 {/if}
 {#if v}
-  <div class="tk-watch" class:theater={settings.theater}>
-    <div class="tk-watch-player">
+  <div class="tk-watch" class:theater={settings.theater} class:beside={panel === "transcript" || panel === "chat"} class:nofile={!v.media_url}>
+    <div class="tk-watch-player" bind:this={top}>
       {#if v.media_url}
         {#key v.id}
-          <Player bind:this={player} bind:time {v} start={startAt} chapters={timeline.chapters} heatmap={timeline.heatmap} onprogress={readonly ? undefined : saveProgress}
-            {next} onnext={() => next && go(nextHref(next))} onended={() => settings.autoplay && next && go(nextHref(next))} />
+          <Player bind:this={player} bind:time {v} {start} {away} autostart={goesOn === v.id} chapters={timeline.chapters} heatmap={timeline.heatmap} onprogress={readonly ? undefined : saveProgress}
+            {next} onback={readonly ? undefined : back} onnext={() => next && open1(next)} onended={() => settings.autoplay && next && open1(next)} />
         {/key}
       {:else}
-        <div class="tk-pl"><div class="tk-nofile">The file of this video is missing; only its metadata is kept.</div></div>
+        {#if shell.phone && !readonly}<Head title="" />{/if}
+        <div class="tk-nofile"><Icon name="film" size={34} />The file of this video is missing; only its details are kept.</div>
       {/if}
     </div>
+
+    {#if !shell.phone && (panel === "transcript" || panel === "chat")}
+      <section class="tk-beside" aria-label={panel === "chat" ? "Live chat" : "Transcript"}>
+        <div>
+          <header><h2>{panel === "chat" ? "Live chat" : "Transcript"}</h2>
+            {#if has.chat && has.transcript}<button class="tk-link" onclick={() => (panel = panel === "chat" ? "transcript" : "chat")}>{panel === "chat" ? "Transcript" : "Live chat"}</button>{/if}
+            <button class="tk-icon-btn" aria-label="Close" onclick={() => (panel = null)}><Icon name="x" size={19} /></button></header>
+          {#if panel === "chat"}{@render chat()}{:else}{@render transcript()}{/if}
+        </div>
+      </section>
+    {/if}
 
     <div class="tk-watch-main">
       <h1 class="tk-watch-title">{v.title}</h1>
       <div class="tk-watch-bar">
-        <svelte:element this={readonly ? "span" : "a"} class="tk-watch-channel" href={readonly ? undefined : `/channel/${v.channel_id}`}><Avatar id={readonly ? null : v.channel_id} name={v.channel_name} size={36} /><span>{v.channel_name}</span></svelte:element>
+        <svelte:element this={readonly ? "span" : "a"} class="tk-watch-channel" href={readonly ? undefined : `/channel/${v.channel_id}`}><Avatar id={readonly ? null : v.channel_id} name={v.channel_name} size={42} /><b>{v.channel_name}</b></svelte:element>
         <div class="tk-watch-actions">
-          {#if readonly}
-            {#if v.media_url}<a class="tk-btn" href={v.media_url} download><Icon name="download" size={16} />File</a>{/if}
-            <a class="tk-btn" href={`https://www.youtube.com/watch?v=${v.id}`} target="_blank" rel="noreferrer">YouTube</a>
-          {:else}
-          {#if isGone(v)}<span class="tk-pill danger">Gone: {availabilityText[v.availability]}{v.availability_since ? ` since ${v.availability_since.slice(0, 10)}` : ""}</span>{/if}
-          <button class="tk-btn" class:on={v.me.watched_at} onclick={toggleWatched}><Icon name="check" size={16} />{v.me.watched_at ? "Watched" : "Mark watched"}</button>
-          <button class="tk-btn" class:on={v.later} onclick={toggleLater}><Icon name="clock" size={16} />{v.later ? "In Watch later" : "Watch later"}</button>
-          <div class="tk-save" bind:this={saveBox}>
-            <button class="tk-btn" class:on={v.playlists.some((x) => x.id.startsWith("tk-"))} onclick={openSave} aria-expanded={saving}><Icon name="list" size={16} />Save</button>
-            {#if saving}
-              <div class="tk-save-menu">
-                {#each mine as p (p.id)}
-                  <label class="tk-check"><input type="checkbox" checked={holds(p)} onchange={() => toggleIn(p)} /> {p.title}</label>
-                {/each}
-                {#if !mine.length}<p class="tk-sub">No playlists of yours yet.</p>{/if}
-                <form onsubmit={saveToNew}>
-                  <input class="tk-input" bind:value={newTitle} placeholder="New playlist" aria-label="New playlist title" maxlength="200" />
-                  <button class="tk-btn" disabled={!newTitle.trim()}>Add</button>
-                </form>
-              </div>
-            {/if}
-          </div>
-          {#if v.media_url}<a class="tk-btn" href={v.media_url} download><Icon name="download" size={16} />File</a>{/if}
-          <a class="tk-btn" href={`https://www.youtube.com/watch?v=${v.id}`} target="_blank" rel="noreferrer">YouTube</a>
-          {#if session.me?.admin}<button class="tk-btn" class:on={v.refresh.queued} onclick={toggleQueued}
-            title={v.refresh.queued ? "Waits for the next nightly refresh; click to take it out" : "Look at it again on YouTube with the next nightly refresh (metadata, thumbnail, subtitles, comments)"}><Icon name="refresh" size={16} />{v.refresh.queued ? "In refresh queue" : "Refresh"}</button>{/if}
-          {#if session.me?.admin}<button class="tk-btn" onclick={share} title="A public link to this video (no sign-in)"><Icon name="share" size={16} />Share</button>{/if}
-          {#if session.me?.admin}<button class="tk-btn" onclick={() => (confirming = true)}><Icon name="trash" size={16} />Delete</button>{/if}
+          {#if !readonly}
+            <button class="tk-btn" class:on={v.me.watched_at} aria-pressed={!!v.me.watched_at} onclick={toggleWatched}><Icon name="check" size={17} />{#if v.me.watched_at || shell.phone}Watched{:else}Mark watched{/if}</button>
+            <button class="tk-btn" class:on={v.later} aria-pressed={v.later} onclick={toggleLater} title={v.later ? "On your Watch later list: take it off" : "Put it on your Watch later list"}><Icon name="clock" size={17} />Later</button>
+            <button class="tk-btn" class:on={v.playlists.some((x) => x.id.startsWith("tk-"))} bind:this={saveButton} onclick={openMenu("save")} aria-haspopup="menu" aria-expanded={menu?.which === "save"} title="Save to a playlist"><Icon name="list" size={17} />Save</button>
           {/if}
+          {#if has.transcript}<button class="tk-btn" class:on={panel === "transcript"} aria-pressed={panel === "transcript"} onclick={show("transcript")}><Icon name="text" size={17} />Transcript</button>{/if}
+          {#if has.chat}<button class="tk-btn" class:on={panel === "chat"} aria-pressed={panel === "chat"} onclick={show("chat")}><Icon name="chat" size={17} />Chat</button>{/if}
+          <button class="tk-btn" bind:this={moreButton} onclick={openMenu("more")} aria-label="More" title="More" aria-haspopup="menu" aria-expanded={menu?.which === "more"}><Icon name="more" size={18} />{#if shell.phone}More{/if}</button>
         </div>
       </div>
+      {#if menu}<Menu anchor={menu.which === "save" ? saveButton : moreButton} sheet={menu.sheet} width={270} onclose={() => (menu = null)}
+        pages={{ main: menu.which === "save" ? { title: "Save to a playlist", rows: saveRows } : { title: v.title, rows: moreRows } }} />{/if}
 
-      {#if shared}<p class="tk-ok">Copied: <a href={shared} target="_blank" rel="noreferrer">{shared}</a> (Settings → Sharing lists and removes links)</p>{/if}
+      {#if shared}<p class="tk-ok">Link copied: <a class="tk-link" href={shared} target="_blank" rel="noreferrer">{shared}</a></p>{/if}
+      {#if isGone(v)}<p class="tk-gone"><Icon name="gone" size={18} />No longer on YouTube: {availabilityText[v.availability].toLowerCase()}{v.availability_since ? ` since ${days(v.availability_since)}` : ""}. This copy is yours.</p>{/if}
+
+      {#if timeline.chapters.length}<Chapters chapters={timeline.chapters} {time} onseek={seek} pictures={readonly || v.audio || !v.media_url ? null : v.thumb_url} />{/if}
+
+      <div class="tk-facts">{#each facts as f}<span title={f.tip} data-testid={f.id}>{f.text}</span>{/each}</div>
       <div class="tk-desc" class:open>
-        <div class="tk-sub">
-          {#if v.counts.views != null}{`${v.counts.views.toLocaleString()} views · `}{/if}{v.upload_date ?? ""} ({ago(v.upload_date)}) · {duration(v.duration_s)} · downloaded {ago(v.added_at)}
-          {#if !readonly}· {v.refresh.checked_at ? `checked on YouTube ${ago(new Date(v.refresh.checked_at * 1000).toISOString())}` : "not checked since the download"}{/if}
-          {#if v.counts.comments != null} · {v.counts.comments.toLocaleString()} comments on YouTube{/if}
-          {#if v.votes} · {v.votes.likes.toLocaleString()} likes · {v.votes.dislikes.toLocaleString()} dislikes{/if}
-          {#if file && !file.error} · <span data-testid="file-summary">{fileSummary(file)}</span>{/if}
-        </div>
-        <p><Rich text={v.description || "No description."} max={v.duration_s ?? Infinity} onseek={seek} /></p>
+        <p class="text"><Rich text={v.description || "No description."} max={v.duration_s ?? Infinity} onseek={seek} /></p>
         {#if open}
-          {#if timeline.chapters.length}
-            <h3>Chapters</h3>
-            <ol class="tk-chapters">
-              {#each timeline.chapters as c}
-                <li class:on={time >= c.start_s && time < c.end_s}><button onclick={() => seek(c.start_s)}><span class="t">{duration(c.start_s)}</span>{c.title}</button></li>
-              {/each}
-            </ol>
-          {/if}
           {#if v.tags.length}<p class="tk-tags">{#each v.tags as t}<span>#{t}</span>{/each}</p>{/if}
-          {#if v.sponsorblock}<p class="tk-sub">SponsorBlock: {count(Array.isArray(v.sponsorblock.segments) ? v.sponsorblock.segments.length : 0, "segment")} (fetched {ago(v.sponsorblock.fetched_at)}){#if !readonly} · <a href="/settings#playback">what each kind does</a>{/if}</p>{/if}
+          {#if v.counts.comments != null || v.votes || !readonly}<p class="tk-sub">{[v.counts.comments != null && `${v.counts.comments.toLocaleString()} comments on YouTube`, v.votes && `${v.votes.dislikes.toLocaleString()} dislikes`, !readonly && (v.refresh.checked_at ? `looked at on YouTube ${ago(new Date(v.refresh.checked_at * 1000).toISOString())}` : "not looked at on YouTube since the download")].filter(Boolean).join(" · ")}</p>{/if}
+          {#if v.sponsorblock}<p class="tk-sub">SponsorBlock: {count(Array.isArray(v.sponsorblock.segments) ? v.sponsorblock.segments.length : 0, "segment")} (fetched {ago(v.sponsorblock.fetched_at)}){#if !readonly}{" · "}<a class="tk-link" href="/settings#sponsorblock">what each kind does</a>{/if}</p>{/if}
           {#if file}
             <h3>File</h3>
             {#if file.error}<p class="tk-sub">Could not read the file: {file.error}</p>
@@ -262,9 +253,9 @@
           {/if}
           {#if v.history.length}
             <h3>What changed on YouTube</h3>
-            <ul class="tk-history">
+            <ul class="tk-file">
               {#each v.history as h}
-                <li><span class="tk-sub">{h.at.slice(0, 10)}</span>
+                <li><span class="tk-sub">{days(h.at)}</span>
                   {#if h.changes.title} title “{h.changes.title.was}” → “{h.changes.title.now}”{/if}
                   {#if h.changes.availability} {h.changes.availability.was} → {h.changes.availability.now}{/if}
                   {#if h.changes.thumbnail} new thumbnail{/if}
@@ -275,65 +266,51 @@
               {/each}
             </ul>
           {/if}
-        {:else if timeline.chapters.length}
-          <p class="tk-sub">{count(timeline.chapters.length, "chapter")}</p>
         {/if}
-        <button class="tk-link" onclick={() => (open = !open)}>{open ? "Less" : "More"}</button>
+        <button class="tk-link" aria-expanded={open} onclick={() => (open = !open)}>{open ? "Less" : "More"}</button>
       </div>
 
-      <div class="tk-watch-tabs" role="tablist">
-        <button role="tab" aria-selected={tab === "comments"} class:on={tab === "comments"} onclick={() => (tab = "comments")}>Comments</button>
-        {#if v.subtitles.length}<button role="tab" aria-selected={tab === "transcript"} class:on={tab === "transcript"} onclick={() => (tab = "transcript")}>Transcript</button>{/if}
-      </div>
-      {#if tab === "transcript" && v.subtitles.length}
-        <Transcript subtitles={v.subtitles} language={v.language} {time} onseek={seek} />
-      {:else if v.has_comments}
-        <Comments id={v.id} max={v.duration_s ?? Infinity} onseek={seek} />
+      {#if v.has_comments}
+        {#key v.id}<Comments id={v.id} channel={v.channel_name} channelId={readonly ? null : v.channel_id} max={v.duration_s ?? Infinity} onseek={seek} under={shell.phone ? top : null} />{/key}
       {:else}
-        <p class="tk-sub">No comments were kept for this video.</p>
+        <p class="tk-sub tk-nocomments">No comments were kept for this video.</p>
       {/if}
     </div>
 
-    <aside class="tk-watch-side">
-      {#if v.has_live_chat}<LiveChat id={v.id} {time} />{/if}
+    {#if !readonly && (pl || more.length)}
+    <aside class="tk-watch-next">
       {#if pl}
-        <section class="tk-pl-side">
+        <section class="tk-next">
           <header>
-            <a href={`/playlist/${encodeURIComponent(pl.id)}`}><b>{pl.title}</b></a>
-            <div class="tk-sub">{here >= 0 ? `${here + 1} / ${pl.entries.length}` : `${pl.entries.length} videos`}{pl.held < pl.items ? ` · ${pl.held} archived` : ""}</div>
+            <h2><a href={`/playlist/${encodeURIComponent(pl.id)}`}>{pl.title}</a></h2>
+            <span class="tk-sub">{here >= 0 ? `${here + 1} of ${pl.entries.length}` : count(pl.entries.length, "video")}{pl.held < pl.items ? `, ${pl.held} archived` : ""}</span>
           </header>
-          <div class="tk-pl-entries">
+          <ol class="tk-next-list long">
             {#each pl.entries as e, i (e.pos)}
               {#if e.card}
-                <div class="tk-pl-entry" class:here={i === here}><span class="n">{i === here ? "▶" : i + 1}</span><VideoCard v={e.card} compact href={`/watch/${e.id}?list=${encodeURIComponent(pl.id)}`} /></div>
+                <li class:here={i === here} aria-current={i === here ? "true" : undefined}><span class="n">{#if i === here}<Icon name="mark" size={13} />{:else}{i + 1}{/if}</span><VideoCard v={e.card} compact href={`/watch/${e.id}?list=${encodeURIComponent(pl.id)}`} /></li>
               {/if}
             {/each}
-          </div>
+          </ol>
         </section>
       {/if}
       {#if more.length}
-        <div class="tk-side-h">
-          <b>More from {v.channel_name}</b>
-          <label class="tk-check" title="Play the next one when this one ends"><input type="checkbox" checked={settings.autoplay} onchange={(e) => setSetting("autoplay", e.currentTarget.checked)} /> Autoplay</label>
-        </div>
-        <div class="tk-side-list">
-          {#each more as m (m.id)}<VideoCard v={m} mine={moreMine[m.id]} compact />{/each}
-        </div>
+        <section class="tk-next">
+          <header>
+            <h2>{pl ? `More from ${v.channel_name}` : "Up next"}</h2>
+            <label class="tk-check" title="Play the next one when this one ends"><input type="checkbox" class="switch" checked={settings.autoplay} onchange={(e) => setSetting("autoplay", e.currentTarget.checked)} /> Autoplay</label>
+          </header>
+          <div class="tk-next-list">
+            {#each pl ? more : [...(fresh ? [fresh] : []), ...more.filter((m) => m !== fresh)] as m (m.id)}<VideoCard v={m} mine={moreMine[m.id]} compact changed={(what, x) => { if (what === "deleted") more = more.filter((y) => y.id !== x.id); else if (what !== "later") moreMine[x.id] = { position_s: 0, watched_at: what === "watched" ? new Date().toISOString() : null }; }} />{/each}
+          </div>
+        </section>
       {/if}
     </aside>
+    {/if}
   </div>
-{/if}
-
-{#if confirming}
-  <div class="tk-dialog-back" role="presentation" onclick={(e) => e.target === e.currentTarget && (confirming = false)}>
-    <div class="tk-dialog" role="dialog" aria-modal="true" aria-labelledby="del-title">
-      <h2 id="del-title">Delete this video?</h2>
-      <p>The file and everything kept with it (subtitles, comments, thumbnails, history) are removed from the disk. This cannot be undone.</p>
-      <label class="tk-check"><input type="checkbox" bind:checked={ignore} /> Ignore it from now on: never download it again</label>
-      <div class="tk-dialog-buttons">
-        <button class="tk-btn" onclick={() => (confirming = false)}>Cancel</button>
-        <button class="tk-btn danger" disabled={busy} onclick={remove}>{ignore ? "Delete and ignore" : "Delete"}</button>
-      </div>
-    </div>
-  </div>
+  {#if shell.phone && !away && (panel === "transcript" || panel === "chat")}
+    <Under title={panel === "chat" ? "Live chat" : "Transcript"} {top} onclose={() => (panel = null)}>
+      {#if panel === "chat"}{@render chat()}{:else}{@render transcript()}{/if}
+    </Under>
+  {/if}
 {/if}

@@ -1,0 +1,125 @@
+/* Videos: as a card, as a row of the list, and the rows and grids they stand in. */
+.tk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 24px 16px; }
+/* one line of the grid: as many whole cards as fit, never a cut one */
+.tk-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); grid-template-rows: auto; grid-auto-rows: 0; column-gap: 16px; overflow: hidden; }
+
+.tk-card { position: relative; display: flex; flex-direction: column; gap: 9px; min-width: 0; }
+.tk-thumb { position: relative; display: block; aspect-ratio: 16 / 9; border-radius: var(--r-pic); overflow: hidden; background: var(--hover); }
+.tk-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.tk-card:hover .tk-title { color: var(--accent); }
+.tk-seen .tk-thumb img { opacity: .5; }
+.tk-dur, .tk-flag { position: absolute; padding: 0 6px; border-radius: 5px; background: rgb(0 0 0 / .8); color: #fff; font-size: 12px; font-weight: 650; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.tk-dur { right: 6px; bottom: 6px; display: flex; align-items: center; gap: 4px; }
+.tk-progress ~ .tk-dur { bottom: 9px; }
+.tk-flag { left: 6px; top: 6px; }
+.tk-flag.gone { background: #ffd166; color: #352300; }
+.tk-flag.seen { display: flex; align-items: center; gap: 4px; }
+.tk-progress { position: absolute; inset: auto 0 0; height: 4px; background: rgb(255 255 255 / .4); }
+.tk-progress i { display: block; height: 100%; background: light-dark(var(--fill), var(--p-accent)); }
+.tk-meta { display: flex; gap: 11px; min-width: 0; }
+.tk-meta .tk-avatar { margin-top: 1px; }
+.tk-meta .text { flex: 1; min-width: 0; }
+.tk-title { font-weight: 700; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.tk-meta .tk-sub { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* its menu: there on hover and for the keyboard, always on touch screens */
+.tk-card .tk-more { align-self: flex-start; width: 32px; height: 32px; margin: -5px -7px 0 -6px; opacity: 0; }
+.tk-card:hover .tk-more, .tk-more:focus-visible, .tk-more[aria-expanded="true"] { opacity: 1; }
+.tk-card > .link, .tk-vrow > .link { position: absolute; inset: 0; z-index: 1; border-radius: var(--r-pic); }
+.tk-card > .link:focus-visible { outline-offset: 5px; }
+.tk-card .tk-more, .tk-vrow :is(.tk-more, .chan) { position: relative; z-index: 2; }
+
+.tk-card.compact { flex-direction: row; gap: 12px; align-items: center; }
+.tk-card.compact .tk-thumb { flex: none; width: 152px; }
+.tk-card.compact .tk-meta { flex: 1; }
+.tk-card.compact .tk-title { font-size: 14.5px; }
+@media (hover: hover) { .tk-card.compact .tk-more { position: absolute; right: 0; top: 0; margin: 0; background: var(--panel); } }
+
+/* the list */
+.tk-list { margin: 0 -10px; }
+.tk-vrow { position: relative; display: grid; grid-template-columns: 112px minmax(0, 1fr) minmax(0, 160px) 104px 62px 100px 72px 88px 34px; gap: 0 16px; align-items: center; min-height: 75px; padding: 5px 10px; border-bottom: 1px solid var(--line); }
+.tk-list.own .tk-vrow { grid-template-columns: 112px minmax(0, 1fr) 104px 62px 100px 72px 88px 34px; }
+.tk-list.own .chan { display: none; }
+.tk-vrow.head { position: sticky; top: 0; z-index: 4; min-height: 36px; padding-block: 0; background: var(--panel); color: var(--soft); font-size: 13.5px; }
+.tk-vrow.head button { display: inline-flex; align-items: center; gap: 4px; padding: 6px 0; border: 0; background: none; color: inherit; font-weight: 500; }
+.tk-vrow.head button:hover, .tk-vrow.head button.on { color: var(--ink); }
+.tk-vrow.head .num { justify-self: end; }
+.tk-vrow:not(.head):hover { background: var(--hover); }
+.tk-vrow .tk-thumb { border-radius: 8px; }
+.tk-vrow .tk-title { font-size: 15px; }
+.tk-vrow:hover .tk-title { color: var(--accent); }
+.tk-vrow .cell { overflow: hidden; color: var(--soft); font-size: 14px; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tk-vrow .num { text-align: right; }
+.tk-vrow a.chan:hover { color: var(--accent); text-decoration: underline; }
+.tk-vrow .state { display: flex; align-items: center; gap: 7px; }
+.tk-vrow .state.new, .tk-vrow .state.part { color: var(--ink); }
+.tk-vrow .state.new::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.tk-vrow .state.gone { color: var(--warn); }
+.tk-vrow .under { display: none; }
+.tk-vrow .tk-more { width: 34px; height: 34px; }
+
+/* choosing several */
+.tk-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tk-bulk.on { position: sticky; top: 8px; z-index: 6; margin: 0 -10px 14px; padding: 10px 10px 10px 18px; border-radius: 26px; background: var(--ink); color: var(--panel); --hover: color-mix(in oklab, var(--panel) 14%, transparent); --press: color-mix(in oklab, var(--panel) 26%, transparent); }
+.tk-bulk.on .tk-btn:not(.danger), .tk-bulk.on .tk-input { color: var(--panel); }
+.tk-bulk.on .tk-btn:disabled { opacity: .45; }
+.tk-bulk .n { margin-right: 6px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.tk-bulk .tk-done { margin-left: auto; }
+.tk-bulk.on ~ .tk-list .tk-vrow.head { position: static; }
+.tk-pick { cursor: pointer; }
+.tk-pick .link { display: none; }
+.tk-pick .tk-more, .tk-pick .chan { pointer-events: none; }
+.tk-pick .tk-thumb::after { content: ""; position: absolute; left: 6px; top: 6px; width: 24px; height: 24px; border: 2px solid #fff; border-radius: 7px; background: rgb(0 0 0 / .55) center / 16px no-repeat; }
+.tk-pick .tk-flag { left: 38px; }
+.tk-pick.on .tk-thumb::after { background-color: #fff; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23111' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E"); }
+.tk-vrow.tk-pick.on { background: var(--sel); }
+.tk-card.tk-pick.on .tk-thumb { outline: 3px solid var(--accent); outline-offset: 2px; }
+.tk-stale { position: sticky; top: 10px; z-index: 5; display: flex; margin: 0 auto 14px; background: var(--fill); color: var(--on); }
+.tk-stale:hover { background: var(--fill) !important; }
+.tk-sentinel { min-height: 40px; padding: 16px 0; text-align: center; color: var(--faint); }
+
+/* a grid still to come: only when it takes a moment */
+.tk-skel { pointer-events: none; animation: tk-late .3s .25s both; }
+.tk-skel :is(.tk-thumb, i) { background: var(--hover); animation: tk-pulse 1.4s ease-in-out infinite alternate; }
+.tk-skel i { display: block; height: 12px; margin: 3px 0 7px; border-radius: 4px; }
+.tk-skel i + i { width: 55%; }
+
+@media (min-width: 861px) { .tk-vrow .tk-flag.seen { display: none; } } /* its own column says it */
+
+/* a narrow page: the list keeps what matters most and puts the rest under the title */
+@media (max-width: 1340px) {
+  .tk-vrow { grid-template-columns: 112px minmax(0, 1fr) minmax(0, 130px) 100px 60px 72px 88px 34px; gap: 0 12px; }
+  .tk-list.own .tk-vrow { grid-template-columns: 112px minmax(0, 1fr) 100px 60px 72px 88px 34px; }
+  .tk-vrow .quality { display: none; }
+}
+@media (max-width: 1040px) {
+  .tk-vrow { grid-template-columns: 112px minmax(0, 1fr) minmax(0, 120px) 60px 88px 34px; }
+  .tk-list.own .tk-vrow { grid-template-columns: 112px minmax(0, 1fr) 100px 60px 88px 34px; }
+  .tk-vrow .size, .tk-list:not(.own) .date { display: none; }
+}
+@media (max-width: 860px), (max-height: 520px) and (pointer: coarse) {
+  .tk-list .tk-vrow, .tk-list.own .tk-vrow { grid-template-columns: 124px minmax(0, 1fr) 40px; gap: 0 12px; min-height: 84px; padding: 7px 0 7px 10px; }
+  .tk-filters { flex-wrap: nowrap; }
+  .tk-filters > .tk-grow, .tk-filters .word, .tk-filters .tk-seg .on { display: none; }
+  .tk-filters .choices { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; margin-left: calc(-1 * var(--pad)); padding-left: var(--pad); overflow-x: auto; scrollbar-width: none; }
+  .tk-filters .tk-seg { padding: 0; border-radius: 20px; }
+  .tk-filters .tk-select, .tk-filters .tk-seg button { width: 44px; min-height: 40px; padding: 0; justify-content: center; color: var(--ink); }
+  .tk-vrow.head, .tk-vrow > .cell { display: none !important; }
+  .tk-vrow .tk-title { line-height: 1.28; }
+  .tk-vrow .under { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tk-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 18px 12px; }
+  .tk-grid .tk-meta .tk-avatar { display: none; }
+  .tk-thumb { border-radius: 12px; }
+  .tk-row { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: min(62%, 260px); grid-auto-rows: auto; gap: 12px; margin: 0 calc(-1 * var(--pad)); padding: 0 var(--pad); overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; scroll-padding: var(--pad); }
+  .tk-row > * { scroll-snap-align: start; }
+  .tk-row .tk-avatar { display: none; }
+  /* Home: one big card after another, as the feed of a phone */
+  .tk-feed .tk-grid { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .tk-feed .tk-grid .tk-meta .tk-avatar { display: grid; }
+  .tk-feed .tk-grid .tk-title { font-size: 16.5px; }
+  .tk-card.compact .tk-thumb { width: 132px; }
+  .tk-bulk.on { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: -8px; }
+  .tk-bulk.on > * { flex: none; order: 1; }
+  .tk-bulk.on > :is(.n, .tk-done) { order: 0; margin-left: 0; }
+}
+@media (min-width: 521px) and (max-width: 860px), (max-height: 520px) and (pointer: coarse) { .tk-feed .tk-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); } }
+@media (hover: none) { .tk-card .tk-more { opacity: 1; } .tk-card:hover .tk-title, .tk-vrow:hover .tk-title { color: inherit; } .tk-vrow:not(.head, .on):hover { background: none; } }

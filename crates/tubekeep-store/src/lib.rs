@@ -455,6 +455,16 @@ pub struct VideoRow {
     pub keep: Keep,
     /// Path of the media file relative to the library root, when it is present.
     pub media: Option<String>,
+    /// What that file holds, once it has been read (`media_info`).
+    pub file: Option<FileSummary>,
+}
+
+/// A media file in three words, for listings: how big, how tall, which codec.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSummary {
+    pub bytes: u64,
+    pub height: Option<u32>,
+    pub vcodec: Option<String>,
 }
 
 pub struct Store {
@@ -602,9 +612,28 @@ impl Store {
                 channel_name,
                 upload_date,
                 media,
+                file: None,
             })
         })
+        .map(|row: Result<VideoRow, StoreError>| {
+            let mut row = row?;
+            if row.media.is_some() {
+                row.file = self.file_summary(&row.id)?;
+            }
+            Ok(row)
+        })
         .collect()
+    }
+
+    /// Asked for each row of a page after the page is chosen: a join would read it for every row that is sorted.
+    fn file_summary(&self, id: &VideoId) -> Result<Option<FileSummary>, StoreError> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT size_bytes, height, vcodec FROM media_info WHERE video_id = ?1")?
+            .query_row([id.as_str()], |r| {
+                Ok(FileSummary { bytes: r.get::<_, i64>(0)?.max(0) as u64, height: r.get(1)?, vcodec: r.get(2)? })
+            })
+            .optional()?)
     }
 }
 

@@ -2,6 +2,7 @@
   // The built-in sign-in (`--auth login`). Behind a proxy (`--auth proxy`) there is nothing to fill in here:
   // the proxy did not pass a user, so the page says so instead of showing a form that cannot work.
   import { post } from "../lib/api.js";
+  import Icon from "../lib/Icon.svelte";
   import { session } from "../lib/session.svelte.js";
 
   let name = $state("");
@@ -25,7 +26,8 @@
 </script>
 
 <div class="tk-login">
-  <div class="tk-brand"><span class="tk-logo"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z" fill="currentColor" /></svg></span>tubekeep</div>
+<div class="box">
+  <h1><span class="tk-logo"><Icon name="mark" size={14} /></span>tubekeep</h1>
   {#if session.mode === "proxy"}
     <p>Your sign-in proxy did not say who you are. Reload the page to sign in again.</p>
     <button class="tk-btn primary" onclick={() => location.reload()}>Reload</button>
@@ -37,4 +39,5 @@
       <button class="tk-btn primary" disabled={busy}>Sign in</button>
     </form>
   {/if}
+</div>
 </div>

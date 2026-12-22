@@ -252,6 +252,55 @@ fn shrink(original: &std::path::Path, copy: &std::path::Path, w: u32) -> Result<
     write_aside(copy, &bytes)
 }
 
+/// `/thumb/<id>/at/<second>`: the picture at the start of a chapter, 320 wide, taken from the media file with ffmpeg
+/// the first time and kept in the thumbnail cache. Only the seconds a chapter starts at (its `start_s`, rounded
+/// down), so the cache stays bounded; two at a time, so a page of chapters does not keep the server busy.
+pub async fn chapter_frame(
+    State(app): State<Arc<App>>,
+    user: User,
+    Path((id, second)): Path<(String, u32)>,
+    req: Request,
+) -> Result<Response, ApiError> {
+    static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let vid = video_id(&id)?;
+    let copy = app.library.thumb_cache().join("chapters").join(format!("{}-{second}.jpg", vid.as_str()));
+    if !ready(&copy).await {
+        let timeline = crate::watch::timeline(State(Arc::clone(&app)), user, Path(id)).await?;
+        if !timeline.chapters.iter().any(|c| c.start_s.max(0.0) as u32 == second) {
+            return Err(ApiError::not_found("no chapter starts there"));
+        }
+        let rel = app
+            .db(move |s| Ok(s.video(&vid)?.and_then(|d| d.row.media)))
+            .await?
+            .ok_or_else(|| ApiError::not_found("no media for this video"))?;
+        let path = inside(&app, &rel)?;
+        let _turn = TURNS.acquire().await.map_err(|e| ApiError::internal(e.to_string()))?;
+        let to = copy.clone();
+        tokio::task::spawn_blocking(move || frame(&path, second, &to))
+            .await
+            .map_err(|e| ApiError::internal(format!("picture task: {e}")))?
+            .map_err(|e| ApiError::not_found(format!("no picture there: {e}")))?;
+    }
+    send(copy, req).await.map(cached)
+}
+
+/// Writes the frame a second after `second` (the cut itself is often black or a fade), else the one at it.
+fn frame(video: &std::path::Path, second: u32, to: &std::path::Path) -> Result<(), String> {
+    for at in [second.saturating_add(1), second] {
+        let out = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-ss", &at.to_string(), "-i"])
+            .arg(video)
+            .args(["-map", "0:v:0", "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "5", "-c:v", "mjpeg", "-f", "image2pipe", "-"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("ffmpeg: {e}"))?;
+        if !out.stdout.is_empty() {
+            return write_aside(to, &out.stdout);
+        }
+    }
+    Err("the file has no picture at that moment".into())
+}
+
 /// The picture of a video still in the queue: YouTube's 320-wide one, fetched by the server the first time and
 /// kept in the thumbnail cache. Only for queued ids, so this is no open proxy to YouTube's image server.
 pub async fn queue_cover(State(app): State<Arc<App>>, _: User, Path(id): Path<String>, req: Request) -> Result<Response, ApiError> {

@@ -160,6 +160,7 @@ pub fn build(cfg: &ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Res
         .merge(share::routes())
         .route("/media/{id}", get(media::media))
         .route("/thumb/{id}", get(media::thumb))
+        .route("/thumb/{id}/at/{second}", get(media::chapter_frame))
         .route("/cover/{id}", get(media::queue_cover))
         .route("/channel-art/{id}/{kind}", get(media::channel_art))
         .route("/subs/{id}/{file}", get(watch::subtitle))

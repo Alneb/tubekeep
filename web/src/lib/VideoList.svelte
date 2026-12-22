@@ -1,16 +1,24 @@
 <script>
-  // A grid of videos that loads more as you scroll. `path` is an API path answering a page ({items,total,page,
-  // size}); `pick` finds the page in another shape (search); `onfirst` sees the whole first answer. The user's
-  // `filters`: the page's own row of choices, which the Select button joins.
-  // progress is overlaid per page from /mine. Changing `path` starts over.
+  // Videos that load more as you scroll, as a list (the default) or a grid (`settings.view`, one choice for every
+  // page; `view` fixes it). `path` is an API path answering a page ({items,total,page,size}); `pick` finds the page in
+  // another shape (search); `onfirst` sees the whole first answer. `filters`: the page's own row of choices, which the
+  // Select button and the list/grid switch join. `sort` and `onsort`: the order, changed by the list's headings.
+  // `own`: all of one channel, which then goes unsaid. The user's progress is overlaid per page from /mine. Changing
+  // `path` starts over.
   import { untrack } from "svelte";
   import { del, get, put } from "./api.js";
   import { session } from "./session.svelte.js";
   import Icon from "./Icon.svelte";
   import { tasks } from "./tasks.svelte.js";
   import VideoCard from "./VideoCard.svelte";
+  import VideoRow from "./VideoRow.svelte";
+  import { sure } from "./dialogs.svelte.js";
+  import { setSetting, settings } from "./settings.svelte.js";
+  import { count } from "./format.js";
+  import { myPlaylists, newPlaylist } from "./actions.js";
 
-  let { path, pick = (r) => r, onfirst = null, empty = "Nothing here yet.", total = $bindable(null), row = false, bulk = false, filters = null } = $props();
+  let { path, pick = (r) => r, onfirst = null, empty = "Nothing here yet.", total = $bindable(null), row = false, bulk = false, filters = null, view = null, own = false, sort = null, onsort = null, icon = "library" } = $props();
+  const list = $derived(!row && (view ?? settings.view) === "list");
   // Bulk: "Select" turns the cards into checkboxes; the bar acts on every chosen video, one request each.
   let selecting = $state(false);
   let chosen = $state(new Set());
@@ -42,10 +50,15 @@
   }
   async function startSelect() {
     selecting = true;
-    lists = (await get("/playlists")).filter((p) => p.mine);
+    lists = await myPlaylists();
   }
   async function toPlaylist() {
     if (!target) return;
+    if (target === "new") {
+      if (await newPlaylist([...chosen])) (chosen = new Set()), (selecting = false);
+      target = "";
+      return;
+    }
     const cur = (await get(`/playlists/${encodeURIComponent(target)}`)).entries.map((e) => e.id);
     const add = [...chosen].filter((id) => !cur.includes(id));
     working = "Adding…";
@@ -59,8 +72,8 @@
       working = null;
     }
   }
-  function removeAll() {
-    if (confirm(`Delete ${chosen.size} video${chosen.size === 1 ? "" : "s"} and everything kept with them? This cannot be undone.`))
+  async function removeAll() {
+    if (await sure(`Delete ${count(chosen.size, "video")}?`, "The files and everything kept with them (subtitles, comments, pictures, history) are removed from the disk. This cannot be undone.", "Delete"))
       each("Deleting", (id) => del(`/videos/${id}`));
   }
   let items = $state([]);
@@ -132,13 +145,38 @@
     io.observe(sentinel);
     return () => io.disconnect();
   });
+  // Something was done to one video from its menu: shown at once, without starting the list over.
+  function changed(what, v) {
+    if (what === "deleted" || (what === "later" && !v.later && path.startsWith("/later")) || (what === "unwatched" && path.startsWith("/history"))) {
+      items = items.filter((x) => x.id !== v.id);
+      total -= 1;
+    } else if (what === "watched") mine[v.id] = { ...(mine[v.id] ?? { position_s: 0 }), watched_at: new Date().toISOString() };
+    else if (what === "unwatched") mine[v.id] = { position_s: 0, watched_at: null };
+  }
+  const pickable = (v) => (selecting ? (e) => {
+    if (e.type === "keydown" && e.key !== " " && e.key !== "Enter") return;
+    e.preventDefault();
+    pick1(v.id);
+  } : null);
 </script>
 
-{#snippet select()}{#if bulk && total && !selecting}<button class="tk-btn tk-select" onclick={startSelect}><Icon name="check" size={16} />Select</button>{/if}{/snippet}
-{#if filters}
-  <div class="tk-chips">{@render filters()}{@render select()}</div>
-{:else if bulk && total && !selecting}
-  <div class="tk-bulk">{@render select()}</div>
+{#snippet tools()}
+  {#if bulk && total && !selecting}<button class="tk-chip tk-select" onclick={startSelect} title="Choose several"><Icon name="check" size={16} /><span class="word">Select</span></button>{/if}
+  {#if !view && !row}
+    <div class="tk-seg" role="group" aria-label="Show as">
+      <button class:on={list} aria-pressed={list} onclick={() => setSetting("view", "list")} aria-label="List" title="List"><Icon name="rows" size={18} /></button>
+      <button class:on={!list} aria-pressed={!list} onclick={() => setSetting("view", "grid")} aria-label="Grid" title="Grid"><Icon name="library" size={17} /></button>
+    </div>
+  {/if}
+{/snippet}
+{#snippet head(label, asc, desc = asc, cls = "")}
+  {@const on = (sort || "newest") === asc || (sort || "newest") === desc}
+  {#if onsort}<button class={cls} class:on aria-label={`Sort by ${label.toLowerCase()}`} onclick={() => onsort((sort || "newest") === asc ? desc : asc)}>{label}{#if on}<Icon name={(sort || "newest") === asc ? "down" : "up"} size={14} />{/if}</button>
+  {:else}<span class={cls}>{label}</span>{/if}
+{/snippet}
+
+{#if !selecting && (filters || (bulk && total) || (!view && !row && total))}
+  <div class="tk-chips tk-filters"><div class="choices">{@render filters?.()}</div><span class="tk-grow"></span>{@render tools()}</div>
 {/if}
 {#if bulk && selecting}
   <div class="tk-bulk on">
@@ -151,15 +189,12 @@
       {:else}
         <button class="tk-btn" disabled={!chosen.size || working} onclick={() => each("Saving", (id) => put(`/videos/${id}/later`, { later: true }))}>Watch later</button>
       {/if}
-      {#if lists.length}
-        <select class="tk-input tk-sort" bind:value={target} aria-label="Playlist"><option value="">Add to playlist…</option>{#each lists as p (p.id)}<option value={p.id}>{p.title}</option>{/each}</select>
-        <button class="tk-btn" disabled={!chosen.size || !target || working} onclick={toPlaylist}>Add</button>
-      {/if}
+      <select class="tk-input" bind:value={target} onchange={toPlaylist} disabled={!chosen.size || working} aria-label="Add to a playlist"><option value="">Add to playlist…</option>{#each lists as p (p.id)}<option value={p.id}>{p.title}</option>{/each}<option value="new">New playlist…</option></select>
       {#if session.me?.admin}<button class="tk-btn" disabled={!chosen.size || working} title="The next nightly refresh takes them first"
         onclick={() => each("Queueing", (id) => put(`/videos/${id}/refresh`, { queued: true }))}><Icon name="refresh" size={16} />Refresh</button>{/if}
       {#if session.me?.admin}<button class="tk-btn danger" disabled={!chosen.size || working} onclick={removeAll}><Icon name="trash" size={16} />Delete</button>{/if}
-      <button class="tk-btn tk-done" onclick={() => ((selecting = false), (chosen = new Set()))}>Done</button>
       {#if working}<span class="n">{working}</span>{/if}
+      <button class="tk-btn tk-done" onclick={() => ((selecting = false), (chosen = new Set()))}>Done</button>
   </div>
 {/if}
 {#if stale && !selecting}
@@ -168,22 +203,19 @@
 {#if error}
   <p class="tk-error">{error}</p>
 {:else if total === 0}
-  <p class="tk-empty">{empty}</p>
+  <p class="tk-empty"><Icon name={icon} size={34} />{empty}</p>
 {/if}
-<div class={row ? "tk-row" : "tk-grid"}>
-  {#each items as v (v.id)}
-    {#if selecting}
-      <div class="tk-pick" class:on={chosen.has(v.id)} role="checkbox" aria-checked={chosen.has(v.id)} tabindex="0"
-        onclick={(e) => { e.preventDefault(); pick1(v.id); }} onkeydown={(e) => (e.key === " " || e.key === "Enter") && (e.preventDefault(), pick1(v.id))}>
-        <span class="box"><Icon name="check" size={14} /></span>
-        <VideoCard {v} mine={mine[v.id]} />
-      </div>
-    {:else}
-      <VideoCard {v} mine={mine[v.id]} />
+{#if list && items.length}
+  <div class="tk-list" class:own>
+    <div class="tk-vrow head"><span></span>{@render head("Video", "title")}<span class="chan">Channel</span>{@render head("Date", "newest", "oldest", "date")}{@render head("Length", "longest", "shortest", "num")}<span class="quality">Quality</span><span class="num size">Size</span><span>State</span><span></span></div>
+    {#each items as v (v.id)}<VideoRow {v} {own} mine={mine[v.id]} {changed} pick={pickable(v)} on={selecting && chosen.has(v.id)} />{/each}
+  </div>
+{:else}
+  <div class={row ? "tk-row" : "tk-grid"}>
+    {#each items as v (v.id)}<VideoCard {v} {own} mine={mine[v.id]} {changed} pick={pickable(v)} on={selecting && chosen.has(v.id)} />{/each}
+    {#if loading && !items.length}
+      {#each { length: row ? 4 : 8 } as _}<div class="tk-card tk-skel" aria-hidden="true"><div class="tk-thumb"></div><div><i></i><i></i></div></div>{/each}
     {/if}
-  {/each}
-  {#if loading && !items.length}
-    {#each { length: row ? 4 : 8 } as _}<div class="tk-card tk-skel" aria-hidden="true"><div class="tk-thumb"></div><div><i></i><i></i></div></div>{/each}
-  {/if}
-</div>
+  </div>
+{/if}
 {#if !row}<div bind:this={sentinel} class="tk-sentinel">{#if loading && items.length}Loading…{/if}</div>{/if}

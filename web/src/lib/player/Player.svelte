@@ -11,16 +11,22 @@
   //   per category: skip (with Undo), mute, ask, show;
   // - YouTube's keys (keys.js), speed 0.25–3× with the pitch kept, captions drawn by us (any style, the same
   //   cues as the transcript), theater / fullscreen / picture-in-picture, lock-screen controls (Media Session),
-  //   double-tap ±10 s on touch screens;
+  //   full screen turned to the video's shape;
+  // - two sets of controls over the same engine: the row below for a mouse, TouchControls.svelte for fingers. The
+  //   pointer used last decides, not the width, so a laptop with a touch screen gets both. The choices of either are
+  //   the app's menu (Menu.svelte): a popup, or a sheet;
   // - progress saved every 10 s of playback, on pause, when the tab is hidden and on leaving;
   // - a clear message, with the download, when the browser cannot play the file.
   import { onMount, untrack } from "svelte";
   import Icon from "../Icon.svelte";
+  import Menu from "../Menu.svelte";
   import SeekBar from "./SeekBar.svelte";
+  import TouchControls from "./TouchControls.svelte";
   import { duration as fmt } from "../format.js";
   import { captionLangs, cuesAt, orderTracks, parseVtt, pickTrack, preferredTrack, trackName } from "../text.js";
   import { KEYS, SPEEDS, keyAction, stepSpeed } from "./keys.js";
   import { BY_ID, askAt, highlight, muteAt, skipFrom } from "./sponsorblock.js";
+  import { now as strip } from "./now.svelte.js";
   import { CAPTION_BGS, setSetting, settings } from "../settings.svelte.js";
 
   let {
@@ -33,6 +39,9 @@
     next = null, // { id, title } of the video after this one
     start = null, // seconds to start at (`?t=`), over the saved position
     onnext,
+    away = false, // the page is not shown (a phone, looking around while it plays): no keys, no picture
+    autostart = false, // came from the video before: goes on playing
+    onback, // the way back from the page, for the touch controls (none: only full screen can be left)
   } = $props();
 
   let root = $state();
@@ -46,9 +55,8 @@
   let buffered = $state([]);
   let scrubbing = $state(false);
   let idle = $state(false);
-  let menu = $state(null); // null | "settings"
-  let help = $state(false);
-  let osd = $state(null); // { text, n }
+  let menu = $state(null); // null | { page, anchor, sheet }
+  let osd = $state(null); // { text, side, n }
   let toast = $state(null); // { text, undo }
   let error = $state(null);
   let noPicture = $state(false);
@@ -77,7 +85,8 @@
   // The track shown: on opening, the first wanted language the video has, when captions are on.
   let capLabel = $state(untrack(() => (settings.captionsOn ? pickTrack(v.subtitles ?? [], captionLangs(settings.captionLangs)) : "")));
   const capText = $derived(capLabel ? cuesAt(cues, now).map((c) => c.text).join("\n") : "");
-  const chapter = $derived(chapters.findLast?.((c) => c.start_s <= now)?.title ?? "");
+  const chapterNow = $derived(chapters.findLast?.((c) => c.start_s <= now) ?? null);
+  const chapter = $derived(chapterNow?.title ?? "");
 
   // ---- captions: the chosen track's cues, fetched once per track
   const cueCache = new Map();
@@ -168,8 +177,8 @@
 
   // ---- transient messages
   let osdTimer, toastTimer, idleTimer;
-  function flash(text) {
-    osd = { text, n: (osd?.n ?? 0) + 1 };
+  function flash(text, side = 0) {
+    osd = { text, side, n: (osd?.n ?? 0) + 1 };
     clearTimeout(osdTimer);
     osdTimer = setTimeout(() => (osd = null), 900);
   }
@@ -181,7 +190,12 @@
   function wake() {
     idle = false;
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => playing && !menu && (idle = true), 2500);
+    idleTimer = setTimeout(() => playing && !menu && !scrubbing && (idle = true), touch ? 3500 : 2500);
+  }
+
+  function scrub(on) {
+    scrubbing = on;
+    wake();
   }
 
   // ---- commands (buttons and keys alike)
@@ -214,8 +228,12 @@
   async function toggleFull() {
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
-      else if (root.requestFullscreen) await root.requestFullscreen();
-      else video.webkitEnterFullscreen?.(); // iPhone Safari: only the video element can go full screen
+      else if (root.requestFullscreen) {
+        await root.requestFullscreen({ navigationUI: "hide" });
+        // A phone held upright would show a wide video as a strip: turn with it. Only phones and tablets can.
+        const upright = video.videoHeight > video.videoWidth;
+        await screen.orientation?.lock?.(upright ? "portrait" : "landscape").catch(() => {});
+      } else video.webkitEnterFullscreen?.(); // iPhone Safari: only the video element can go full screen
     } catch {}
   }
   // Cast: the browser's own (Remote Playback API: Chromecast in Chrome and Edge; AirPlay in Safari). The button
@@ -257,7 +275,7 @@
   function run(a) {
     switch (a.do) {
       case "toggle": return toggle();
-      case "seekBy": seek(video.currentTime + a.by); return flash(`${a.by > 0 ? "+" : "−"}${Math.abs(a.by)} s`);
+      case "seekBy": seek(video.currentTime + a.by); return flash(`${a.by > 0 ? "+" : "−"}${Math.abs(a.by)} s`, touch ? Math.sign(a.by) : 0);
       case "seekTo": return seek((video.duration || dur) * a.fraction);
       case "frame":
         if (!video.paused) return;
@@ -271,20 +289,47 @@
       case "mute": toggleMute(); return flash(settings.muted ? "Muted" : "Sound on");
       case "captions": return toggleCaptions();
       case "pip": return togglePip();
-      case "help": help = !help; return;
+      case "help": return openMenu("keys", gear);
     }
   }
 
   let engaged = false;
-  const pointed = (e) => (engaged = !!root?.contains(e.target));
-  function onkey(e) {
-    if (document.querySelector('[aria-modal="true"]')) return;
-    if (e.key === "Escape" && (menu || help)) {
-      menu = null;
-      help = false;
-      return;
+  let keyed = false; // the focus was last moved with the keyboard
+  let onPicture = false; // the last press began on the picture, not on a control
+  function pointed(e) {
+    keyed = false;
+    engaged = !!root?.contains(e.target);
+    if (!engaged) return;
+    const finger = e.pointerType !== "mouse";
+    // A phone's browser gives a tap that just misses a button to that button. Here a miss is a tap on the picture,
+    // which must never play or pause: what lies exactly under the finger counts.
+    const hit = finger && e.target.closest("button") ? document.elementFromPoint(e.clientX, e.clientY) : e.target;
+    const picture = !!surface?.contains(hit);
+    onPicture = picture;
+    // The first touch on a laptop with both: on the picture the finger's controls come at once; on one of the
+    // mouse's buttons, only after it has done its work.
+    if (finger && !touch) picture ? (touch = true) : setTimeout(() => menu || (touch = true), 400);
+    // A finger on a control keeps the controls up; on the picture, the tap itself decides (surfaceUp).
+    if (!picture) wake();
+  }
+  // The click of such a tap still goes to the button: only a press that began on it counts.
+  function clicked(e) {
+    if (touch && onPicture && e.detail > 0 && !surface?.contains(e.target)) {
+      e.stopPropagation();
+      e.preventDefault();
     }
-    const a = keyAction(e);
+  }
+  function moved(e) {
+    if (e.pointerType !== "mouse") return;
+    if (!menu) touch = false;
+    wake();
+  }
+  function onkey(e) {
+    if (away || document.querySelector('dialog[open]')) return;
+    if (e.key === "Tab") keyed = true;
+    // Space plays and pauses also after a click on a button of the player, which keeps the focus. For somebody going
+    // through the buttons with Tab, it presses them.
+    const a = e.key === " " && !keyed && !menu && root?.contains(e.target) && e.target.tagName === "BUTTON" ? { do: "toggle" } : keyAction(e);
     if (!a || !video) return;
     // Up/Down are the volume only once the player was clicked or tapped (as on YouTube): otherwise they scroll
     // the page, to read the description and the comments.
@@ -294,30 +339,118 @@
     wake();
   }
 
-  // ---- touch: tap shows the controls, double-tap on a side seeks 10 s
+  // ---- the picture. A mouse click plays and pauses, as everywhere on a desktop. A finger's tap only shows or hides
+  // the controls, whatever plays; a double tap on a side skips 10 s, and each tap right after it 10 s more. What a tap
+  // means is decided by what was on screen when the finger came down.
+  const STILL_PX = 14; // a finger never keeps still
+  const coarse = matchMedia("(pointer: coarse)");
+  let touch = $state(coarse.matches);
+  let surface = $state();
+  let press = null; // the finger or button that is down: { id, x, y, hidden, closing }
   let lastTap = { t: 0, x: 0 };
+  let seekingUntil = 0; // until then a single tap on the same side skips on
+  let byMouse = true;
+  let hideTimer;
+  // For the moment in which a second tap may follow, the controls that the first one brought up let taps through:
+  // the button under the finger would take it.
+  let tapping = $state(false);
+  let tapTimer;
+  function expectTap(ms) {
+    tapping = true;
+    clearTimeout(tapTimer);
+    tapTimer = setTimeout(() => (tapping = false), ms);
+  }
+  function surfaceDown(e) {
+    if (!onPicture) return void (press = null);
+    byMouse = e.pointerType === "mouse";
+    press = e.isPrimary ? { id: e.pointerId, x: e.clientX, y: e.clientY, hidden: idle, closing: performance.now() - menuClosed < 100 } : null;
+  }
   function surfaceUp(e) {
-    if (e.pointerType === "mouse") {
-      if (e.button === 0) {
-        menu ? (menu = null) : toggle();
-      }
+    const p = press;
+    press = null;
+    if (!p || p.id !== e.pointerId || p.closing) return; // the press that closes a menu does nothing else
+    if (byMouse) {
+      if (e.button === 0) toggle();
       return;
     }
+    if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > STILL_PX) return; // a swipe
+    clearTimeout(hideTimer);
     const r = root.getBoundingClientRect();
     const x = (e.clientX - r.left) / r.width;
-    const nowMs = performance.now();
-    if (nowMs - lastTap.t < 300 && Math.abs(x - lastTap.x) < 0.15 && (x < 0.35 || x > 0.65)) {
-      run({ do: "seekBy", by: x < 0.5 ? -10 : 10 });
-      lastTap = { t: 0, x };
-      return;
-    }
-    lastTap = { t: nowMs, x };
-    if (idle || !started) {
-      wake();
-      if (!started) toggle();
-    } else if (x >= 0.35 && x <= 0.65) toggle();
+    const side = x < 0.4 ? -1 : x > 0.6 ? 1 : 0;
+    const t = performance.now();
+    const again = Math.abs(x - lastTap.x) < 0.2 && (t - lastTap.t < 300 || t < seekingUntil);
+    lastTap = { t, x };
+    expectTap(side && again ? 600 : 300);
+    if (side && again) {
+      seekingUntil = t + 600;
+      run({ do: "seekBy", by: side * 10 });
+      if (!p.hidden) wake();
+    } else if (p.hidden || again) wake();
+    else if (!started) return; // nothing plays yet: the play button stays
+    else if (side) hideTimer = setTimeout(() => (idle = true), 280); // unless a second tap comes
     else idle = true;
   }
+
+  // ---- the menu: the same pages for both sets of controls
+  let gear = $state(); // the mouse's settings button
+  let ctl = $state(); // the seek bar's row: the popup stays above it
+  let menuClosed = 0;
+  function openMenu(page, anchor) {
+    if (menu) return closeMenu();
+    wake();
+    menu = { page, anchor: anchor?.isConnected ? anchor : root.querySelector('[aria-label="Settings"]'), sheet: touch };
+  }
+  function closeMenu() {
+    menu = null;
+    menuClosed = performance.now();
+    wake();
+  }
+  const rateName = (x) => (x === 1 ? "Normal" : `${x}×`);
+  const capital = (x) => x[0].toUpperCase() + x.slice(1);
+  let height = $state(0); // of the picture, for the quality
+  const pages = $derived({
+    main: {
+      title: "Settings",
+      rows: [
+        ...(menu?.sheet && next ? [{ icon: "next", label: "Next video", value: next.title, on: () => onnext?.() }] : []),
+        { icon: "speed", label: "Speed", value: rateName(settings.speed), to: "speed" },
+        { icon: "captions", label: "Captions", value: !subs.length ? "None" : capLabel ? subName(subs.find((s) => label(s) === capLabel)) : "Off", ...(subs.length ? { to: "captions" } : {}) },
+        ...(subs.length ? [{ icon: "text", label: "Caption style", value: `${capital(settings.captionSize)}, ${CAPTION_BGS.find(([c]) => c === settings.captionBg)?.[1].toLowerCase() ?? ""}`, to: "style" }] : []),
+        ...(chapters.length ? [{ icon: "list", label: "Chapters", value: chapter, to: "chapters" }] : []),
+        // Not a choice: the library keeps one file per video.
+        ...(height ? [{ icon: "film", label: "Quality", value: `${height}p` }] : []),
+        { icon: "headphones", label: "Audio only", toggle: !!(v.audio || settings.audioMode), disabled: v.audio, on: () => setSetting("audioMode", !settings.audioMode) },
+        ...(menu?.sheet
+          ? [
+              { icon: "volumeOff", label: "Mute", toggle: settings.muted, on: toggleMute },
+              ...(document.pictureInPictureEnabled ? [{ icon: "pip", label: "Picture in picture", on: togglePip }] : []),
+              ...(castable ? [{ icon: "cast", label: "Cast to a device", on: cast }] : []),
+            ]
+          : [{ icon: "keyboard", label: "Keyboard shortcuts", to: "keys" }]),
+        ...(location.pathname.startsWith("/s/") ? [] : [{ icon: "sliders", label: "SponsorBlock and more", href: "/settings#playback" }]),
+      ],
+    },
+    speed: { title: "Speed", titled: true, rows: SPEEDS.map((x) => ({ label: rateName(x), checked: settings.speed === x, on: () => setRate(x) })) },
+    captions: {
+      title: "Captions",
+      rows: [
+        { label: "Off", checked: !capLabel, on: () => setCaptions("") },
+        ...menuSubs.map((x) => ({ label: subName(x), checked: capLabel === label(x), on: () => setCaptions(label(x)) })),
+      ],
+    },
+    style: {
+      title: "Caption style",
+      rows: [
+        { head: "Size" },
+        ...["small", "medium", "large", "huge"].map((x) => ({ label: capital(x), checked: settings.captionSize === x, stay: true, on: () => setSetting("captionSize", x) })),
+        { head: "Background" },
+        ...CAPTION_BGS.map(([x, name]) => ({ label: name, checked: settings.captionBg === x, stay: true, on: () => setSetting("captionBg", x) })),
+      ],
+    },
+    chapters: { title: "Chapters", titled: true, rows: chapters.map((c) => ({ label: c.title, value: fmt(c.start_s), checked: c === chapterNow, close: true, on: () => seek(c.start_s) })) },
+    keys: { title: "Keyboard shortcuts", titled: true, rows: KEYS.map(([k, what]) => ({ label: capital(what), value: k })) },
+  });
 
   // ---- the desktop's and the lock screen's media controls (MPRIS on Linux, headset buttons, the browser's own
   // media panel): what plays, whether it plays, and the buttons. The artwork is the JPEG copy, with its size:
@@ -370,11 +503,12 @@
 
   // ---- media element events
   function loaded() {
-    dur = video.duration || dur;
+    dur = strip.duration = video.duration || dur;
     video.preservesPitch = true;
     video.playbackRate = settings.speed;
     video.volume = settings.volume;
     video.muted = settings.muted;
+    height = Math.min(video.videoWidth, video.videoHeight);
     noPicture = video.videoWidth === 0 && v.kind !== "audio" && !v.audio;
     const p = v.me?.position_s || 0;
     if (start != null && (!dur || start < dur)) {
@@ -384,13 +518,14 @@
       video.currentTime = p;
       now = p;
     }
+    if (autostart) video.play().catch(() => {}); // refused: the play button is there
   }
   function progressed() {
     const b = video.buffered;
     buffered = Array.from({ length: b.length }, (_, i) => [b.start(i), b.end(i)]);
   }
   function timeupdate() {
-    time = video.currentTime;
+    time = strip.time = video.currentTime;
     // No frames (paused, audio only, a hidden or background tab): the time event drives the checks instead.
     if (video.paused || performance.now() - lastFrame > 400) tick();
     save();
@@ -409,14 +544,19 @@
     window.addEventListener("keydown", onkey);
     window.addEventListener("pointerdown", pointed, true);
     const hidden = () => document.visibilityState === "hidden" && save(true);
-    const fsChange = () => (full = !!document.fullscreenElement);
+    const fsChange = () => {
+      full = !!document.fullscreenElement;
+      if (!full) try { screen.orientation?.unlock?.(); } catch {}
+    };
     document.addEventListener("visibilitychange", hidden);
     document.addEventListener("fullscreenchange", fsChange);
     if ("requestVideoFrameCallback" in HTMLVideoElement.prototype) frameHandle = video.requestVideoFrameCallback(frameLoop);
     const ms = navigator.mediaSession;
     if (ms) claimMediaSession(ms);
     wake();
+    Object.assign(strip, { video: v, playing: false, time: 0, duration: dur, toggle });
     return () => {
+      if (strip.toggle === toggle) Object.assign(strip, { video: null, playing: false, toggle: null });
       window.removeEventListener("keydown", onkey);
       window.removeEventListener("pointerdown", pointed, true);
       document.removeEventListener("visibilitychange", hidden);
@@ -426,6 +566,8 @@
       clearTimeout(osdTimer);
       clearTimeout(toastTimer);
       clearTimeout(idleTimer);
+      clearTimeout(tapTimer);
+      clearTimeout(hideTimer);
       // Only while the session is still ours: on the way to the next video the new player may have claimed it already.
       if (ms && media.owner === me) {
         for (const k of MEDIA_ACTIONS) try { ms.setActionHandler(k, null); } catch {}
@@ -436,19 +578,20 @@
   });
 </script>
 
-<div bind:this={root} class="tk-pl" class:idle class:playing class:full class:listen={v.audio || settings.audioMode}
+<div bind:this={root} class="tk-pl" class:touch class:mouse={!touch} class:idle class:tapping class:started class:playing class:full class:listen={v.audio || settings.audioMode}
   style:--listen-art={`url("${v.thumb_url}")`}
   style:--cap-size={{ small: 2.2, medium: 2.9, large: 3.7, huge: 4.8 }[settings.captionSize]}
-  onpointermove={wake} role="region" aria-label="Video player">
+  onpointermove={moved} onpointerdown={surfaceDown} onpointerup={surfaceUp} onpointercancel={() => (press = null)} onclickcapture={clicked} role="region" aria-label="Video player">
   <!-- svelte-ignore a11y_media_has_caption (captions are drawn by the player, from the same WebVTT files) -->
   <video bind:this={video} src={v.media_url} poster={v.thumb_url} preload="metadata" playsinline
     onloadedmetadata={loaded} ontimeupdate={timeupdate} onwaiting={waitingOn} onstalled={() => !video.paused && waitingOn()}
     onplaying={waitingOff} oncanplay={waitingOff} onseeking={() => started && waitingOn()} onprogress={progressed} onseeked={() => { waitingOff(); tick(); }}
-    onplay={() => { playing = true; started = true; wake(); mediaState("playing"); }} onpause={() => { playing = false; idle = false; save(true); mediaState("paused"); }}
-    onended={() => { playing = false; idle = false; save(true); mediaState("none"); onended?.(); }}
+    onplay={() => { playing = strip.playing = true; started = true; wake(); mediaState("playing"); }} onpause={() => { playing = strip.playing = false; idle = false; save(true); mediaState("paused"); }}
+    onended={() => { playing = strip.playing = false; idle = false; save(true); mediaState("none"); onended?.(); }}
     onerror={failed} onenterpictureinpicture={() => (pip = true)} onleavepictureinpicture={() => (pip = false)}></video>
 
-  <div class="tk-pl-surface" role="presentation" onpointerup={surfaceUp} ondblclick={(e) => e.pointerType !== "touch" && toggleFull()}></div>
+  <!-- Chrome sends a dblclick for a double tap too, and it does not say that a finger made it. -->
+  <div bind:this={surface} class="tk-pl-surface" role="presentation" ondblclick={() => byMouse && toggleFull()}></div>
 
   {#if capText && !pip}
     <div class="tk-pl-cap" data-bg={settings.captionBg}>{#each capText.split("\n").filter((l) => l.trim()) as line}<span>{line}</span>{/each}</div>
@@ -456,7 +599,7 @@
 
   {#if buffering && !error}<div class="tk-pl-spin" role="status" aria-label="Loading"></div>{/if}
 
-  {#if !started && !error}
+  {#if !started && !error && !touch}
     <button class="tk-pl-big" aria-label="Play" onclick={toggle}><Icon name="play" size={40} /></button>
   {/if}
 
@@ -469,76 +612,51 @@
     <div class="tk-pl-warn">This browser plays the sound but not the picture (its codec is not supported). <a href={v.media_url} download>Download</a></div>
   {/if}
 
-  {#if osd}{#key osd.n}<div class="tk-pl-osd">{osd.text}</div>{/key}{/if}
+  {#if osd}{#key osd.n}<div class="tk-pl-osd" class:left={osd.side < 0} class:right={osd.side > 0}>{osd.text}</div>{/key}{/if}
 
-  <div class="tk-pl-float" hidden={!!menu || help}>
+  {#if touch && !error}
+    <TouchControls title={v.title} {playing} {full} time={now} duration={dur} chapter={toast || ask ? "" : chapter} captions={subs.length ? !!capLabel : null} menuOpen={!!menu}
+      bar={{ buffered, chapters, heatmap, segments, onseek: seek, onscrub: scrub }}
+      onback={full ? toggleFull : onback} onplay={toggle} onskip={(by) => run({ do: "seekBy", by })} oncaptions={toggleCaptions} onmenu={(b) => openMenu("main", b)} onfull={toggleFull} />
+  {/if}
+
+  <div class="tk-pl-float" hidden={!!menu}>
     {#if toast}
       <div class="tk-pl-toast">{toast.text}<button onclick={() => { toast.undo(); toast = null; }}>Undo</button></div>
     {/if}
-    {#if ask}
+    {#if ask && !(touch && toast)}
       <button class="tk-pl-ask" onclick={() => { undone.add(ask.uuid); seek(ask.end_s); }}>
         <i style:background={BY_ID[ask.category]?.color}></i>Skip {BY_ID[ask.category]?.name.toLowerCase()}
       </button>
     {/if}
-    {#if hl && now < hl.start_s - 1 && started}
-      <button class="tk-pl-ask" onclick={() => seek(hl.start_s)}><i style:background={BY_ID.poi_highlight.color}></i>Jump to the highlight</button>
+    <!-- With the controls only: it would cover the picture up to the highlight. On a phone it is in no one's way there. -->
+    {#if hl && now < hl.start_s - 1 && started && !idle && !(touch && (toast || ask))}
+      <button class="tk-pl-ask" onclick={() => seek(hl.start_s)}><i style:background={BY_ID.poi_highlight.color}></i>{touch ? "Highlight" : "Jump to the highlight"}</button>
     {/if}
   </div>
 
-  {#if help}
-    <div class="tk-pl-help" role="dialog" aria-label="Keyboard shortcuts">
-      <h3>Keys</h3>
-      <dl>{#each KEYS as [k, what]}<dt>{k}</dt><dd>{what}</dd>{/each}</dl>
-      <button class="tk-btn" onclick={() => (help = false)}>Close</button>
-    </div>
-  {/if}
+  {#if menu}<Menu {pages} page={menu.page} anchor={menu.anchor} over={ctl} sheet={menu.sheet} onclose={closeMenu} />{/if}
 
-  {#if menu === "settings"}
-    <div class="tk-pl-menu" role="menu">
-      <div class="tk-pl-menu-h">Speed</div>
-      <div class="tk-pl-chips">
-        {#each SPEEDS as s}<button class:on={settings.speed === s} onclick={() => setRate(s)}>{s === 1 ? "Normal" : `${s}×`}</button>{/each}
-      </div>
-      <div class="tk-pl-menu-h">Captions</div>
-      <div class="tk-pl-chips">
-        <button class:on={!capLabel} onclick={() => setCaptions("")}>Off</button>
-        {#each menuSubs as s}<button class:on={capLabel === label(s)} onclick={() => setCaptions(label(s))}>{subName(s)}</button>{/each}
-      </div>
-      <div class="tk-pl-menu-h">Caption size</div>
-      <div class="tk-pl-chips">
-        {#each ["small", "medium", "large", "huge"] as s}<button class:on={settings.captionSize === s} onclick={() => setSetting("captionSize", s)}>{s}</button>{/each}
-      </div>
-      <div class="tk-pl-menu-h">Caption backdrop</div>
-      <div class="tk-pl-chips">
-        {#each CAPTION_BGS as [c, name]}<button class:on={settings.captionBg === c} onclick={() => setSetting("captionBg", c)}>{name}</button>{/each}
-      </div>
-      {#if !location.pathname.startsWith("/s/")}<a class="tk-pl-menu-link" href="/settings#playback">SponsorBlock and more…</a>{/if}
-    </div>
-  {/if}
-
+  {#if !touch && !error}
   <div class="tk-pl-ctl">
-    <SeekBar duration={dur} time={now} {buffered} {chapters} {heatmap} {segments} onseek={seek} onscrub={(s) => (scrubbing = s)} />
+    <div bind:this={ctl}><SeekBar duration={dur} time={now} {buffered} {chapters} {heatmap} {segments} onseek={seek} onscrub={scrub} /></div>
     <div class="tk-pl-row">
-      <button class="tk-pl-btn" onclick={toggle} aria-label={playing ? "Pause (k)" : "Play (k)"} title={playing ? "Pause (k)" : "Play (k)"}><Icon name={playing ? "pause" : "play"} size={20} /></button>
+      <button class="tk-pl-btn" onclick={toggle} aria-label={playing ? "Pause (k)" : "Play (k)"} title={playing ? "Pause (k)" : "Play (k)"}><Icon name={playing ? "pause" : "play"} size={22} /></button>
       {#if next}<button class="tk-pl-btn" onclick={() => onnext?.()} aria-label="Next video" title={`Next: ${next.title}`}><Icon name="next" size={20} /></button>{/if}
-      <div class="tk-pl-vol">
-        <button class="tk-pl-btn" onclick={toggleMute} aria-label={settings.muted ? "Unmute (m)" : "Mute (m)"} title={sbMuted ? "Muted by SponsorBlock" : "Mute (m)"}>
-          <Icon name={settings.muted || sbMuted || settings.volume === 0 ? "volumeOff" : "volume"} size={20} /></button>
-        <input type="range" min="0" max="1" step="0.05" value={settings.muted ? 0 : settings.volume} aria-label="Volume" oninput={(e) => setVolume(+e.currentTarget.value)} />
-      </div>
+      <button class="tk-pl-btn" onclick={toggleMute} aria-label={settings.muted ? "Unmute (m)" : "Mute (m)"} title={sbMuted ? "Muted by SponsorBlock" : settings.muted ? "Unmute (m)" : "Mute (m)"}>
+        <Icon name={settings.muted || sbMuted || settings.volume === 0 ? "volumeOff" : "volume"} size={20} /></button>
+      <input class="tk-pl-vol" type="range" min="0" max="1" step="0.05" value={settings.muted ? 0 : settings.volume} style:--vol="{(settings.muted ? 0 : settings.volume) * 100}%" aria-label="Volume" oninput={(e) => setVolume(+e.currentTarget.value)} />
       <span class="tk-pl-time">{fmt(now)} / {fmt(dur)}</span>
-      {#if chapter}<span class="tk-pl-chapter">· {chapter}</span>{/if}
+      {#if chapter}<button class="tk-pl-text tk-pl-chapter" onclick={(e) => openMenu("chapters", e.currentTarget)} aria-haspopup="menu" title="Chapters"><span>{chapter}</span></button>{/if}
       <span class="tk-pl-grow"></span>
-      {#if settings.speed !== 1}<span class="tk-pl-rate">{settings.speed}×</span>{/if}
+      <button class="tk-pl-text tk-pl-rate" class:on={settings.speed !== 1} onclick={(e) => openMenu("speed", e.currentTarget)} aria-haspopup="menu" aria-label={`Speed: ${rateName(settings.speed)}`} title="Speed (< >)">{settings.speed}×</button>
       <button class="tk-pl-btn" class:on={!!capLabel} onclick={toggleCaptions} disabled={!subs.length} aria-label="Captions (c)" title={subs.length ? "Captions (c)" : "No captions"}><Icon name="captions" size={20} /></button>
-      <button class="tk-pl-btn" class:on={menu === "settings"} onclick={() => (menu = menu ? null : "settings")} aria-label="Settings" title="Speed, captions"><Icon name="settings" size={20} /></button>
-      <button class="tk-pl-btn tk-pl-wide" onclick={() => (help = !help)} aria-label="Keys (?)" title="Keys (?)"><Icon name="keyboard" size={20} /></button>
-      <button class="tk-pl-btn" class:on={v.audio || settings.audioMode} disabled={v.audio} onclick={() => setSetting("audioMode", !settings.audioMode)}
-        aria-label="Audio only" title={v.audio ? "This file is sound only" : "Audio only: hide the picture"}><Icon name="headphones" size={20} /></button>
-      <button class="tk-pl-btn tk-pl-wide" class:on={settings.theater} onclick={() => run({ do: "theater" })} aria-label="Theater mode (t)" title="Theater mode (t)"><Icon name="theater" size={20} /></button>
+      <button bind:this={gear} class="tk-pl-btn" class:open={menu?.page === "main"} onclick={(e) => openMenu("main", e.currentTarget)} aria-label="Settings" aria-haspopup="menu" aria-expanded={menu?.page === "main"} title="Settings"><Icon name="settings" size={20} /></button>
       {#if castable}<button class="tk-pl-btn" onclick={cast} aria-label="Cast to a device" title="Cast to a TV or speaker"><Icon name="cast" size={20} /></button>{/if}
-      <button class="tk-pl-btn" onclick={togglePip} aria-label="Picture in picture (i)" title="Picture in picture (i)"><Icon name="pip" size={20} /></button>
+      <button class="tk-pl-btn tk-pl-wide" onclick={togglePip} aria-label="Picture in picture (i)" title="Picture in picture (i)"><Icon name="pip" size={20} /></button>
+      <button class="tk-pl-btn tk-pl-wide" class:on={settings.theater} onclick={() => run({ do: "theater" })} aria-label="Theater mode (t)" title="Theater mode (t)"><Icon name="theater" size={20} /></button>
       <button class="tk-pl-btn" onclick={toggleFull} aria-label="Full screen (f)" title="Full screen (f)"><Icon name={full ? "fullscreenExit" : "fullscreen"} size={20} /></button>
     </div>
   </div>
+  {/if}
 </div>

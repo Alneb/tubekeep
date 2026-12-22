@@ -227,7 +227,7 @@ fn app_page() -> Option<Response> {
     h.insert(
         "content-security-policy",
         HeaderValue::from_static(
-            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         ),
     );
     h.insert("cache-control", HeaderValue::from_static("no-cache"));
@@ -567,19 +567,22 @@ async fn stylesheet() -> Response {
     ([("content-type", "text/css; charset=utf-8"), ("cache-control", "public, max-age=3600")], STYLE).into_response()
 }
 
-/// The app's dark look in a few lines (no web font, no script).
+/// The app's look in a few lines, light or dark as the reader's system is (no web font, no script).
 const STYLE: &str = "\
-:root{color-scheme:dark;--bg:#0f0f10;--card:#1b1b1d;--txt:#e9e9ea;--dim:#a3a3a8;--accent:#7aa2ff}\
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.5 system-ui,sans-serif}\
-main{max-width:72rem;margin:0 auto;padding:16px}a{color:var(--txt);text-decoration:none}a:hover{text-decoration:underline}\
-h1{font-size:1.25rem;margin:12px 0 4px}h2{font-size:1.05rem;margin:20px 0 8px}.sub{color:var(--dim);font-size:13px}\
+:root{color-scheme:light dark;--wall:light-dark(#27307a,#0a0c15);--panel:light-dark(#fbfbfd,#151824);--ink:light-dark(#14172a,#f1f3fb);\
+--soft:light-dark(#575a69,#acafba);--card:light-dark(#f0f1f5,#1e212d);--line:light-dark(#dddee4,#323541);--accent:light-dark(#3f58cf,#94abff)}\
+*{box-sizing:border-box}body{margin:0;padding:10px;background:var(--wall);color:var(--ink);font:15px/1.45 system-ui,sans-serif}\
+main{max-width:78rem;min-height:calc(100vh - 20px);margin:0 auto;padding:24px 28px;border-radius:20px;background:var(--panel)}\
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}\
+h1{font-size:1.7rem;line-height:1.15;letter-spacing:-.02em;margin:16px 0 6px;overflow-wrap:anywhere}h2{font-size:1.15rem;margin:26px 0 10px}.sub{color:var(--soft);font-size:13.5px}\
 video{width:100%;max-height:75vh;background:#000;border-radius:12px;display:block}\
-.desc{white-space:pre-wrap;background:var(--card);border-radius:10px;padding:10px 12px;margin-top:10px;overflow-wrap:anywhere}\
-.grid{list-style:none;padding:0;margin:12px 0;display:grid;grid-template-columns:repeat(auto-fill,minmax(15rem,1fr));gap:16px}\
-.grid img{width:100%;height:auto;aspect-ratio:16/9;object-fit:cover;border-radius:10px;background:var(--card);display:block}\
-.grid .t{display:block;margin-top:6px;font-weight:600;overflow-wrap:anywhere}\
-.comments{list-style:none;padding:0}.comments li{margin:0 0 12px}.comments li.reply{margin-left:32px}\
-.comments div{white-space:pre-wrap;overflow-wrap:anywhere}.pages{display:flex;gap:16px;align-items:center;margin:16px 0}";
+.desc{white-space:pre-wrap;background:var(--card);border-radius:14px;padding:14px 16px;margin-top:14px;overflow-wrap:anywhere}\
+.grid{list-style:none;padding:0;margin:16px 0;display:grid;grid-template-columns:repeat(auto-fill,minmax(15rem,1fr));gap:24px 16px}\
+.grid a{color:inherit}.grid img{width:100%;height:auto;aspect-ratio:16/9;object-fit:cover;border-radius:9px;background:var(--card);display:block}\
+.grid .t{display:block;margin-top:9px;font-weight:700;line-height:1.3;overflow-wrap:anywhere}\
+.comments{list-style:none;padding:0;max-width:56rem}.comments li{margin:0 0 16px}.comments li.reply{margin-left:32px}\
+.comments div{white-space:pre-wrap;overflow-wrap:anywhere}.pages{display:flex;gap:16px;align-items:center;margin:20px 0}\
+@media(max-width:600px){body{padding:0}main{min-height:100vh;border-radius:0;padding:16px}}";
 
 #[cfg(test)]
 mod tests {

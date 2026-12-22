@@ -184,6 +184,18 @@ async fn library_video_and_progress() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!((list["total"].clone(), list["items"][0]["id"].clone()), (json!(1), json!("jNQXAC9IVRw")));
     assert_eq!(list["items"][0]["media_url"], "/media/jNQXAC9IVRw");
+    assert_eq!(list["items"][0]["bytes"], Value::Null, "the file has not been read yet");
+    let store = tubekeep_store::Store::open(&tubekeep_files::Library::new(w._dir.path().join("library")).index_db()).expect("store");
+    store
+        .media_info_put(
+            &"jNQXAC9IVRw".parse().expect("id"),
+            &tubekeep_store::MediaInfoRow { rel: "x.mkv".into(), size_bytes: 1000, info: "{}".into() },
+            &tubekeep_store::MediaSummary { container: "mkv".into(), vcodec: Some("av1".into()), height: Some(1080), acodec: None },
+            "2026-12-20T00:00:00Z",
+        )
+        .expect("put");
+    let card = w.json("GET", "/api/v1/videos", "alex", None).await.1["items"][0].clone();
+    assert_eq!((card["bytes"].clone(), card["height"].clone(), card["vcodec"].clone()), (json!(1000), json!(1080), json!("av1")));
     assert_eq!(w.json("GET", "/api/v1/videos?kind=short", "alex", None).await.1["total"], 0);
     assert_eq!(w.json("GET", "/api/v1/videos?kind=nope", "alex", None).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(w.json("GET", "/api/v1/videos?gone=true", "alex", None).await.1["total"], 0);
@@ -633,6 +645,21 @@ async fn watch_page_sidecars() {
     );
     let t = w.json("GET", "/api/v1/videos/jNQXAC9IVRw/timeline", "alex", None).await.1;
     assert_eq!((t["chapters"][0]["title"].clone(), t["heatmap"][0]["value"].clone()), (json!("Intro"), json!(0.5)));
+    // The pictures of the chapters: only where one starts, for signed-in users. The test's file is no video, so there
+    // is no picture to take (404, and nothing is kept for it).
+    let at = |second: &'static str, user: Option<&'static str>| {
+        let w = &w;
+        async move {
+            let (s, _, b) = w.call("GET", &format!("/thumb/jNQXAC9IVRw/at/{second}"), user, None, &[]).await;
+            (s, String::from_utf8_lossy(&b).into_owned())
+        }
+    };
+    let (s, b) = at("3", Some("alex")).await;
+    assert!(s == StatusCode::NOT_FOUND && b.contains("no chapter starts there"), "{s} {b}");
+    let (s, b) = at("0", Some("alex")).await;
+    assert!(s == StatusCode::NOT_FOUND && b.contains("no picture there"), "{s} {b}");
+    assert_eq!(at("0", None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(at("x", Some("alex")).await.0, StatusCode::BAD_REQUEST);
     let c = w.json("GET", "/api/v1/videos/jNQXAC9IVRw/comments", "alex", None).await.1;
     assert_eq!((c[0]["parent"].clone(), c[1]["parent"].clone()), (Value::Null, json!("a")));
 

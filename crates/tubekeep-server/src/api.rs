@@ -79,11 +79,19 @@ pub struct Card {
     /// The file is sound only (an audio-only download): no picture to show.
     pub audio: bool,
     pub thumb_url: String,
+    /// The media file's size, picture height and video codec; `None` until the file has been read.
+    pub bytes: Option<u64>,
+    pub height: Option<u32>,
+    pub vcodec: Option<String>,
 }
 
 impl From<VideoRow> for Card {
     fn from(r: VideoRow) -> Card {
+        let (bytes, height, vcodec) = r.file.map_or((None, None, None), |f| (Some(f.bytes), f.height, f.vcodec));
         Card {
+            bytes,
+            height,
+            vcodec,
             media_url: r.media.as_ref().map(|_| format!("/media/{}", r.id)),
             audio: r.media.as_deref().and_then(|m| m.rsplit_once('.')).is_some_and(|(_, ext)| tubekeep_files::AUDIO_EXTS.contains(&ext)),
             thumb_url: format!("/thumb/{}", r.id),

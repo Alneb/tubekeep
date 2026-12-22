@@ -1,6 +1,8 @@
 <script>
   // Every channel in the library, by name.
   import { get } from "../lib/api.js";
+  import Head from "../lib/Head.svelte";
+  import Icon from "../lib/Icon.svelte";
   import Avatar from "../lib/Avatar.svelte";
   import { ago, count } from "../lib/format.js";
 
@@ -23,12 +25,12 @@
   });
 </script>
 
-<div class="tk-section-head"><h2>Channels</h2>{#if total !== null}<span class="n">{total}</span>{/if}</div>
-{#if error}<p class="tk-error">{error}</p>{:else if total === 0}<p class="tk-empty">No channels yet.</p>{/if}
+<Head title="Channels" n={total} />
+{#if error}<p class="tk-error">{error}</p>{:else if total === 0}<p class="tk-empty"><Icon name="channels" size={34} />No channels yet. They appear with their first video.</p>{/if}
 <div class="tk-channels">
   {#each list as c (c.id)}
     <a class="tk-channel" href={`/channel/${c.id}`}>
-      <Avatar id={c.id} name={c.name} size={44} />
+      <Avatar id={c.id} name={c.name} size={56} />
       <div><div class="name">{c.name}</div><div class="tk-sub">{count(c.videos, "video")}{c.latest ? ` · latest ${ago(c.latest)}` : ""}</div></div>
     </a>
   {/each}

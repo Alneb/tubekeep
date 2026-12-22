@@ -3,6 +3,7 @@
   // transcript), read-only: nothing is saved and no other part of the library is reachable. The server decides
   // what it may show (share.rs); this reads its JSON under the share's own path instead of /api/v1.
   import { setApiBase } from "./lib/api.js";
+  import Icon from "./lib/Icon.svelte";
   import Watch from "./pages/Watch.svelte";
 
   // /s/l/<token>/v/<id>, /s/l/<token> (a link to one video: the server answered with this page), /s/v/<id>
@@ -11,6 +12,7 @@
   setApiBase(`${base}/api`);
   let id = $state(m?.[2] ?? null);
   let error = $state(null);
+  const start = Number(new URLSearchParams(location.search).get("t")) || null;
   // A link to one video names it nowhere in the path: the server says which (the landing's JSON).
   if (m && !m[2] && m[1])
     fetch(`${base}/api/target`, { credentials: "omit" })
@@ -19,11 +21,11 @@
 </script>
 
 <div class="tk-shared">
-  <header class="tk-top">
-    <div class="tk-brand"><span class="tk-home"><span class="tk-logo"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z" fill="currentColor" /></svg></span>tubekeep</span></div>
-    <span class="tk-sub">Shared with you · read-only</span>
+  <header class="tk-top ground">
+    <span class="tk-home"><span class="tk-logo"><Icon name="mark" size={12} /></span>tubekeep</span>
+    <span class="tk-sub">Shared with you, to watch only</span>
   </header>
-  <main class="tk-main"><div class="tk-content">
-    {#if id}<Watch {id} readonly />{:else if error || !m}<p class="tk-sub">There is nothing here.</p>{/if}
+  <main class="tk-main" class:watching={id}><div class="tk-content">
+    {#if id}<Watch {id} {start} readonly />{:else if error || !m}<p class="tk-empty"><Icon name="gone" size={34} />There is nothing here. The link may have ended.</p>{/if}
   </div></main>
 </div>

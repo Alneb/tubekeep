@@ -5,22 +5,23 @@
   import Icon from "../lib/Icon.svelte";
   import { go, param, route } from "../lib/router.svelte.js";
   import Avatar from "../lib/Avatar.svelte";
+  import Head from "../lib/Head.svelte";
+  import Sort from "../lib/Sort.svelte";
+  import Menu from "../lib/Menu.svelte";
+  import { shell } from "../lib/shell.svelte.js";
+  import { shareLink } from "../lib/actions.js";
+  import { sure } from "../lib/dialogs.svelte.js";
   import VideoList from "../lib/VideoList.svelte";
-  import { count } from "../lib/format.js";
+  import { ago, count } from "../lib/format.js";
 
   let { id } = $props();
-  // A public link to all of the channel's videos (administrators; Settings → Sharing).
+  // A public link to all of the channel's videos (administrators; Settings, Sharing).
   let shared = $state("");
   async function share() {
-    const days = prompt("Share link: a public page of this channel's videos, no sign-in needed.\nDays until it stops working (empty: until you remove it):", "30");
-    if (days === null) return;
     try {
-      const l = await post("/shares", { target: id, expires_days: days.trim() ? +days : null });
-      shared = location.origin + l.path;
-      await navigator.clipboard?.writeText(shared).catch(() => {});
-      if (!l.working) shared += " (public pages are off: Settings → Sharing)";
+      shared = (await shareLink(id, `all videos of ${ch.name}`)) ?? shared;
     } catch (e) {
-      shared = `Not made: ${e.message}`;
+      subError = `No link was made: ${e.message}`;
     }
   }
   let ch = $state(null);
@@ -32,7 +33,13 @@
   });
   const kinds = [["", "All"], ["video", "Videos"], ["short", "Shorts"], ["live", "Live"]];
   const kind = $derived((route.search, param("kind") || ""));
+  const sort = $derived((route.search, param("sort") || ""));
+  const watched = $derived((route.search, param("watched") || ""));
+  const pick = (k, v) => go(`${route.path}${qs({ kind, sort, watched, [k]: v })}`, { replace: true });
+  const order = (o) => pick("sort", o === "newest" ? "" : o);
   let total = $state(null);
+  let more = $state(null); // the header's menu: was it a finger?
+  let moreButton = $state();
   // Subscribed? (the button; administrators change it)
   let subscribed = $state(null);
   let subError = $state(null);
@@ -44,7 +51,7 @@
     subError = null;
     try {
       if (subscribed) {
-        if (!confirm(`Unsubscribe from ${ch.name}? Its downloaded videos stay; what is still waiting leaves the queue.`)) return;
+        if (!(await sure(`Unsubscribe from ${ch.name}?`, "Its downloaded videos stay; what is still waiting leaves the queue.", "Unsubscribe"))) return;
         await del(`/subscriptions/${id}`);
         subscribed = false;
       } else {
@@ -59,7 +66,7 @@
   // A subscription takes what comes out next; this takes everything the channel has, once.
   let older = $state(null);
   async function downloadOlder() {
-    if (!confirm(`Download every video ${ch.name} has on YouTube? It can be many.`)) return;
+    if (!(await sure("Download all older videos?", `Everything ${ch.name} has on YouTube joins the queue, once. It can be many.`, "Download all", false))) return;
     subError = null;
     try {
       const r = await post("/subscriptions", { target: id, all: true });
@@ -72,31 +79,42 @@
 </script>
 
 {#if error}
+  <Head title="Channel" />
   <p class="tk-error">{error}</p>
 {:else if ch}
   {#if !noBanner}<img class="tk-banner" src={`/channel-art/${ch.id}/banner`} alt="" onerror={() => (noBanner = true)} />{/if}
   <header class="tk-channel-head">
-    <Avatar id={ch.id} name={ch.name} size={72} />
-    <div>
-      <h1>{ch.name}</h1>
-      <div class="tk-sub">{ch.handle ? `${ch.handle} · ` : ""}{count(ch.videos, "video")} · <a class="tk-link" href={`https://www.youtube.com/channel/${ch.id}`} target="_blank" rel="noreferrer">on YouTube</a></div>
+    <Avatar id={ch.id} name={ch.name} size={shell.phone ? 64 : 104} />
+    <div class="who">
+      <Head title={ch.name} />
+      <div class="tk-sub">{ch.handle ? `${ch.handle} · ` : ""}{count(ch.videos, "video")}{ch.latest ? ` · latest ${ago(ch.latest)}` : ""} · <a class="tk-link" href={`https://www.youtube.com/channel/${ch.id}`} target="_blank" rel="noreferrer">on YouTube</a></div>
     </div>
-    {#if subscribed !== null && session.me?.admin}
-      <button class="tk-btn" class:primary={!subscribed} onclick={toggle}><Icon name={subscribed ? "check" : "subs"} size={16} />{subscribed ? "Subscribed" : "Subscribe"}</button>
-      <button class="tk-btn" onclick={share} title="A public link to this channel's videos (no sign-in)"><Icon name="share" size={16} />Share</button>
-      <button class="tk-btn" onclick={downloadOlder} title="Subscribing downloads only what comes out next; this queues all its videos once"><Icon name="download" size={16} />Download older videos</button>
-    {:else if subscribed}
-      <span class="tk-sub">Subscribed</span>
-    {/if}
+    <div class="acts">
+      {#if subscribed !== null && session.me?.admin}
+        <button class="tk-btn" class:primary={!subscribed} class:on={subscribed} onclick={toggle}><Icon name={subscribed ? "check" : "subs"} size={17} />{subscribed ? "Subscribed" : "Subscribe"}</button>
+        <button class="tk-btn" onclick={share} title="A public link to this channel's videos (no sign-in)"><Icon name="share" size={17} />Share</button>
+        <button class="tk-btn" bind:this={moreButton} aria-label="More" aria-haspopup="menu" aria-expanded={!!more} onclick={(e) => (more = more ? null : { sheet: shell.phone || e.pointerType === "touch" })}><Icon name="more" size={18} /></button>
+      {:else if subscribed}
+        <span class="tk-pill"><Icon name="check" size={14} />Subscribed</span>
+      {/if}
+    </div>
   </header>
-  {#if older}<p class="tk-sub">{older}</p>{/if}
-  {#if shared}<p class="tk-sub">Link copied: {shared}</p>{/if}
+  {#if more}<Menu anchor={moreButton} sheet={more.sheet} onclose={() => (more = null)} pages={{ main: { title: ch.name, rows: [
+    { icon: "download", label: "Download older videos", on: downloadOlder },
+    { note: "Subscribing brings only what comes out next; this queues all its videos once." },
+  ] } }} />{/if}
+  {#if older}<p class="tk-ok">{older}</p>{/if}
+  {#if shared}<p class="tk-ok">Link copied: <a class="tk-link" href={shared} target="_blank" rel="noreferrer">{shared}</a></p>{/if}
   {#if subError}<p class="tk-error">{subError}</p>{/if}
-  <div class="tk-chips">
+  {#snippet filters()}
     {#each kinds as [k, label]}
-      <button class="tk-chip" class:on={kind === k} onclick={() => go(`${route.path}${qs({ kind: k })}`, { replace: true })}>{label}</button>
+      <button class="tk-chip" class:on={kind === k} aria-pressed={kind === k} onclick={() => pick("kind", k)}>{label}{#if kind === k && total !== null}<span class="n">{total.toLocaleString()}</span>{/if}</button>
     {/each}
-    {#if total !== null}<span class="n">{total}</span>{/if}
-  </div>
-  <VideoList path={`/videos${qs({ channel: id, kind })}`} bind:total empty="No videos of this type." />
+    <span class="gap"></span>
+    {#each [["false", "Unwatched"], ["true", "Watched"]] as [w, label]}
+      <button class="tk-chip" class:on={watched === w} aria-pressed={watched === w} onclick={() => pick("watched", watched === w ? "" : w)}>{label}</button>
+    {/each}
+    <Sort value={sort} onpick={order} />
+  {/snippet}
+  <VideoList bulk own {filters} {sort} onsort={order} path={`/videos${qs({ channel: id, kind, sort, watched })}`} bind:total empty="No video fits these choices." />
 {/if}

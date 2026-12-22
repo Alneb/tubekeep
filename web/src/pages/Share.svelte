@@ -4,6 +4,7 @@
   import { post } from "../lib/api.js";
   import { param } from "../lib/router.svelte.js";
   import { sharedLink, videoId } from "../lib/share.js";
+  import Head from "../lib/Head.svelte";
   import Icon from "../lib/Icon.svelte";
 
   const link = $derived(sharedLink({ url: param("url"), text: param("text"), title: param("title") }));
@@ -37,7 +38,7 @@
 </script>
 
 <div class="tk-share">
-  <h2>Add to tubekeep</h2>
+  <Head title="Add to tubekeep" />
   {#if !link}
     <p class="tk-error">Nothing to add: the shared text has no link.</p>
     {#if param("text") || param("title")}<p class="tk-sub tk-share-raw">{param("title") || ""} {param("text") || ""}</p>{/if}

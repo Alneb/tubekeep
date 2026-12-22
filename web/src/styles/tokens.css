@@ -1,0 +1,232 @@
+/* The look of tubekeep: every colour, size and font the screens may use.
+
+   A palette (<html data-palette>, lib/palettes.js) gives the --p-* colours, each for light and dark. The mode
+   (<html data-theme>: light, dim or dark) sets color-scheme, which picks between the two. Everything else is
+   derived from those few colours, the same way in every palette: components use the names below, never a colour
+   of their own. */
+:root {
+  color-scheme: dark;
+
+  --sans: "Figtree", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --title: "Hanken Grotesk", var(--sans);
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* The size of everything: vite.config.js turns every "38px" of the styles into 38 times this. A little smaller
+     where there is a mouse; full size for fingers. */
+  --u: .86PX;
+
+  --gap: 10px;
+  --pad: 28px; /* from the page's edge to what is on it */
+  --r-page: 20px;
+  --r-card: 14px;
+  --r-ctl: 10px;
+  --r-pic: 9px;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@media (max-width: 860px), (pointer: coarse) { :root { --u: 1PX; } }
+:root[data-theme="light"] { color-scheme: light; }
+
+:root,
+[data-palette="blue"] {
+  --p-wall: light-dark(#27307a, #0a0c15);
+  --p-wall-ink: light-dark(#f6f7fd, #f1f3fb);
+  --p-wall-accent: light-dark(#b9c7ff, #94abff);
+  --p-wall-on: light-dark(#141a4d, #0a1030);
+  --p-panel: light-dark(#fbfbfd, #151824);
+  --p-ink: light-dark(#14172a, #f1f3fb);
+  --p-accent: light-dark(#3f58cf, #94abff);
+  --p-fill: var(--p-accent);
+  --p-on: light-dark(#ffffff, #0a1030);
+}
+[data-palette="lamplight"] {
+  --p-wall: light-dark(#5a2a0c, #110a05);
+  --p-wall-ink: light-dark(#f8f6f5, #fff8f1);
+  --p-wall-accent: light-dark(#ffae52, #ff9d3d);
+  --p-wall-on: #2a1200;
+  --p-panel: light-dark(#fdfaf8, #1d130b);
+  --p-ink: light-dark(#27190f, #fff8f1);
+  --p-accent: light-dark(#a84300, #ff9d3d);
+  --p-fill: var(--p-accent);
+  --p-on: light-dark(#ffffff, #2a1200);
+}
+[data-palette="ember"] {
+  --p-wall: light-dark(#a3220a, #180704);
+  --p-wall-ink: light-dark(#fbf6f5, #fff4f1);
+  --p-wall-accent: light-dark(#ffc53d, #ff5c3a);
+  --p-wall-on: light-dark(#5a1002, #2b0600);
+  --p-panel: light-dark(#fcf8f8, #29100a);
+  --p-ink: light-dark(#2b1511, #fff4f1);
+  --p-accent: light-dark(#c22a0c, #ff5c3a);
+  --p-fill: var(--p-accent);
+  --p-on: light-dark(#ffffff, #2b0600);
+}
+[data-palette="cherry"] {
+  --p-wall: light-dark(#7d0a35, #16060d);
+  --p-wall-ink: light-dark(#faf5f7, #fff3f6);
+  --p-wall-accent: light-dark(#ffbe3d, #ff4d82);
+  --p-wall-on: #2e0012;
+  --p-panel: light-dark(#fcf8f9, #240c17);
+  --p-ink: light-dark(#29121a, #fff3f6);
+  --p-accent: light-dark(#b80f4a, #ff4d82);
+  --p-fill: var(--p-accent);
+  --p-on: light-dark(#ffffff, #2e0012);
+}
+[data-palette="rosewood"] {
+  --p-wall: light-dark(#5e1f2c, #120a0c);
+  --p-wall-ink: light-dark(#f9f6f7, #fdf8f8);
+  --p-wall-accent: light-dark(#ffb3a3, #e79aa2);
+  --p-wall-on: light-dark(#3a0a12, #2d0f15);
+  --p-panel: light-dark(#fcf9fa, #1c1214);
+  --p-ink: light-dark(#241518, #fdf8f8);
+  --p-accent: light-dark(#8f2a40, #e79aa2);
+  --p-fill: var(--p-accent);
+  --p-on: light-dark(#ffffff, #2d0f15);
+}
+[data-palette="iris"] {
+  --p-wall: light-dark(#3a1a94, #100a20);
+  --p-wall-ink: light-dark(#f7f6fb, #f9f6ff);
+  --p-wall-accent: light-dark(#ffb52e, #a47dff);
+  --p-wall-on: light-dark(#241200, #170638);
+  --p-panel: light-dark(#faf9fd, #1b1132);
+  --p-ink: light-dark(#1c162d, #f9f6ff);
+  --p-accent: light-dark(#5b2bd6, #a47dff);
+  --p-fill: var(--p-accent);
+  --p-on: light-dark(#ffffff, #170638);
+}
+[data-palette="dusk"] {
+  --p-wall: light-dark(#262a80, #0d0f26);
+  --p-wall-ink: light-dark(#f6f6fa, #fff7f4);
+  --p-wall-accent: light-dark(#ff9d75, #ff8a5c);
+  --p-wall-on: #2c0f00;
+  --p-panel: light-dark(#f9f9fc, #171a3a);
+  --p-ink: light-dark(#161728, #fff7f4);
+  --p-accent: light-dark(#3036b0, #ff8a5c);
+  --p-fill: var(--p-accent);
+  --p-on: light-dark(#ffffff, #2c0f00);
+}
+[data-palette="harbour"] {
+  --p-wall: light-dark(#0b3a86, #06101f);
+  --p-wall-ink: light-dark(#f5f7fa, #f2f8ff);
+  --p-wall-accent: light-dark(#ffd23f, #3f9bff);
+  --p-wall-on: light-dark(#241a00, #001630);
+  --p-panel: light-dark(#f8fafc, #0c1a30);
+  --p-ink: light-dark(#111b2c, #f2f8ff);
+  --p-accent: light-dark(#0a53c9, #3f9bff);
+  --p-fill: var(--p-accent);
+  --p-on: light-dark(#ffffff, #001630);
+}
+[data-palette="reef"] {
+  --p-wall: light-dark(#005560, #03161a);
+  --p-wall-ink: light-dark(#f5f8f9, #effcfb);
+  --p-wall-accent: light-dark(#2fe8d0, #19d3c0);
+  --p-wall-on: light-dark(#00302b, #00231f);
+  --p-panel: light-dark(#f7fbfb, #06252a);
+  --p-ink: light-dark(#0f1f21, #effcfb);
+  --p-accent: light-dark(#00707a, #19d3c0);
+  --p-fill: var(--p-accent);
+  --p-on: light-dark(#ffffff, #00231f);
+}
+[data-palette="pine"] {
+  --p-wall: light-dark(#0b4a2b, #06150e);
+  --p-wall-ink: light-dark(#f5f8f7, #fefaf0);
+  --p-wall-accent: light-dark(#f8c042, #f5b52e);
+  --p-wall-on: #271900;
+  --p-panel: light-dark(#f8faf9, #0d2419);
+  --p-ink: light-dark(#111d17, #fefaf0);
+  --p-accent: light-dark(#0d6238, #f5b52e);
+  --p-fill: var(--p-accent);
+  --p-on: light-dark(#ffffff, #271900);
+}
+[data-palette="moss"] {
+  --p-wall: light-dark(#3b4a17, #0a100b);
+  --p-wall-ink: light-dark(#f7f8f6, #fafcf7);
+  --p-wall-accent: light-dark(#d9e86a, #b1cf8c);
+  --p-wall-on: light-dark(#1c2400, #17220d);
+  --p-panel: light-dark(#fafbf8, #121912);
+  --p-ink: light-dark(#1a1d12, #fafcf7);
+  --p-accent: light-dark(#4d6112, #b1cf8c);
+  --p-fill: var(--p-accent);
+  --p-on: light-dark(#ffffff, #17220d);
+}
+[data-palette="fern"] {
+  --p-wall: light-dark(#1f5a10, #081405);
+  --p-wall-ink: light-dark(#f6f8f5, #f4fcf2);
+  --p-wall-accent: light-dark(#c6f135, #5fd13f);
+  --p-wall-on: light-dark(#0b2a00, #072000);
+  --p-panel: light-dark(#f9fbf8, #10230b);
+  --p-ink: light-dark(#151f11, #f4fcf2);
+  --p-accent: light-dark(#25720d, #5fd13f);
+  --p-fill: var(--p-accent);
+  --p-on: light-dark(#ffffff, #072000);
+}
+/* Yellow cannot be read as text on a light page: here what is filled and what is written differ. */
+[data-palette="citrus"] {
+  --p-wall: light-dark(#ffd21a, #0c0b04);
+  --p-wall-ink: light-dark(#1f1900, #fffcee);
+  --p-wall-accent: light-dark(#1f1900, #ffd60a);
+  --p-wall-on: light-dark(#ffd21a, #1f1900);
+  --p-panel: light-dark(#fcfbf7, #17150a);
+  --p-ink: light-dark(#1f1c0f, #fffcee);
+  --p-accent: light-dark(#6f5700, #ffd60a);
+  --p-fill: #ffd60a;
+  --p-on: #1f1900;
+}
+[data-palette="mono"] {
+  --p-wall: light-dark(#141414, #000000);
+  --p-wall-ink: light-dark(#f6f6f6, #ffffff);
+  --p-wall-accent: #ffffff;
+  --p-wall-on: #000000;
+  --p-panel: light-dark(#fbfbfb, #101010);
+  --p-ink: light-dark(#0f0f0f, #ffffff);
+  --p-accent: light-dark(#000000, #ffffff);
+  --p-fill: var(--p-accent);
+  --p-on: light-dark(#ffffff, #000000);
+}
+
+/* The names components use. Set again wherever the surface changes (.ground), so what is derived follows. */
+:root, [data-palette], .ground, .tk-pl {
+  --wall: var(--p-wall);
+  --panel: var(--p-panel);
+  --ink: var(--p-ink);
+  --accent: var(--p-accent); /* text, icons and marks */
+  --fill: var(--p-fill); /* what is filled with it */
+  --on: var(--p-on); /* text on the fill */
+  --soft: color-mix(in oklab, var(--ink) 70%, var(--panel));
+  --faint: color-mix(in oklab, var(--ink) 58%, var(--panel));
+  --line: color-mix(in oklab, var(--ink) 13%, transparent);
+  --hover: color-mix(in oklab, var(--ink) 7%, transparent);
+  --press: color-mix(in oklab, var(--ink) 13%, transparent);
+  --card: color-mix(in oklab, var(--ink) 4%, var(--panel));
+  --raised: color-mix(in oklab, var(--ink) 5%, var(--panel)); /* menus and dialogs */
+  --sel: color-mix(in oklab, var(--accent) 14%, transparent);
+  --err: light-dark(#b3261e, #ff9a94);
+  --err-fill: light-dark(#c0323c, #e0525b);
+  --ok: light-dark(#1c7a44, #86d1a0);
+  --warn: light-dark(#8a5a00, #f0b95a);
+}
+/* The ground around the page: the menu and the top bar lie on it. */
+.ground {
+  --panel: var(--wall);
+  --ink: var(--p-wall-ink);
+  --accent: var(--p-wall-accent);
+  --fill: var(--p-wall-accent);
+  --on: var(--p-wall-on);
+  --soft: color-mix(in oklab, var(--ink) 78%, var(--panel));
+  --faint: color-mix(in oklab, var(--ink) 66%, var(--panel));
+  color: var(--ink);
+}
+/* Dim: the dark colours lifted towards grey, for screens in a lit room. */
+:root[data-theme="dim"], :root[data-theme="dim"] :is([data-palette], .ground) { --wall: color-mix(in oklab, var(--p-wall) 87%, #c9cedd); }
+:root[data-theme="dim"], :root[data-theme="dim"] [data-palette] {
+  --panel: color-mix(in oklab, var(--p-panel) 86%, #c9cedd);
+  --ink: color-mix(in oklab, var(--p-ink) 92%, var(--p-panel));
+}
+
+@font-face { font-family: "Figtree"; font-weight: 300 900; font-display: swap; src: url("../fonts/figtree-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Figtree"; font-weight: 300 900; font-display: swap; src: url("../fonts/figtree-latin-wght-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Hanken Grotesk"; font-weight: 100 900; font-display: swap; src: url("../fonts/hanken-grotesk-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Hanken Grotesk"; font-weight: 100 900; font-display: swap; src: url("../fonts/hanken-grotesk-latin-wght-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }

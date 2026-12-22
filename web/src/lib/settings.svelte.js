@@ -4,10 +4,16 @@ const KEY = "tubekeep-settings";
 
 import { ACTIONS, CATEGORIES } from "./player/sponsorblock.js";
 import { SPEEDS } from "./player/keys.js";
+import { PALETTES } from "./palettes.js";
 
 const SCHEMA = {
   theme: { values: ["auto", "dark", "dim", "light"], default: "auto" },
+  palette: { values: PALETTES.map(([id]) => id), default: "blue" },
+  // The places: a column at the side, or in the bar on top (phones have tabs whatever this says).
+  layout: { values: ["side", "top"], default: "side" },
   navCollapsed: { values: [false, true], default: false },
+  // Videos in the library, channels and lists: rows or pictures.
+  view: { values: ["list", "grid"], default: "list" },
   // Playback
   speed: { values: SPEEDS, default: 1 },
   volume: { test: (v) => typeof v === "number" && v >= 0 && v <= 1, default: 1 },
@@ -60,14 +66,19 @@ export function setSetting(key, value) {
   if (!spec || !valid(spec, value)) throw new Error(`invalid setting ${key}=${value}`);
   settings[key] = value;
   localStorage.setItem(KEY, JSON.stringify(settings));
-  if (key === "theme") applyTheme();
+  if (key === "theme" || key === "palette") applyTheme();
 }
 
 const dark = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
 
-/** Sets <html data-theme>; "auto" follows the system and keeps following it. */
+/** Sets <html data-theme> and data-palette; "auto" follows the system and keeps following it. */
 export function applyTheme() {
   const t = settings.theme === "auto" ? (dark && !dark.matches ? "light" : "dark") : settings.theme;
-  document.documentElement.dataset.theme = t;
+  const html = document.documentElement;
+  html.dataset.theme = t;
+  html.dataset.palette = settings.palette;
+  // The browser's own bars take the ground's colour.
+  const wall = getComputedStyle(document.body).backgroundColor;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", wall);
 }
 dark?.addEventListener("change", () => settings.theme === "auto" && applyTheme());

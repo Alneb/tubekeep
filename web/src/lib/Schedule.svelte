@@ -65,15 +65,15 @@
     <div class="tk-sub">{#each next as [what, at], i}{i ? " · " : ""}{what} {whenText(at)}{:else}Nothing scheduled{/each}</div>
   {:else}
     <div class="refresh">
-      <div class="head">
+      <div class="tk-job-head">
         <b>Refresh</b>
         {#if report}
-          <span class="state" data-state={running ? "running" : "idle"} title={endText(report.end, report.subtitles_refused)}>{endBadge(report.end)}</span>
-          {#if report.subtitles_refused}<span class="state warn" title="YouTube refused caption files; the rest wait for the next night">Captions refused</span>{/if}
+          <span class="tk-pill" class:accent={running} title={endText(report.end, report.subtitles_refused)}>{endBadge(report.end)}</span>
+          {#if report.subtitles_refused}<span class="tk-pill warn" title="YouTube refused caption files; the rest wait for the next night">Captions refused</span>{/if}
         {/if}
-        {#if report?.finished_at}<time title={new Date(report.finished_at * 1000).toLocaleString()}>{ago(new Date(report.finished_at * 1000).toISOString())}</time>{/if}
+        {#if report?.finished_at}<time class="tk-sub" title={new Date(report.finished_at * 1000).toLocaleString()}>{ago(new Date(report.finished_at * 1000).toISOString())}</time>{/if}
       </div>
-      {#if running && pct !== null}<div class="bar" role="progressbar" aria-valuenow={pct} aria-valuemin="0" aria-valuemax="100"><i style:width={`${pct}%`}></i></div>{/if}
+      {#if running && pct !== null}<div class="tk-bar" role="progressbar" aria-valuenow={pct} aria-valuemin="0" aria-valuemax="100"><i style:width={`${pct}%`}></i></div>{/if}
 
       <div class="tk-stats">
         <div><b>{n(groupTotal(s.due_now))}</b>Due now</div>
@@ -88,7 +88,7 @@
       </div>
 
       {#if rows.length}
-        <table class="groups">
+        <table class="tk-ntable">
           <thead><tr><th>Group</th><th>Due now</th>{#if report}<th>Last run</th>{/if}</tr></thead>
           <tbody>
             {#each rows as r (r.k)}
@@ -103,25 +103,13 @@
       {/if}
 
       <div class="tk-stats next">
-        {#each next as [what, at]}<div title={new Date(at * 1000).toLocaleString()}><b>{whenText(at)}</b>{what}</div>{:else}<div><b>—</b><a href="/settings#schedule">Nothing scheduled</a></div>{/each}
+        {#each next as [what, at]}<div title={new Date(at * 1000).toLocaleString()}><b>{whenText(at)}</b>{what}</div>{:else}<div><b>None</b><a href="/settings#schedule">Nothing scheduled</a></div>{/each}
       </div>
     </div>
   {/if}
 {/if}
 
 <style>
-  .head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 8px; }
-  .state { font-size: 12px; padding: 1px 8px; border-radius: 99px; background: var(--bg-alt); color: var(--txt-dim); }
-  .state[data-state="running"] { background: var(--accent-soft); color: var(--heading); }
-  .state.warn { color: var(--warn, #b26a00); }
-  time { margin-left: auto; font-size: 12px; color: var(--txt-faint); }
-  .bar { margin: 0 0 8px; height: 6px; border-radius: 3px; background: var(--bg-alt); overflow: hidden; }
-  .bar i { display: block; height: 100%; background: var(--accent); }
-  .groups { margin-top: 10px; border-collapse: collapse; font-size: 13px; width: 100%; max-width: 32rem; }
-  .groups th { text-align: left; font-weight: 500; color: var(--txt-faint); font-size: 12px; padding: 2px 12px 2px 0; }
-  .groups td { padding: 2px 12px 2px 0; color: var(--txt-dim); }
-  .groups th:not(:first-child), .groups td:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .next { margin-top: 10px; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
-  .next b { white-space: nowrap; }
-  .next b { font-size: 1rem; }
+  .refresh .tk-stats { margin-top: 14px; }
+  .refresh .tk-ntable { max-width: 560px; margin-top: 14px; }
 </style>

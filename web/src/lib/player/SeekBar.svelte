@@ -1,6 +1,7 @@
 <script>
   // The one seek bar: what is buffered, what was played, SponsorBlock segments in their colours, gaps between
-  // chapters, the "most replayed" curve above it, and the time + chapter under the pointer.
+  // chapters, the "most replayed" curve above it, and the time + chapter under the pointer. The mouse seeks as it
+  // drags; a finger seeks once, where it lets go: every step of a drag was a request to the server.
   import { duration as fmt } from "../format.js";
   import { BY_ID, isPoint } from "./sponsorblock.js";
 
@@ -9,6 +10,10 @@
   let bar = $state();
   let hover = $state(null); // seconds under the pointer
   let dragging = $state(false);
+  let finger = false;
+  // Where the bar stands: under the finger while it drags, else at the playhead.
+  let held = $state(null);
+  const shown = $derived(held ?? time);
 
   const pct = (t) => (duration > 0 ? Math.min(100, Math.max(0, (t / duration) * 100)) : 0);
   const at = (e) => {
@@ -28,22 +33,30 @@
     if (!duration || e.button > 0) return;
     bar.setPointerCapture(e.pointerId);
     dragging = true;
+    finger = e.pointerType !== "mouse";
     onscrub?.(true);
-    onseek(at(e));
+    hover = at(e);
+    if (finger) held = hover;
+    else onseek(hover);
   }
   function move(e) {
     hover = at(e);
-    if (dragging) onseek(hover);
+    if (!dragging) return;
+    if (finger) held = hover;
+    else onseek(hover);
   }
   function up(e) {
     if (!dragging) return;
     dragging = false;
-    onseek(at(e));
+    held = null;
+    if (finger) hover = null;
+    // Taken away (a call, the phone's own gesture): stay where the video was.
+    if (e.type !== "pointercancel") onseek(at(e));
     onscrub?.(false);
   }
 </script>
 
-<div class="tk-seek" class:active={hover !== null || dragging}>
+<div class="tk-seek" class:active={hover !== null || dragging} class:dragging>
   {#if curve}
     <svg class="tk-seek-heat" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true"><path d={curve} /></svg>
   {/if}
@@ -52,7 +65,7 @@
     onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onpointerleave={() => !dragging && (hover = null)}>
     <div class="tk-seek-track">
       {#each buffered as [s, e]}<div class="tk-seek-buf" style:left="{pct(s)}%" style:width="{pct(e) - pct(s)}%"></div>{/each}
-      <div class="tk-seek-played" style:width="{pct(time)}%"></div>
+      <div class="tk-seek-played" style:width="{pct(shown)}%"></div>
       {#if hover !== null}<div class="tk-seek-ghost" style:width="{pct(hover)}%"></div>{/if}
       {#each segments as s (s.uuid)}
         {#if isPoint(s)}
@@ -63,7 +76,7 @@
       {/each}
       {#each chapters as c}{#if c.start_s > 0}<div class="tk-seek-gap" style:left="{pct(c.start_s)}%"></div>{/if}{/each}
     </div>
-    <div class="tk-seek-knob" style:left="{pct(time)}%"></div>
+    <div class="tk-seek-knob" style:left="{pct(shown)}%"></div>
     {#if hover !== null}
       {@const ch = chapterAt(hover)}
       {@const sb = segments.find((s) => !isPoint(s) && hover >= s.start_s && hover < s.end_s)}
