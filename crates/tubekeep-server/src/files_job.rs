@@ -24,7 +24,9 @@ use std::time::{Duration, Instant};
 use tubekeep_core::VideoId;
 use tubekeep_core::watch::SbCategory;
 use tubekeep_files::Library;
-use tubekeep_files::chapters::{Gentle, NO_SPACE, Plan, Span, merge, shared, sponsor_spans, takes_chapters, target_ext};
+use tubekeep_files::chapters::{
+    Gentle, NO_SPACE, Plan, Span, merge, shared, sponsor_spans, stream_data_refused, takes_chapters, target_ext,
+};
 use tubekeep_store::{ConformSource, Store};
 
 const ID: &str = "files";
@@ -269,18 +271,30 @@ fn pass(library: &Library, db: &std::path::Path, gentle: Gentle, rx: &Receiver<(
                 );
             });
             let started = Instant::now();
-            let ext = library.conform(&entry, &plan, gentle, u64::from(settings.files.reserve_gib) << 30, &mut |written, total| {
-                background::update(ID, NAME, |j| {
-                    j.detail = format!(
-                        "{} ({} of {} MiB written{})",
-                        entry.info.title,
-                        written >> 20,
-                        total >> 20,
-                        if target != src.media_ext { format!(", {} → {target}", src.media_ext) } else { String::new() }
-                    );
-                });
-                true
-            })?;
+            let reserve = u64::from(settings.files.reserve_gib) << 30;
+            let pass = |plan: &Plan| {
+                library.conform(&entry, plan, gentle, reserve, &mut |written, total| {
+                    background::update(ID, NAME, |j| {
+                        j.detail = format!(
+                            "{} ({} of {} MiB written{})",
+                            entry.info.title,
+                            written >> 20,
+                            total >> 20,
+                            if plan.ext != src.media_ext { format!(", {} → {}", src.media_ext, plan.ext) } else { String::new() }
+                        );
+                    });
+                    true
+                })
+            };
+            let ext = match pass(&plan) {
+                // The new container refused the file's packets: the same pass into its own container (it stays MP4,
+                // with everything else done) rather than a failure every week.
+                Err(e) if plan.ext != src.media_ext && stream_data_refused(&e.to_string()) => {
+                    eprintln!("[files] {}: {} refused its video or audio; kept as {}", src.stem, plan.ext, src.media_ext);
+                    pass(&Plan { ext: src.media_ext.clone(), ..plan.clone() })?
+                }
+                other => other?,
+            };
             // Rest so that the average traffic (the file read once and written once) stays under the limit.
             let budget = f64::from(settings.files.max_mib_per_s.max(1)) * 1024.0 * 1024.0;
             let wait = Duration::from_secs_f64((2.0 * size as f64 / budget - started.elapsed().as_secs_f64()).max(2.0));
@@ -331,7 +345,10 @@ fn pass(library: &Library, db: &std::path::Path, gentle: Gentle, rx: &Receiver<(
                 let failures =
                     store.conform_failed(&id, &e, &retry_after(if no_space { 2 } else { row.failures + 1 })).map_err(|e| e.to_string())?;
                 failed += 1;
-                in_a_row += 1;
+                // A file whose packets ffmpeg refuses says nothing about the setup: no pause for those.
+                if !stream_data_refused(&e) {
+                    in_a_row += 1;
+                }
                 eprintln!("[files] {}: {e} (failure {failures}; tried again later)", src.stem);
                 background::update(ID, NAME, |j| {
                     j.last_error = Some(format!("{}: {e}", src.stem));

@@ -262,6 +262,21 @@ pub fn takes_chapters(ext: &str) -> bool {
     matches!(ext, "mkv" | "mp4" | "m4v" | "mov" | "webm")
 }
 
+/// Whether ffmpeg refused the video or audio packets themselves while copying them into the new container (the
+/// Matroska writer re-reads VP9/AV1/Opus packets that some MP4s hold in a form it rejects; the file still plays).
+/// Trying again changes nothing; copying into the file's own container usually works.
+pub fn stream_data_refused(error: &str) -> bool {
+    [
+        "Error when reformatting data of a packet",
+        "Error parsing the packet header",
+        "Failed to parse temporal unit",
+        "Failed to read frame header",
+        "Error applying bitstream filters",
+    ]
+    .iter()
+    .any(|m| error.contains(m))
+}
+
 /// The container a file ends in: MKV for an MP4 (or MOV) when the settings say MKV; otherwise its own.
 pub fn target_ext(src: &str, container: tubekeep_core::Container) -> String {
     match (src, container) {
