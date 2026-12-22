@@ -11,6 +11,8 @@ const SCHEMA = {
   palette: { values: PALETTES.map(([id]) => id), default: "blue" },
   // The places: a column at the side, or in the bar on top (phones have tabs whatever this says).
   layout: { values: ["side", "top"], default: "side" },
+  // The size of everything on a computer (--size, styles/tokens.css); a phone keeps sizes made for fingers.
+  size: { values: ["small", "normal", "large", "larger"], default: "normal" },
   navCollapsed: { values: [false, true], default: false },
   // Videos in the library, channels and lists: rows or pictures.
   view: { values: ["list", "grid"], default: "list" },
@@ -66,7 +68,7 @@ export function setSetting(key, value) {
   if (!spec || !valid(spec, value)) throw new Error(`invalid setting ${key}=${value}`);
   settings[key] = value;
   localStorage.setItem(KEY, JSON.stringify(settings));
-  if (key === "theme" || key === "palette") applyTheme();
+  if (key === "theme" || key === "palette" || key === "size") applyTheme();
 }
 
 const dark = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
@@ -77,6 +79,7 @@ export function applyTheme() {
   const html = document.documentElement;
   html.dataset.theme = t;
   html.dataset.palette = settings.palette;
+  html.dataset.size = settings.size;
   // The browser's own bars take the ground's colour.
   const wall = getComputedStyle(document.body).backgroundColor;
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", wall);

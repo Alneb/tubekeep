@@ -8,6 +8,7 @@ a, summary, label { -webkit-tap-highlight-color: transparent; }
 h1, h2, h3, h4, p { margin: 0; }
 b, strong { font-weight: 700; }
 svg { flex: none; }
+:where(.tk-ico) { width: calc(var(--px) * var(--u)); height: calc(var(--px) * var(--u)); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 ::selection { background: color-mix(in oklab, var(--accent) 35%, transparent); }
 summary { cursor: pointer; }

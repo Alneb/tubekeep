@@ -11,9 +11,9 @@
   --title: "Hanken Grotesk", var(--sans);
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
-  /* The size of everything: vite.config.js turns every "38px" of the styles into 38 times this. A little smaller
-     where there is a mouse; full size for fingers. */
-  --u: .93PX;
+  /* The size of everything: vite.config.js turns every "38px" of the styles into 38 times this. Settings → Look → Size
+     changes it where there is a mouse; phones keep one made for fingers. */
+  --u: calc(1.1PX * var(--size, 1));
 
   --gap: 10px;
   --pad: 28px; /* from the page's edge to what is on it */
@@ -24,6 +24,9 @@
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 @media (max-width: 860px), (pointer: coarse) { :root { --u: 1PX; } }
+:root[data-size="small"] { --size: .85; }
+:root[data-size="large"] { --size: 1.17; }
+:root[data-size="larger"] { --size: 1.33; }
 :root[data-theme="light"] { color-scheme: light; }
 
 :root,

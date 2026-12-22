@@ -69,7 +69,7 @@
         <b>Refresh</b>
         {#if report}
           <span class="tk-pill" class:accent={running} title={endText(report.end, report.subtitles_refused)}>{endBadge(report.end)}</span>
-          {#if report.subtitles_refused}<span class="tk-pill warn" title="YouTube refused caption files; the rest wait for the next night">Captions refused</span>{/if}
+          {#if report.subtitles_refused}<span class="tk-pill warn" title="YouTube limits how many caption files it hands out. Nothing is lost: the videos are here, and the captions still missing are asked for the next night">Captions: more tomorrow</span>{/if}
         {/if}
         {#if report?.finished_at}<time class="tk-sub" title={new Date(report.finished_at * 1000).toLocaleString()}>{ago(new Date(report.finished_at * 1000).toISOString())}</time>{/if}
       </div>

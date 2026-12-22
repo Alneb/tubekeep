@@ -286,6 +286,14 @@
       {/each}
     </div>
   </div>
+  <div class="tk-setting">
+    <span>Size<span class="tk-sub">On a computer; a phone keeps its own</span></span>
+    <div class="tk-seg">
+      {#each ["small", "normal", "large", "larger"] as s}
+        <label class:on={settings.size === s}><input type="radio" name="size" checked={settings.size === s} onchange={() => setSetting("size", s)} />{s[0].toUpperCase() + s.slice(1)}</label>
+      {/each}
+    </div>
+  </div>
   <h3 id="tk-colours">Colours</h3>
   <div class="tk-looks" role="radiogroup" aria-labelledby="tk-colours">
     {#each PALETTES as [p, name]}

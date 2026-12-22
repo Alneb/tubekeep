@@ -86,12 +86,12 @@
 @media (min-width: 861px) { .tk-vrow .tk-flag.seen { display: none; } } /* its own column says it */
 
 /* a narrow page: the list keeps what matters most and puts the rest under the title */
-@media (max-width: 1340px) {
+@media (max-width: 1480px) {
   .tk-vrow { grid-template-columns: 112px minmax(0, 1fr) minmax(0, 130px) 100px 60px 72px 88px 34px; gap: 0 12px; }
   .tk-list.own .tk-vrow { grid-template-columns: 112px minmax(0, 1fr) 100px 60px 72px 88px 34px; }
   .tk-vrow .quality { display: none; }
 }
-@media (max-width: 1040px) {
+@media (max-width: 1140px) {
   .tk-vrow { grid-template-columns: 112px minmax(0, 1fr) minmax(0, 120px) 60px 88px 34px; }
   .tk-list.own .tk-vrow { grid-template-columns: 112px minmax(0, 1fr) 100px 60px 88px 34px; }
   .tk-vrow .size, .tk-list:not(.own) .date { display: none; }
