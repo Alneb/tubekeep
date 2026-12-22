@@ -151,6 +151,10 @@ button { font: inherit; color: inherit; }
 .tk-btn { display: inline-flex; align-items: center; gap: .4rem; height: 32px; padding: 0 .8rem; border-radius: var(--radius-sm);
   border: 1px solid transparent; background: var(--bg-elev); cursor: pointer; font-weight: 500; font-size: .86rem; }
 .tk-btn:hover { background: var(--bg-active); }
+/* In the light theme the raised colour is the page's own white: buttons and choices would look like plain text. */
+:root[data-theme="light"] :is(.tk-btn:not(.primary, .danger, .on), .tk-chip:not(.on), .tk-pill:not(.danger)) { background: var(--bg-active); }
+:root[data-theme="light"] :is(.tk-btn:not(.primary, .danger, .on), .tk-chip:not(.on)):hover { background: var(--line); }
+:root[data-theme="light"] .tk-btn.danger { color: #fff; }
 .tk-btn.primary { background: var(--accent); color: var(--accent-fg); }
 .tk-icon-btn { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; border: 0; background: none; cursor: pointer; color: var(--txt-dim); position: relative; }
 .tk-icon-btn:hover { background: var(--bg-hover); color: var(--txt); }
@@ -229,7 +233,16 @@ button { font: inherit; color: inherit; }
 
 /* ---------------------------------------------------------------- pages */
 .tk-home { display: flex; align-items: center; gap: .55rem; }
-.tk-splash { height: 100dvh; background: var(--bg-app); }
+.tk-splash { height: 100dvh; background: var(--bg-app); display: grid; place-items: center; color: var(--txt-dim); }
+.tk-splash span { animation: tk-late .3s .4s both; } /* said only when it takes a moment */
+.tk-skel { pointer-events: none; }
+.tk-skel .tk-thumb, .tk-skel i { background: var(--bg-active); animation: tk-pulse 1.4s ease-in-out infinite alternate; }
+.tk-skel i { display: block; height: .8rem; border-radius: 4px; margin: .15rem 0 .45rem; }
+.tk-skel i + i { width: 55%; }
+.tk-grid:has(> .tk-skel), .tk-row:has(> .tk-skel) { animation: tk-late .3s .25s both; }
+@keyframes tk-late { from { opacity: 0; } }
+@keyframes tk-pulse { to { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .tk-skel .tk-thumb, .tk-skel i { animation: none; } }
 .tk-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .tk-flag.nofile { left: auto; right: 6px; background: var(--bg-elev); color: var(--txt-dim); }
 .tk-empty, .tk-hint { color: var(--txt-dim); }
@@ -271,6 +284,7 @@ textarea.tk-input { height: auto; padding: .5rem .7rem; resize: vertical; width:
 .tk-check { display: inline-flex; align-items: center; gap: .4rem; color: var(--txt-dim); font-size: .86rem; }
 .tk-chips { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: 0 0 1rem; }
 .tk-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: 0 0 1rem; }
+.tk-bulk.on { position: sticky; top: 0; z-index: 6; background: var(--bg-pane); padding: .6rem 0; margin-top: -.6rem; }
 .tk-stale { position: sticky; top: .5rem; z-index: 5; display: flex; margin: 0 auto 1rem; box-shadow: 0 2px 10px rgb(0 0 0 / .3); }
 .tk-bulk .n { color: var(--muted); font-size: .85rem; }
 .tk-pick { position: relative; cursor: pointer; border-radius: var(--radius); outline: 2px solid transparent; outline-offset: 3px; }
@@ -280,8 +294,10 @@ textarea.tk-input { height: auto; padding: .5rem .7rem; resize: vertical; width:
   place-items: center; background: #000a; color: transparent; border: 2px solid #fff; }
 .tk-pick.on .box { background: var(--accent); color: #fff; border-color: var(--accent); }
 .tk-chips .tk-sort { width: auto; margin-left: auto; padding: .3rem .5rem; }
+.tk-chips .tk-select { height: 34px; }
 .tk-chips .n { color: var(--txt-faint); font-size: .82rem; margin-left: .3rem; }
 .tk-chip { height: 30px; padding: 0 .85rem; border-radius: 999px; border: 0; background: var(--bg-elev); cursor: pointer; font-size: .84rem; }
+.tk-chip.on .n { color: inherit; opacity: .7; }
 .tk-chip:hover { background: var(--bg-active); }
 .tk-chip.on { background: var(--heading); color: var(--bg-pane); }
 .tk-seg { display: inline-flex; border-radius: var(--radius-sm); background: var(--bg-alt); padding: 2px; position: relative; } /* holds its hidden radios: unanchored they sat in the page itself, which then scrolled */
@@ -309,6 +325,7 @@ textarea.tk-input { height: auto; padding: .5rem .7rem; resize: vertical; width:
 
 /* watch */
 .tk-watch { display: grid; grid-template-columns: minmax(0, 1fr) 360px; grid-template-areas: "player side" "main side"; gap: 0 1.5rem;
+  grid-template-rows: auto 1fr; /* the side is the taller one: its extra height must not open a gap under the player */
   max-width: 1720px; align-items: start; }
 .tk-watch.theater { grid-template-areas: "player player" "main side"; }
 .tk-watch-player { grid-area: player; }
@@ -361,8 +378,8 @@ textarea.tk-input { height: auto; padding: .5rem .7rem; resize: vertical; width:
 .tk-chat-jump { position: absolute; bottom: .6rem; left: 50%; transform: translateX(-50%); }
 .tk-watch-title { font-size: 1.25rem; margin: .8rem 0 .6rem; color: var(--heading); line-height: 1.3; }
 .tk-watch-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; margin-bottom: .8rem; }
-.tk-watch-channel { display: flex; align-items: center; gap: .6rem; font-weight: 600; color: var(--heading); }
-.tk-watch-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-left: auto; align-items: center; }
+.tk-watch-channel { flex: 1 0 auto; max-width: 100%; display: flex; align-items: center; gap: .6rem; font-weight: 600; color: var(--heading); }
+.tk-watch-actions { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
 .tk-pill { padding: .2rem .6rem; border-radius: 999px; background: var(--bg-elev); font-size: .78rem; color: var(--txt-dim); }
 .tk-pill.danger { background: var(--danger); color: #1a0d0e; }
 .tk-desc { background: var(--card-bg); border-radius: var(--radius); padding: .8rem 1rem; }
@@ -655,6 +672,16 @@ textarea.tk-input { height: auto; padding: .5rem .7rem; resize: vertical; width:
 .tk-links { list-style: none; margin: .3rem 0 0; padding: 0; display: grid; gap: .4rem; }
 .tk-links li { display: flex; flex-wrap: wrap; gap: .3rem .6rem; align-items: baseline; }
 
+/* The left column as a drawer, over the page (App.svelte, the menu button). */
+@media (max-width: 860px) {
+  .tk-app.drawer .tk-nav { display: block; position: fixed; z-index: 41; top: 52px; bottom: 0; left: 0; width: min(280px, 82vw);
+    border-right: 1px solid var(--line); box-shadow: var(--shadow-pop); animation: tk-slide .16s ease-out; padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px)); }
+  .tk-app.drawer .tk-nav a { min-height: 44px; }
+  .tk-drawer-back { position: fixed; z-index: 40; inset: 52px 0 0; background: rgba(0, 0, 0, .5); }
+}
+@keyframes tk-slide { from { transform: translateX(-100%); } }
+@media (prefers-reduced-motion: reduce) { .tk-app.drawer .tk-nav { animation: none; } }
+
 /* Phones: rows of buttons and filters scroll sideways instead of wrapping into several lines or running off the
    screen; the Save menu opens as a sheet above the tab bar (a scrolling row would cut a dropdown off). */
 @media (max-width: 600px) {
@@ -664,12 +691,22 @@ textarea.tk-input { height: auto; padding: .5rem .7rem; resize: vertical; width:
   }
   .tk-chips::-webkit-scrollbar, .tk-watch-actions::-webkit-scrollbar { display: none; }
   .tk-chips > *, .tk-watch-actions > * { flex: none; }
-  .tk-chips .tk-sort { order: -1; margin-left: 0; }
+  .tk-chips .tk-sort, .tk-chips .tk-select { order: -1; margin-left: 0; }
   .tk-watch-bar { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: .6rem; }
   .tk-watch-actions .tk-btn { padding: .42rem .75rem; font-size: .86rem; }
   .tk-save { position: static; }
   .tk-save-menu { position: fixed; left: .6rem; right: .6rem; top: auto; min-width: 0; max-height: 60dvh; overflow-y: auto;
     bottom: calc(58px + .6rem); }
+  /* Choosing videos: the actions in one row that scrolls, always at the top. */
+  .tk-bulk.on { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: -.8rem; margin-right: -.8rem; padding: .6rem .8rem; }
+  .tk-bulk.on > * { flex: none; order: 1; }
+  .tk-bulk.on > .n, .tk-bulk.on > .tk-done { order: 0; }
+  /* A playlist's lines: the title needs the width, so its buttons go under it. */
+  .tk-pl-entry { gap: .4rem; flex-wrap: wrap; }
+  .tk-pl-entry .n { width: 1.4rem; }
+  .tk-pl-entry .tk-card, .tk-pl-entry .absent { flex: 1 1 calc(100% - 2rem); }
+  .tk-pl-entry .tk-card.compact .tk-thumb { width: 132px; }
+  .tk-pl-entry .tools { margin: -.3rem 0 0 auto; }
   .tk-channel-head { flex-wrap: wrap; gap: .6rem 1rem; }
   .tk-channel-head > div { flex: 1 1 calc(100% - 72px - 1rem); min-width: 0; }
   .tk-channel-head h1 { overflow-wrap: anywhere; }

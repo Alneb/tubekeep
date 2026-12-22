@@ -433,7 +433,7 @@ impl Container {
 
 /// How comments are fetched: a light pass with the download, one deeper pass later, when the video has settled.
 ///
-/// The cost model (yt-dlp 2026.10, measured on a real video, docs/COMMENTS.md): one request to YouTube brings a
+/// The cost model (yt-dlp 2026.10, measured on a real video): one request to YouTube brings a
 /// page of ~20 top-level comments, or the first ~10 replies of one thread. So top-level comments are the cheap
 /// ones, a thread's first 10 replies cost exactly one request, and deeper replies cost a request per 10.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

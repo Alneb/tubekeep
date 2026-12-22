@@ -137,13 +137,13 @@ impl Config {
         }
     }
 
-    /// The library's download settings applied: they also carry the pause between requests.
     /// The refresh's pace from Settings → Schedule.
     pub fn with_schedule(mut self, s: &tubekeep_core::ScheduleSettings) -> Config {
         self.refresh = Schedule::from_limits(&s.refresh);
         self
     }
 
+    /// The library's download settings applied: they also carry the pause between requests.
     pub fn with_settings(mut self, settings: DownloadSettings) -> Config {
         self.pause = Duration::from_secs(settings.pause_seconds.into());
         self.settings = settings;
@@ -561,6 +561,9 @@ fn one(
         return replace_one(store, library, sources, config, stop, item, &probe, height, (dir.as_str(), stem.as_str()), emit);
     }
     let mut plan = DownloadPlan::new(info, config.settings.clone());
+    if let Some(path) = adopt(store, library, config, item, info, &plan, emit)? {
+        return Ok(Ok(path));
+    }
     // Machine-translated captions are what YouTube refuses first (HTTP 429), and they only follow the original
     // track: the download takes the original, the refresh's "missing" group brings the translations a few a night.
     let wanted = plan.wanted_tracks();
@@ -688,6 +691,46 @@ fn one(
     // A new download's gaps (refused tracks, translations that come later) wait in the soon lane.
     record_missing(store, &entry, &wanted, &s.comments, tubekeep_store::Turn::Keep, tubekeep_store::Lane::Soon)?;
     Ok(Ok(path))
+}
+
+/// A video whose files are all in the library but which the index does not know: the process died after the files
+/// were moved and before the row was written (a power cut or a kill during the rewrite of a big file). It is
+/// indexed as it is; downloading it again would only end in "already exists". What the rewrite puts inside the
+/// file, File updates does later. `None`: nothing to adopt, download it.
+fn adopt(
+    store: &Store,
+    library: &Library,
+    config: &Config,
+    item: &QueueItem,
+    info: &tubekeep_ytdlp::VideoInfo,
+    plan: &DownloadPlan,
+    emit: &mut dyn FnMut(Event),
+) -> Result<Option<String>, JobError> {
+    let id = &item.id;
+    if store.contains(id)? {
+        return Ok(None);
+    }
+    let Ok(dir) = library.channel_dir_for(&info.channel_id, &info.channel_name) else { return Ok(None) };
+    let Some(Ok((entry, _))) = library.stem_in(&dir, id).map(|stem| library.read_one(&dir, &stem)) else { return Ok(None) };
+    // The media file is moved last: without it the files are not complete, and the download goes on.
+    let Some(path) = entry.media_rel_path() else { return Ok(None) };
+    emit(Event::Stage { id: id.clone(), stage: Stage::Index, detail: path.clone() });
+    emit(Event::Note { id: id.clone(), text: "already downloaded before an interruption: indexed, not downloaded again".into() });
+    store.upsert(&entry)?;
+    store.queue_remove(id)?;
+    if let Err(e) = media_info(store, &library.root, id, &path) {
+        eprintln!("[download] {id}: file details not read: {e}");
+    }
+    record_missing(
+        store,
+        &entry,
+        &plan.wanted_tracks(),
+        &config.settings.comments,
+        tubekeep_store::Turn::Keep,
+        tubekeep_store::Lane::Soon,
+    )?;
+    let _ = std::fs::remove_dir_all(config.work_root.join(id.as_str()));
+    Ok(Some(path))
 }
 
 /// The one rewrite after a download (yt-dlp only merges): the subtitles, tags, cover, info.json and chapters

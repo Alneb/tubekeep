@@ -1,4 +1,4 @@
-//! Regression test on a real SponsorBlock privacy-API answer (bucket 5f6b, fetched 2026-12-07, trimmed).
+//! Regression test on a real SponsorBlock privacy-API answer (bucket 5f6b, trimmed).
 
 #[test]
 fn parses_a_real_bucket() {

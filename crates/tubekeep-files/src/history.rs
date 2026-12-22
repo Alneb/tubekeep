@@ -192,6 +192,16 @@ impl Library {
         self.root.join(&entry.channel_dir)
     }
 
+    /// The file stem of a video in `channel_dir`, found by the id in its name (the title may have changed since).
+    pub fn stem_in(&self, channel_dir: &str, id: &tubekeep_core::VideoId) -> Option<String> {
+        fs::read_dir(self.root.join(channel_dir)).ok()?.filter_map(Result::ok).find_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let stem = name.strip_suffix(".info.json.zst")?;
+            // A `.was-<stamp>` snapshot does not end in the bracketed id, so it never matches.
+            (crate::names::video_id_of_stem(stem).as_ref() == Some(id)).then(|| stem.to_owned())
+        })
+    }
+
     /// Reads one video back from its files (what [`Library::scan`] does for all of them).
     pub fn read_one(&self, channel_dir: &str, stem: &str) -> Result<(Entry, Notes), FilesError> {
         let dir = self.root.join(channel_dir);

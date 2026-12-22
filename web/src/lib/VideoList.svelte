@@ -1,6 +1,7 @@
 <script>
   // A grid of videos that loads more as you scroll. `path` is an API path answering a page ({items,total,page,
   // size}); `pick` finds the page in another shape (search); `onfirst` sees the whole first answer. The user's
+  // `filters`: the page's own row of choices, which the Select button joins.
   // progress is overlaid per page from /mine. Changing `path` starts over.
   import { untrack } from "svelte";
   import { del, get, put } from "./api.js";
@@ -9,7 +10,7 @@
   import { tasks } from "./tasks.svelte.js";
   import VideoCard from "./VideoCard.svelte";
 
-  let { path, pick = (r) => r, onfirst = null, empty = "Nothing here yet.", total = $bindable(null), row = false, bulk = false } = $props();
+  let { path, pick = (r) => r, onfirst = null, empty = "Nothing here yet.", total = $bindable(null), row = false, bulk = false, filters = null } = $props();
   // Bulk: "Select" turns the cards into checkboxes; the bar acts on every chosen video, one request each.
   let selecting = $state(false);
   let chosen = $state(new Set());
@@ -133,11 +134,14 @@
   });
 </script>
 
-{#if bulk && total}
-  <div class="tk-bulk">
-    {#if !selecting}
-      <button class="tk-btn" onclick={startSelect}><Icon name="check" size={16} />Select</button>
-    {:else}
+{#snippet select()}{#if bulk && total && !selecting}<button class="tk-btn tk-select" onclick={startSelect}><Icon name="check" size={16} />Select</button>{/if}{/snippet}
+{#if filters}
+  <div class="tk-chips">{@render filters()}{@render select()}</div>
+{:else if bulk && total && !selecting}
+  <div class="tk-bulk">{@render select()}</div>
+{/if}
+{#if bulk && selecting}
+  <div class="tk-bulk on">
       <span class="n">{chosen.size} chosen</span>
       <button class="tk-btn" onclick={() => (chosen = new Set(items.map((v) => v.id)))}>All shown</button>
       <button class="tk-btn" disabled={!chosen.size || working} onclick={() => each("Marking", (id) => put(`/videos/${id}/watched`, { watched: true }))}>Mark watched</button>
@@ -154,9 +158,8 @@
       {#if session.me?.admin}<button class="tk-btn" disabled={!chosen.size || working} title="The next nightly refresh takes them first"
         onclick={() => each("Queueing", (id) => put(`/videos/${id}/refresh`, { queued: true }))}><Icon name="refresh" size={16} />Refresh</button>{/if}
       {#if session.me?.admin}<button class="tk-btn danger" disabled={!chosen.size || working} onclick={removeAll}><Icon name="trash" size={16} />Delete</button>{/if}
-      <button class="tk-btn" onclick={() => ((selecting = false), (chosen = new Set()))}>Done</button>
+      <button class="tk-btn tk-done" onclick={() => ((selecting = false), (chosen = new Set()))}>Done</button>
       {#if working}<span class="n">{working}</span>{/if}
-    {/if}
   </div>
 {/if}
 {#if stale && !selecting}
@@ -179,5 +182,8 @@
       <VideoCard {v} mine={mine[v.id]} />
     {/if}
   {/each}
+  {#if loading && !items.length}
+    {#each { length: row ? 4 : 8 } as _}<div class="tk-card tk-skel" aria-hidden="true"><div class="tk-thumb"></div><div><i></i><i></i></div></div>{/each}
+  {/if}
 </div>
-{#if !row}<div bind:this={sentinel} class="tk-sentinel">{#if loading}Loading…{/if}</div>{/if}
+{#if !row}<div bind:this={sentinel} class="tk-sentinel">{#if loading && items.length}Loading…{/if}</div>{/if}

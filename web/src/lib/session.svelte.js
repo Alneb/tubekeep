@@ -5,8 +5,11 @@ export const session = $state({ ready: false, mode: null, me: null, signedOut: f
 
 export async function loadSession() {
   try {
+    // Both at once: the page waits for them.
+    const me = get("/me");
+    me.catch(() => {});
     session.mode = (await get("/auth")).mode;
-    session.me = await get("/me");
+    session.me = await me;
     session.signedOut = false;
   } catch (e) {
     if (e.status !== 401) session.error = e.message;

@@ -207,7 +207,7 @@ pub fn serve(cfg: ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Resu
         let server = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(async move {
             shutdown_signal().await;
             eprintln!("[serve] shutting down; stopping the runner");
-            app.worker.stop();
+            app.worker.shutdown();
             told.notify_one();
         });
         tokio::select! {

@@ -83,7 +83,7 @@
     </div>
     {#if subscribed !== null && session.me?.admin}
       <button class="tk-btn" class:primary={!subscribed} onclick={toggle}><Icon name={subscribed ? "check" : "subs"} size={16} />{subscribed ? "Subscribed" : "Subscribe"}</button>
-      <button class="tk-btn" onclick={share} title="A public link to this channel's videos (no sign-in)"><Icon name="cast" size={16} />Share</button>
+      <button class="tk-btn" onclick={share} title="A public link to this channel's videos (no sign-in)"><Icon name="share" size={16} />Share</button>
       <button class="tk-btn" onclick={downloadOlder} title="Subscribing downloads only what comes out next; this queues all its videos once"><Icon name="download" size={16} />Download older videos</button>
     {:else if subscribed}
       <span class="tk-sub">Subscribed</span>

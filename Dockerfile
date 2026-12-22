@@ -1,4 +1,4 @@
-# tubekeep: one image with everything it runs (docs/DOCKER.md).
+# tubekeep: one image with everything it runs (docs/INSTALL.md).
 #   podman build -t tubekeep .
 #   podman run -v /path/to/library:/library -p 8090:8090 tubekeep
 # Rebuilding the image is how yt-dlp is updated: YouTube changes often, so rebuild often (weekly is fine).

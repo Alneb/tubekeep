@@ -63,7 +63,7 @@ pub struct UserState {
     pub keep: Keep,
     /// RFC 3339, UTC.
     pub added_at: String,
-    /// When the deeper comment pass was merged in (RFC 3339); `None` until it runs (docs/COMMENTS.md).
+    /// When the deeper comment pass was merged in (RFC 3339); `None` until it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comments_deep_at: Option<String>,
 }

@@ -332,6 +332,27 @@ const MIGRATIONS: &[&str] = &[
         expires_at INTEGER,
         views INTEGER NOT NULL DEFAULT 0
     ) STRICT, WITHOUT ROWID;",
+    // 24: lists and numbers without reading whole rows. A video's row holds its description and a file's row all of
+    // ffprobe's answer, so sorting or adding up over them read the entire index. `*_facts` hold only the columns the
+    // counts and the Statistics page use (library_stats.rs names them: the planner prefers the primary key).
+    "CREATE INDEX videos_by_date ON videos(upload_date DESC, id);
+    CREATE INDEX videos_by_added ON videos(added_at DESC, id);
+    CREATE INDEX videos_facts ON videos(id, upload_date, duration_s, kind, availability, channel_id, media_ext, has_comments,
+        has_live_chat);
+    CREATE INDEX media_info_facts ON media_info(video_id, size_bytes, container, vcodec, height, acodec);",
+    // 25: search without reading the stored text. `video_rows` gives each video the number its words are filed under
+    // (`videos`' own rowids change on every update and VACUUM), so a match is found, counted, replaced and deleted by
+    // number. `prefix`: the first letters of a word, as typed, are looked up instead of gathered from every word.
+    "CREATE TABLE video_rows (n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE) STRICT;
+    INSERT INTO video_rows (id) SELECT id FROM videos ORDER BY id;
+    ALTER TABLE video_fts RENAME TO video_fts_old;
+    CREATE VIRTUAL TABLE video_fts USING fts5(
+        id UNINDEXED, title, description, channel, tags,
+        tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3'
+    );
+    INSERT INTO video_fts (rowid, id, title, description, channel, tags)
+        SELECT r.n, f.id, f.title, f.description, f.channel, f.tags FROM video_fts_old f JOIN video_rows r ON r.id = f.id;
+    DROP TABLE video_fts_old;",
 ];
 
 /// The transcript index's schema steps, in its own file (attached as `tr`, [`transcripts_path`]). One row per
@@ -356,6 +377,8 @@ const TRANSCRIPT_MIGRATIONS: &[&str] = &[
         text, track UNINDEXED, start_ms UNINDEXED,
         tokenize = 'unicode61 remove_diacritics 2'
     );",
+    // 2: from a line's number to its track.
+    "CREATE INDEX tr.tracks_by_row ON tracks(first_row, id);",
 ];
 
 /// Where the transcript index of the database at `db` lives: `index.db` → `index.transcripts.db`.
@@ -498,7 +521,7 @@ impl Store {
     /// Replaces the whole index with `entries` (from a library scan), in one transaction.
     pub fn rebuild(&self, entries: &[Entry]) -> Result<(), StoreError> {
         let tx = self.write_tx()?;
-        tx.execute_batch("DELETE FROM video_fts; DELETE FROM history; DELETE FROM subtitles; DELETE FROM videos; DELETE FROM channels;")?;
+        tx.execute_batch("DELETE FROM video_fts; DELETE FROM video_rows; DELETE FROM history; DELETE FROM subtitles; DELETE FROM videos; DELETE FROM channels;")?;
         for e in entries {
             upsert_in(&tx, e)?;
         }
@@ -521,10 +544,10 @@ impl Store {
     /// literally (FTS5 operators in user input are neutralised), all words must match, best match first.
     pub fn search(&self, query: &str) -> Result<Vec<VideoRow>, StoreError> {
         let terms: Vec<String> = query.split_whitespace().map(str::to_owned).collect();
-        let Some(m) = browse::fts_match(&terms) else {
+        if terms.is_empty() {
             return Ok(Vec::new());
-        };
-        self.rows(&format!("{ROW_SELECT} JOIN video_fts f ON f.id = v.id WHERE video_fts MATCH ?1 ORDER BY bm25(video_fts)"), [m])
+        }
+        Ok(self.find_videos(&VideoFilter { terms, ..VideoFilter::default() }, 0, usize::MAX >> 1)?.items)
     }
 
     /// A deterministic text dump of every table, for "the rebuilt index equals the original" checks.
@@ -585,9 +608,16 @@ impl Store {
     }
 }
 
-pub(crate) const ROW_SELECT: &str = "SELECT v.id, v.title, c.name, v.upload_date, v.duration_s, v.kind, v.availability, v.keep,
-    CASE WHEN v.media_ext IS NULL THEN NULL ELSE c.dir || '/' || v.stem || '.' || v.media_ext END, v.channel_id
-    FROM videos v JOIN channels c ON c.id = v.channel_id";
+macro_rules! row_columns {
+    () => {
+        "SELECT v.id, v.title, c.name, v.upload_date, v.duration_s, v.kind, v.availability, v.keep,
+    CASE WHEN v.media_ext IS NULL THEN NULL ELSE c.dir || '/' || v.stem || '.' || v.media_ext END, v.channel_id"
+    };
+}
+
+/// The columns [`Store::rows`] reads, from `videos v` and `channels c`.
+pub(crate) const ROW_COLUMNS: &str = row_columns!();
+pub(crate) const ROW_SELECT: &str = concat!(row_columns!(), " FROM videos v JOIN channels c ON c.id = v.channel_id");
 
 fn upsert_in(tx: &Connection, e: &Entry) -> Result<(), StoreError> {
     let i = &e.info;
@@ -636,10 +666,11 @@ fn upsert_in(tx: &Connection, e: &Entry) -> Result<(), StoreError> {
             params![i.id.as_str(), s.lang, s.auto, s.original_ext, s.converted],
         )?;
     }
-    tx.execute("DELETE FROM video_fts WHERE id = ?1", [i.id.as_str()])?;
+    tx.execute("INSERT INTO video_rows (id) VALUES (?1) ON CONFLICT(id) DO NOTHING", [i.id.as_str()])?;
+    let n: i64 = tx.query_row("SELECT n FROM video_rows WHERE id = ?1", [i.id.as_str()], |r| r.get(0))?;
     tx.execute(
-        "INSERT INTO video_fts (id, title, description, channel, tags) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![i.id.as_str(), i.title, i.description, i.channel_name, i.tags.join(" ")],
+        "INSERT OR REPLACE INTO video_fts (rowid, id, title, description, channel, tags) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![n, i.id.as_str(), i.title, i.description, i.channel_name, i.tags.join(" ")],
     )?;
     Ok(())
 }

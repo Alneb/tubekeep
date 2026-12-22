@@ -25,6 +25,11 @@ fn checked_key(id: &ChannelId) -> String {
     format!("channel_checked:{id}")
 }
 
+/// The same for a playlist YouTube did not answer for (one that did answer has its file's `fetched_at`).
+fn playlist_checked_key(id: &str) -> String {
+    format!("playlist_checked:{id}")
+}
+
 enum Due {
     Channel(ChannelId, String),
     Playlist(String),
@@ -64,7 +69,8 @@ pub fn refresh_collections(
     });
     let total_playlists = all.len();
     for p in all {
-        let at = chrono_like_seconds(&p.fetched_at).unwrap_or(0);
+        let failed: i64 = store.meta_get(&playlist_checked_key(&p.id))?.and_then(|v| v.parse().ok()).unwrap_or(0);
+        let at = chrono_like_seconds(&p.fetched_at).unwrap_or(0).max(failed);
         if now - at >= interval && !store.is_subscribed(&p.id)? {
             playlists.push((at, p.id));
         }
@@ -90,11 +96,17 @@ pub fn refresh_collections(
             match e.retry() {
                 Retry::FixSetup => return Ok((RunEnd::NeedsFix { message: e.to_string() }, report)),
                 Retry::Backoff(d) | Retry::Offline(d) => {
-                    let until = now + i64::try_from(d.as_secs()).unwrap_or(0);
+                    // From this answer, not from the start of a pass that may have taken longer than the wait.
+                    let until = unix_now() + i64::try_from(d.as_secs()).unwrap_or(0);
                     return Ok((RunEnd::BackOff { until, message: e.to_string() }, report));
                 }
-                // This one only (gone, renamed beyond recognition, an unknown answer): looked at again next time.
-                _ => report.notes.push(format!("{}: {e}", item.name())),
+                // This one only (gone, renamed beyond recognition, an unknown answer): it had its turn, and is looked
+                // at again after the interval. Left unmarked it would stay the oldest and take a place of every
+                // night's share, for a small library the only one.
+                _ => {
+                    report.notes.push(format!("{}: {e}", item.name()));
+                    store.meta_set(&item.checked_key(), &now.to_string())?;
+                }
             }
         }
     }
@@ -102,6 +114,13 @@ pub fn refresh_collections(
 }
 
 impl Due {
+    fn checked_key(&self) -> String {
+        match self {
+            Due::Channel(id, _) => checked_key(id),
+            Due::Playlist(id) => playlist_checked_key(id),
+        }
+    }
+
     fn name(&self) -> String {
         match self {
             Due::Channel(id, dir) => format!("channel {dir} ({id})"),
@@ -153,6 +172,7 @@ fn playlist(store: &Store, library: &Library, sources: &dyn Sources, id: &str, r
     if listing.entries.is_empty() {
         // An empty answer never empties what is kept (a playlist gone private answers like this too).
         report.notes.push(format!("playlist {id}: YouTube listed no entries; the kept list stays"));
+        let _ = store.meta_set(&playlist_checked_key(id), &unix_now().to_string());
         return Ok(());
     }
     crate::scan::keep_playlist(library, store, id, &listing, false).map_err(YtError::Io)?;

@@ -408,7 +408,7 @@ fn one(
 }
 
 /// TA's comments, one document per video, streamed: `<stem>.comments.json.zst` for each imported video
-/// that has none yet. The deeper comment pass (docs/COMMENTS.md) merges more in later.
+/// that has none yet. The deeper comment pass merges more in later.
 fn comments(dump: &Dump, lib: &Library, store: &Store, r: &mut Report, say: &mut dyn FnMut(String)) -> Result<(), TaError> {
     dump.each_comment_doc(&mut |doc| {
         let orphan = |r: &mut Report| {

@@ -152,11 +152,21 @@ pub(crate) async fn thumb_file(app: &Arc<App>, id: tubekeep_core::VideoId, w: Op
         None => original,
         Some(w) => {
             let copy = thumb_copy(&app.library, id.as_str(), w);
+            if w == Width::Large && ready(&copy).await {
+                return Ok(copy);
+            }
             tokio::task::spawn_blocking(move || small_copy(&original, &copy, w as u32))
                 .await
                 .map_err(|e| ApiError::internal(format!("thumbnail task: {e}")))?
         }
     })
+}
+
+/// A small copy is there: served as it is, without looking at the original. That one is on the library's disk,
+/// which may be asleep or busy with a download, and a grid asks for dozens. Only for the sizes [`warm`] keeps: a
+/// picture that changed gets its new copy there, in the pass after each run.
+async fn ready(copy: &std::path::Path) -> bool {
+    tokio::fs::try_exists(copy).await.unwrap_or(false)
 }
 
 /// Where the small copy of a video's thumbnail is kept.
@@ -317,6 +327,12 @@ pub async fn channel_art(
     let key = id.clone();
     let dir = app.db(move |s| s.channel_dir(&key)).await?.ok_or_else(|| ApiError::not_found("no such channel"))?;
     let path = inside(&app, &format!("{dir}/{file}"))?;
+    if let Some(w) = width {
+        let copy = art_copy(&app.library, id.as_str(), &kind, w);
+        if kind == "poster" && w == Width::Avatar && ready(&copy).await {
+            return send(copy, req).await.map(cached);
+        }
+    }
     if !path.is_file() {
         return Err(ApiError::not_found("no picture"));
     }

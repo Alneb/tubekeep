@@ -229,12 +229,12 @@ fn suggestions_find_channels_and_title_prefixes() {
     let title = v.row.title.clone();
     let first = title.split_whitespace().next().expect("a word").to_lowercase();
     let half = &first[..first.len().div_ceil(2)];
-    let got = s.suggest(half, 5).expect("suggest");
+    let got = s.suggest(half, 5, 5).expect("suggest");
     assert_eq!(got.videos.first().map(|(id, _)| id.as_str()), Some("jNQXAC9IVRw"), "{half:?} is a prefix of {title:?}");
-    let chan = s.suggest(&v.row.channel_name[..2], 5).expect("suggest");
+    let chan = s.suggest(&v.row.channel_name[..2], 5, 5).expect("suggest");
     assert_eq!(chan.channels.len(), 1);
-    assert_eq!(s.suggest("   ", 5).expect("ok"), crate::Suggestions::default());
-    assert!(s.suggest("\"*(", 5).is_ok(), "FTS syntax in what is typed is taken literally");
+    assert_eq!(s.suggest("   ", 5, 5).expect("ok"), crate::Suggestions::default());
+    assert!(s.suggest("\"*(", 5, 5).is_ok(), "FTS syntax in what is typed is taken literally");
 }
 
 #[test]

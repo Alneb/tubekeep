@@ -212,7 +212,7 @@ impl Sources for Fake {
         }
         json["thumbnail"] = serde_json::json!(format!("https://i.ytimg.com/vi/{id}/maxresdefault.jpg"));
         if self.real_thumbs {
-            // Shaped like jNQXAC9IVRw's real info.json (2026-12-07): the top-level `thumbnail` is a signed
+            // Shaped like jNQXAC9IVRw's real info.json: the top-level `thumbnail` is a signed
             // JPEG, the list ends with WebP entries, the very last of which does not exist for old videos.
             json["thumbnail"] = serde_json::json!(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg?sqp=x&rs=y"));
             json["thumbnails"] = serde_json::json!([
@@ -335,6 +335,34 @@ fn drains_the_queue_priority_first_through_all_five_stages() {
     // The sidecar does not confuse a rebuild.
     let (entries, notes) = Library::new(&w.root).scan().expect("scan");
     assert_eq!((entries.len(), notes), (2, Vec::<String>::new()));
+}
+
+#[test]
+fn a_download_cut_off_before_the_index_is_adopted() {
+    // The process died after the files were moved into the library and before the index had them.
+    let w = World::new(&[(A, false)]);
+    w.run(&Fake::default(), &Stop::new());
+    let before = w.store().list().expect("list");
+    let store = w.store();
+    store.video_delete(&vid(A), None).expect("forget");
+    store.queue_put(&QueueItem::pending(vid(A), Keep::Archive, false, "2026-12-07T00:00:00Z".into(), None), false).expect("put");
+
+    let fake = Fake::default();
+    let (end, events) = w.run(&fake, &Stop::new());
+    assert_eq!((end, finished(&events)), (RunEnd::Drained, (1, 0, 0)));
+    assert!(fake.downloads.borrow().is_empty(), "not downloaded again");
+    assert!(w.store().queue_list().expect("queue").is_empty());
+    assert_eq!(w.store().list().expect("list").len(), before.len());
+
+    // Sidecars alone (it died before the video itself was moved, which comes last) are no reason to skip it.
+    let store = w.store();
+    store.video_delete(&vid(A), None).expect("forget");
+    store.queue_put(&QueueItem::pending(vid(A), Keep::Archive, false, "2026-12-07T00:00:00Z".into(), None), false).expect("put");
+    let chan = w.root.join("Chan [UC4QobU6STFB0P71PMvOGN5A]");
+    std::fs::remove_file(chan.join(format!("2024-05-03 Video {A} [{A}].mkv"))).expect("remove the video");
+    let fake = Fake::default();
+    let (_, events) = w.run(&fake, &Stop::new());
+    assert_eq!((finished(&events), fake.downloads.borrow().len()), ((1, 0, 0), 1), "downloaded");
 }
 
 #[test]
@@ -489,14 +517,20 @@ fn a_stop_during_the_pause_ends_the_run_at_once() {
     let mut w = World::new(&[(A, false), (B, false)]);
     w.config.pause = Duration::from_secs(3600);
     let stop = Stop::new();
-    let other = stop.clone();
-    let t = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
-        other.request();
-    });
     let started = std::time::Instant::now();
-    let (end, events) = w.run(&Fake::default(), &stop);
-    t.join().expect("join");
+    let mut events = Vec::new();
+    // Pressed as the pause begins (not after a fixed time, which a busy machine spends on the first video).
+    let end = run(&w.store(), &Library::new(&w.root), &Fake::default(), &w.config, &stop, &mut |e| {
+        if matches!(e, Event::Pause { .. }) {
+            let other = stop.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                other.request();
+            });
+        }
+        events.push(e);
+    })
+    .expect("run");
     assert_eq!(end, RunEnd::Stopped);
     assert!(started.elapsed() < Duration::from_secs(30), "the hour-long pause was cut short");
     assert_eq!(finished(&events), (1, 0, 0));
@@ -1152,14 +1186,40 @@ fn channels_and_playlists_are_looked_at_again_once_per_interval() {
     assert_eq!(now.iter().find(|p| p.id == "PLbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").expect("kept").entries.len(), 1);
     assert!(r.notes.iter().any(|n| n.contains("PLbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") && n.contains("kept list stays")), "{:?}", r.notes);
 
-    // Looked at: not due again until the interval has passed (PLgone is, as nothing was read).
+    // Looked at: not due again until the interval has passed, the playlist without an answer included.
     let fake = Fake::default();
     let (_, r) = refresh_collections(&w.store(), &lib, &fake, &w.config, &Stop::new()).expect("again");
     assert_eq!((r.channels, r.playlists), (0, 0));
-    assert_eq!(
-        fake.listed.borrow().iter().map(|(u, _)| u.as_str()).collect::<Vec<_>>(),
-        [playlist_url("PLbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")]
-    );
+    assert!(fake.listed.borrow().is_empty(), "{:?}", fake.listed.borrow());
+}
+
+#[test]
+fn a_dead_playlist_does_not_take_every_nights_turn() {
+    // Two playlists over 90 days: a night's share is one. The older one is gone from YouTube.
+    let w = World::new(&[]);
+    let lib = Library::new(&w.root);
+    let (dead, live) = ("PLaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "PLbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    for (id, at) in [(dead, "2020-01-01T00:00:00Z"), (live, "2021-01-01T00:00:00Z")] {
+        let p = tubekeep_core::Playlist {
+            id: id.into(),
+            title: "t".into(),
+            channel_id: None,
+            channel_name: None,
+            description: String::new(),
+            entries: Vec::new(),
+            fetched_at: at.into(),
+            source: "tubearchivist".into(),
+        };
+        lib.save_playlist(&p).expect("save");
+    }
+    let night = |fake: &Fake| {
+        refresh_collections(&w.store(), &lib, fake, &w.config, &Stop::new()).expect("pass");
+        fake.listed.borrow().iter().map(|(u, _)| u.clone()).collect::<Vec<_>>()
+    };
+    let fake = Fake::default();
+    fake.listings.borrow_mut().insert(playlist_url(dead), vec![Err(YtError::Other("The playlist does not exist.".into()))]);
+    assert_eq!(night(&fake), [playlist_url(dead)]);
+    assert_eq!(night(&Fake::default()), [playlist_url(live)], "the next night is the other one's");
 }
 
 #[test]

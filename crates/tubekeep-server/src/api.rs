@@ -210,7 +210,7 @@ struct LibraryStatsOut {
     missing: tubekeep_store::MissingTotals,
 }
 
-/// `GET /api/v1/stats/library`: the Statistics page (docs/UI.md).
+/// `GET /api/v1/stats/library`: the Statistics page.
 async fn library_stats(State(app): State<Arc<App>>, _: User) -> Result<Json<LibraryStatsOut>, ApiError> {
     let (stats, missing) = app.db(|s| Ok((s.library_stats()?, s.missing_totals()?))).await?;
     Ok(Json(LibraryStatsOut { stats, missing }))
@@ -543,7 +543,7 @@ async fn suggest(State(app): State<Arc<App>>, _: User, Q(p): Q<SuggestIn>) -> Re
     if text.trim().chars().count() < 2 {
         return Ok(Json(SuggestOut { channels: vec![], videos: vec![] }));
     }
-    let (c, v) = app.db(move |s| Ok((s.suggest(&text, 5)?.channels, s.suggest(&text, 8)?.videos))).await?;
+    let tubekeep_store::Suggestions { channels: c, videos: v } = app.db(move |s| s.suggest(&text, 5, 8)).await?;
     let list = |l: Vec<(String, String)>| l.into_iter().map(|(id, name)| Suggestion { id, name }).collect();
     Ok(Json(SuggestOut { channels: list(c), videos: list(v) }))
 }
@@ -728,7 +728,7 @@ async fn search(State(app): State<Arc<App>>, user: User, Q(p): Q<SearchParams>) 
             let (t, building) = if want_cues {
                 // While the first pass reads the files, say how far it is: missing hits are not missing lines.
                 let (have, _) = s.transcript_counts()?;
-                let wanted = s.transcript_tracks()?.len();
+                let wanted = s.transcript_tracks_count()?;
                 (Some(s.find_cues(&cue_filter, offset, size)?), (have < wanted).then_some((have, wanted)))
             } else {
                 (None, None)

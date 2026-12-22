@@ -47,6 +47,7 @@
   });
   // The Save menu: the user's own playlists, ticked when they hold this video.
   let saving = $state(false);
+  let saveBox = $state();
   let mine = $state([]);
   let newTitle = $state("");
 
@@ -178,6 +179,8 @@
   }
 </script>
 
+<svelte:window onpointerdown={(e) => saving && !saveBox?.contains(e.target) && (saving = false)} onkeydown={(e) => { if (e.key === "Escape") saving = confirming = false; }} />
+
 {#if error}
   <p class="tk-error">{error}</p>
 {/if}
@@ -206,7 +209,7 @@
           {#if isGone(v)}<span class="tk-pill danger">Gone: {availabilityText[v.availability]}{v.availability_since ? ` since ${v.availability_since.slice(0, 10)}` : ""}</span>{/if}
           <button class="tk-btn" class:on={v.me.watched_at} onclick={toggleWatched}><Icon name="check" size={16} />{v.me.watched_at ? "Watched" : "Mark watched"}</button>
           <button class="tk-btn" class:on={v.later} onclick={toggleLater}><Icon name="clock" size={16} />{v.later ? "In Watch later" : "Watch later"}</button>
-          <div class="tk-save">
+          <div class="tk-save" bind:this={saveBox}>
             <button class="tk-btn" class:on={v.playlists.some((x) => x.id.startsWith("tk-"))} onclick={openSave} aria-expanded={saving}><Icon name="list" size={16} />Save</button>
             {#if saving}
               <div class="tk-save-menu">
@@ -225,7 +228,7 @@
           <a class="tk-btn" href={`https://www.youtube.com/watch?v=${v.id}`} target="_blank" rel="noreferrer">YouTube</a>
           {#if session.me?.admin}<button class="tk-btn" class:on={v.refresh.queued} onclick={toggleQueued}
             title={v.refresh.queued ? "Waits for the next nightly refresh; click to take it out" : "Look at it again on YouTube with the next nightly refresh (metadata, thumbnail, subtitles, comments)"}><Icon name="refresh" size={16} />{v.refresh.queued ? "In refresh queue" : "Refresh"}</button>{/if}
-          {#if session.me?.admin}<button class="tk-btn" onclick={share} title="A public link to this video (no sign-in)"><Icon name="cast" size={16} />Share</button>{/if}
+          {#if session.me?.admin}<button class="tk-btn" onclick={share} title="A public link to this video (no sign-in)"><Icon name="share" size={16} />Share</button>{/if}
           {#if session.me?.admin}<button class="tk-btn" onclick={() => (confirming = true)}><Icon name="trash" size={16} />Delete</button>{/if}
           {/if}
         </div>

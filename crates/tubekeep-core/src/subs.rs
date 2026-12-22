@@ -204,7 +204,7 @@ impl Default for ScheduleSettings {
     }
 }
 
-/// The nightly refresh's pace (docs/REFRESH.md "Schedule"). Every number is requests to YouTube, so the defaults
+/// The nightly refresh's pace. Every number is requests to YouTube, so the defaults
 /// follow TA's pacing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

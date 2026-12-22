@@ -57,7 +57,7 @@ for (const [w, h, theme] of [[1440, 900, "dark"], [390, 844, "light"]]) {
   const pages = [
     ["library", "/library", ".tk-card"],
     ["channels", "/channels", ".tk-channel"],
-    ["search", "/search?q=zoo", ".tk-card"],
+    ["search", `/search?q=${process.env.SMOKE_SEARCH || "zoo"}`, ".tk-card"],
     ["gone", "/gone", ".tk-empty, .tk-card"],
     ["downloads", "/downloads", ".tk-runner"],
     ["subscriptions", "/subscriptions", ".tk-subs"],
@@ -115,7 +115,20 @@ for (const [w, h, theme] of [[1440, 900, "dark"], [390, 844, "light"]]) {
     await p.goto(base + "share?text=hello");
     await p.waitForSelector(".tk-share .tk-error", { timeout: 5000 });
   });
+  await step(p, `${w} watch page: the title right under the player`, async () => {
+    await p.goto(base + `watch/${video}`);
+    await p.waitForSelector(".tk-watch-title", { timeout: 5000 });
+    await p.waitForTimeout(500);
+    const gap = await p.evaluate(() => document.querySelector(".tk-watch-title").getBoundingClientRect().top - document.querySelector(".tk-pl").getBoundingClientRect().bottom);
+    if (gap > 40) throw new Error(`${Math.round(gap)} px between them`);
+  });
   if (w < 500) {
+    await step(p, `${w} the menu button opens every place`, async () => {
+      await p.goto(base);
+      await p.click('[aria-label="Menu"]');
+      await p.click('.tk-nav >> text=Statistics');
+      await p.waitForFunction(() => location.pathname === "/statistics" && !document.querySelector(".tk-drawer-back"), null, { timeout: 5000 });
+    });
     await step(p, `${w} share while signed out: sign in, the shared link is still there`, async () => {
       p.signedIn = false;
       await p.context().clearCookies();

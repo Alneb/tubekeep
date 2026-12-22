@@ -1,7 +1,7 @@
 name: Release image
 
 # A version tag (v0.1.0) builds the container image and publishes it to GitHub's registry as
-# ghcr.io/<owner>/tubekeep:<version>, :<major>.<minor> and :latest. Servers pin a version tag.
+# ghcr.io/<owner>/tubekeep:<version>, :<major>.<minor> and :latest.
 on:
   push:
     tags: ["v*"]
@@ -64,7 +64,7 @@ jobs:
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
           if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
-            echo "::notice::No AMO_JWT_ISSUER/AMO_JWT_SECRET secrets: no signed .xpi this time (docs/EXTENSION.md)"
+            echo "::notice::No AMO_JWT_ISSUER/AMO_JWT_SECRET secrets: no signed .xpi this time (CONTRIBUTING.md)"
             exit 0
           fi
           npx --yes web-ext@8 sign --source-dir extension --artifacts-dir dist --channel unlisted \

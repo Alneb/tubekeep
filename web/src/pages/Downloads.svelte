@@ -6,7 +6,7 @@
   import { tasks, trouble } from "../lib/tasks.svelte.js";
   import { route } from "../lib/router.svelte.js";
   import Icon from "../lib/Icon.svelte";
-  import { ago, duration } from "../lib/format.js";
+  import { ago, count, duration } from "../lib/format.js";
   import { STAGES, progressText, runText, stepTimes, stepsText, streamText } from "../lib/progress.js";
 
   let text = $state("");
@@ -19,9 +19,15 @@
   let input = $state();
   const admin = $derived(!!session.me?.admin);
 
+  let last = "";
   async function load() {
     try {
-      queue = await get("/queue");
+      const q = await get("/queue");
+      // Nothing new: the cards are left alone (a long queue is hundreds of them).
+      const s = JSON.stringify(q);
+      if (s === last) return;
+      last = s;
+      queue = q;
     } catch (e) {
       error = e.message;
     }
@@ -30,9 +36,11 @@
     tasks.changes;
     load();
   });
-  // Live: scans queue new items and the runner moves on without telling every step; look again while shown.
+  // Live: scans queue new items and the runner moves on without telling every step; look again while shown, more
+  // often while something runs (otherwise only another person or the extension adds to the queue).
+  const running = $derived(!!tasks.status?.running);
   $effect(() => {
-    const t = setInterval(() => document.visibilityState === "visible" && load(), 5000);
+    const t = setInterval(() => document.visibilityState === "visible" && load(), running ? 5000 : 20000);
     return () => clearInterval(t);
   });
   $effect(() => {
@@ -107,6 +115,7 @@
   });
   const outcomeText = { done: "Done", failed: "Failed", waiting: "Will retry" };
   const coverOf = (id) => `/cover/${encodeURIComponent(id)}`;
+  const again = (until) => (until * 1000 > Date.now() ? `tries again after ${clock(until)}` : "due to try again");
 </script>
 
 <div class="tk-section-head"><h2>Downloads</h2>{#if admin}<a class="tk-btn" href="/problems">Problems in the background</a>{/if}</div>
@@ -193,7 +202,7 @@
             <a href={r.outcome === "done" ? `/watch/${r.id}` : `https://www.youtube.com/watch?v=${r.id}`}>{r.title || r.id}</a>
             <span class="tk-sub">{ago(new Date(r.at * 1000).toISOString())}</span>
             {#if r.steps?.length && r.started_at}<div class="tk-sub tk-num-text">took {duration(Math.round(r.ended_at - r.started_at))}: {stepsText(r.steps, r.ended_at)}</div>{/if}
-            {#if r.outcome !== "done"}<div class="tk-sub">{r.text}{r.until ? ` — tried again ${ago(new Date(r.until * 1000).toISOString())}` : ""}</div>{/if}
+            {#if r.outcome !== "done"}<div class="tk-sub">{r.text}{r.until ? ` — ${again(r.until)}` : ""}</div>{/if}
             {#each r.notes as n}<div class="tk-sub tk-note">Note: {n}</div>{/each}
           </li>
         {/each}
@@ -254,7 +263,7 @@
         <div class="tk-title" title={q.title || q.id}>{q.title || q.id}</div>
         {#if q.channel_name}<div class="tk-sub">{q.channel_name}</div>{/if}
         {#if q.replace_height}<div class="tk-sub">kept already: only its file is downloaded again, at most {q.replace_height}p (everything else stays)</div>{/if}
-        <div class="tk-sub">added {ago(q.added_at)}{q.added_by ? ` by ${q.added_by}` : ""}{q.attempts ? ` · ${q.attempts} attempts` : ""}</div>
+        <div class="tk-sub">added {ago(q.added_at)}{q.added_by ? ` by ${q.added_by}` : ""}{q.attempts ? ` · ${count(q.attempts, "attempt")}` : ""}</div>
         {#if q.message}<div class="tk-sub msg" title={q.message}>{q.message}</div>{/if}
       </div>
       {#if admin}

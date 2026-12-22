@@ -4,7 +4,8 @@
 //! - the subtitles, tags, cover and (MKV) info.json inside, when "bundle everything" is on;
 //! - SponsorBlock's segments as chapters, cut out of YouTube's chapters, and a `<stem>.edl` skip list beside it.
 //!
-//! Gentle on the disk: the rewrite runs at idle I/O and CPU priority, never while the runner works, and the job
+//! Gentle on the disk: the rewrite runs at idle I/O and CPU priority, never while the runner works, not while the
+//! disks are at their limit with something else (at most half an hour per file), and the job
 //! rests after each file so the average traffic stays under `files.max_mib_per_s`. It fails gracefully: a file that
 //! fails is left as it was and tried again later (an hour, then 4, 16… up to a week); three failures in a row pause
 //! the job for an hour; a disk without room for a copy pauses it for six. Its progress is kept in the index, so a
@@ -159,6 +160,21 @@ fn rest(rx: &Receiver<()>, d: Duration) -> bool {
     !matches!(rx.recv_timeout(d), Err(RecvTimeoutError::Disconnected))
 }
 
+/// Above this share of the last minute with everything stuck waiting for a disk (percent), a rewrite waits.
+const DISK_BUSY: f64 = 30.0;
+/// The longest one file waits for a quieter disk, in minutes: a scrub can take a day, and the job must still get on.
+const DISK_WAIT: u32 = 30;
+
+/// The machine-wide share of the last minute in which every task that had work was waiting for a disk, from
+/// `/proc/pressure/io`. None where the kernel does not say.
+fn disk_pressure(text: &str) -> Option<f64> {
+    text.lines().find_map(|l| l.strip_prefix("full "))?.split(' ').find_map(|w| w.strip_prefix("avg60="))?.parse().ok()
+}
+
+fn disk_busy() -> bool {
+    fs::read_to_string("/proc/pressure/io").ok().and_then(|t| disk_pressure(&t)).is_some_and(|p| p > DISK_BUSY)
+}
+
 /// One pass over the library, newest videos first.
 fn pass(library: &Library, db: &std::path::Path, gentle: Gentle, rx: &Receiver<()>) -> Result<(), String> {
     let settings = library.load_settings().map_err(|e| e.to_string())?;
@@ -260,6 +276,18 @@ fn pass(library: &Library, db: &std::path::Path, gentle: Gentle, rx: &Receiver<(
                 if !rest(rx, Duration::from_secs(60)) {
                     return Err(Fail::Stopping);
                 }
+            }
+            // So do the other programs: a scrub, a backup or a player's scan already has the disk at its limit.
+            let mut waited = 0;
+            while waited < DISK_WAIT && disk_busy() {
+                background::update(ID, NAME, |j| {
+                    j.state = State::Waiting;
+                    j.detail = "Waiting: the disks are busy with something else.".into();
+                });
+                if !rest(rx, Duration::from_secs(60)) {
+                    return Err(Fail::Stopping);
+                }
+                waited += 1;
             }
             background::update(ID, NAME, |j| {
                 j.state = State::Running;
@@ -394,6 +422,13 @@ fn pass(library: &Library, db: &std::path::Path, gentle: Gentle, rx: &Receiver<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_disks_pressure_is_the_full_line_over_a_minute() {
+        let t = "some avg10=93.47 avg60=88.35 avg300=83.69 total=102\nfull avg10=45.20 avg60=43.43 avg300=36.62 total=44\n";
+        assert_eq!(disk_pressure(t), Some(43.43));
+        assert_eq!(disk_pressure(""), None);
+    }
 
     #[test]
     fn idle_words() {

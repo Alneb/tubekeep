@@ -9,7 +9,8 @@
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::broadcast;
 use tubekeep_core::VideoId;
@@ -212,11 +213,16 @@ pub const HOLDOFF_KEY: &str = "youtube_holdoff_until";
 pub const REFRESH_REPORT_KEY: &str = "refresh_last_report";
 
 /// Whether a task runs now (downloads use the disk: the file updates wait for them).
-pub static RUNNER_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static RUNNER_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// How often tasks waiting out a hold-off look whether it is over (an administrator may lift it).
+const HOLDOFF_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub struct Worker {
     tx: Mutex<Sender<Task>>,
     stop: Arc<Mutex<Stop>>,
+    /// Set once, when the server ends: no further task starts ([`Worker::shutdown`]).
+    ending: Arc<AtomicBool>,
     status: Arc<Mutex<Status>>,
     events: broadcast::Sender<Event>,
 }
@@ -245,10 +251,11 @@ impl Worker {
         let w = Worker {
             tx: Mutex::new(tx),
             stop: Arc::new(Mutex::new(Stop::new())),
+            ending: Arc::default(),
             status: Arc::new(Mutex::new(Status { blocked_until, refresh, ..Status::default() })),
             events: events.clone(),
         };
-        let shared = Shared { stop: Arc::clone(&w.stop), status: Arc::clone(&w.status), events, upkeep };
+        let shared = Shared { stop: Arc::clone(&w.stop), ending: Arc::clone(&w.ending), status: Arc::clone(&w.status), events, upkeep };
         std::thread::Builder::new()
             .name("tubekeep-runner".into())
             .spawn(move || shared.thread(&rx, &store, &library, &*sources, &config))
@@ -285,6 +292,13 @@ impl Worker {
         lock(&self.stop).request();
     }
 
+    /// Stops the running task and starts no other: the server is ending. Without this, a task waiting behind the
+    /// stopped one would start at once and be killed in the middle.
+    pub fn shutdown(&self) {
+        self.ending.store(true, Ordering::SeqCst);
+        self.stop();
+    }
+
     pub fn status(&self) -> Status {
         Status { problems_seq: tubekeep_core::problems::latest(), ..lock(&self.status).clone() }
     }
@@ -297,6 +311,7 @@ impl Worker {
 /// The thread's side of the worker.
 struct Shared {
     stop: Arc<Mutex<Stop>>,
+    ending: Arc<AtomicBool>,
     status: Arc<Mutex<Status>>,
     events: broadcast::Sender<Event>,
     upkeep: Arc<crate::upkeep::Upkeep>,
@@ -308,7 +323,20 @@ impl Shared {
         // Filed videos whose comments come once the runner has nothing else to do.
         let mut comments: std::collections::VecDeque<VideoId> = std::collections::VecDeque::new();
         loop {
+            if self.ending.load(Ordering::SeqCst) {
+                return;
+            }
             backlog.extend(rx.try_iter());
+            // YouTube pushed back while these waited: they stay waiting until the hold-off is over (or lifted).
+            if !backlog.is_empty() && self.held_off() {
+                lock(&self.status).queued = backlog.len();
+                match rx.recv_timeout(HOLDOFF_LOOK) {
+                    Ok(t) => backlog.push(t),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+                continue;
+            }
             if backlog.is_empty() && !comments.is_empty() {
                 self.comments(&mut comments, rx, &mut backlog, store, library, sources, config);
                 continue;
@@ -324,6 +352,14 @@ impl Shared {
             tasks.extend(rx.try_iter());
             lock(&self.status).queued = 0;
             for task in coalesce(tasks) {
+                if self.ending.load(Ordering::SeqCst) {
+                    return;
+                }
+                // The task before this one ended in a hold-off: asking on would be hammering.
+                if self.held_off() {
+                    backlog.push(task);
+                    continue;
+                }
                 let (queued, filed) = self.after(self.one(&task, store, library, sources, config));
                 comments.extend(filed);
                 // A scan that queued something starts the downloads when the library says so (TA's auto_start).
@@ -333,6 +369,21 @@ impl Shared {
                 }
             }
         }
+    }
+
+    /// Whether YouTube's hold-off is in force.
+    fn held_off(&self) -> bool {
+        lock(&self.status).blocked_until.is_some_and(|u| u > unix_now())
+    }
+
+    /// The stop button of a task that starts now: already pressed when the server is ending.
+    fn fresh_stop(&self) -> Stop {
+        let stop = Stop::new();
+        *lock(&self.stop) = stop.clone();
+        if self.ending.load(Ordering::SeqCst) {
+            stop.request();
+        }
+        stop
     }
 
     /// What a task leaves for the comments: nothing when it was stopped, ended by YouTube pushing back or by
@@ -356,7 +407,7 @@ impl Shared {
         sources: &dyn Sources,
         config: &Config,
     ) {
-        if lock(&self.status).blocked_until.is_some_and(|u| u > unix_now()) {
+        if self.held_off() {
             ids.clear();
             return;
         }
@@ -366,10 +417,9 @@ impl Shared {
         };
         let settings = library.load_settings().unwrap_or_default();
         let config = config.clone().with_settings(settings.downloads);
-        let stop = Stop::new();
-        *lock(&self.stop) = stop.clone();
+        let stop = self.fresh_stop();
         lock(&self.status).running = Some(TaskKind::Comments);
-        RUNNER_BUSY.store(true, std::sync::atomic::Ordering::SeqCst);
+        RUNNER_BUSY.store(true, Ordering::SeqCst);
         eprintln!("[runner] comments of {} filed videos", ids.len());
         // The runner's pause before each request, the first one too (the last download asked YouTube just now). Cut
         // short by a stop or a new task, which goes first.
@@ -389,9 +439,9 @@ impl Shared {
                         backlog.push(t);
                         return false;
                     }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Timeout) => {}
                     // The server is ending: nothing more to do here.
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return false,
+                    Err(RecvTimeoutError::Disconnected) => return false,
                 }
             }
         };
@@ -435,7 +485,7 @@ impl Shared {
                 ids.clear();
             }
         }
-        RUNNER_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        RUNNER_BUSY.store(false, Ordering::SeqCst);
         let mut st = lock(&self.status);
         st.running = None;
         st.current = None;
@@ -460,8 +510,7 @@ impl Shared {
                 return (0, Vec::new(), None);
             }
         };
-        let stop = Stop::new();
-        *lock(&self.stop) = stop.clone();
+        let stop = self.fresh_stop();
         let kind = match task {
             Task::Download => TaskKind::Download,
             Task::Refresh(_) => TaskKind::Refresh,
@@ -472,7 +521,7 @@ impl Shared {
             st.running = Some(kind);
             st.problem = None;
         }
-        RUNNER_BUSY.store(true, std::sync::atomic::Ordering::SeqCst);
+        RUNNER_BUSY.store(true, Ordering::SeqCst);
         eprintln!("[runner] {kind:?} started");
         // Settings are read per task, so a change in the UI applies to the next run without a restart.
         let settings = library.load_settings().unwrap_or_else(|e| {
@@ -543,7 +592,7 @@ impl Shared {
             finished,
             result.as_ref().err().map(ToString::to_string),
         );
-        RUNNER_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        RUNNER_BUSY.store(false, Ordering::SeqCst);
         let mut st = lock(&self.status);
         st.running = None;
         st.current = None;
@@ -713,7 +762,15 @@ fn coalesce(tasks: Vec<Task>) -> Vec<Task> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Task, coalesce};
+    use super::{Config, RunEnd, Sources, Task, Worker, coalesce};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+    use tubekeep_core::VideoId;
+    use tubekeep_files::Library;
+    use tubekeep_net::{NetError, Segment, Votes};
+    use tubekeep_ytdlp::{CommentPass, DownloadPlan, Listing, Probe, Progress, YtError};
 
     #[test]
     fn requests_coalesce() {
@@ -728,5 +785,130 @@ mod tests {
         ]);
         assert_eq!(got, vec![Task::Download, Task::Refresh(vec![b, a]), Task::Refresh(vec![])]);
         assert_eq!(coalesce(vec![Task::Download, Task::Download]), vec![Task::Download]);
+    }
+
+    /// YouTube asking for a pause at every video. The first probe says it began and waits until the test lets it
+    /// answer, so tasks can be queued behind it; listings are counted.
+    struct Throttled {
+        began: Mutex<mpsc::Sender<()>>,
+        answer: Mutex<mpsc::Receiver<()>>,
+        probes: AtomicUsize,
+        lists: AtomicUsize,
+    }
+
+    impl Sources for Throttled {
+        fn probe(&self, _: &VideoId, _: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
+            if self.probes.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = self.began.lock().expect("began").send(());
+                let _ = self.answer.lock().expect("answer").recv_timeout(Duration::from_secs(20));
+            }
+            Err(YtError::RateLimited)
+        }
+        fn list(&self, _: &str, _: Option<u32>) -> Result<Listing, YtError> {
+            self.lists.fetch_add(1, Ordering::SeqCst);
+            Ok(Listing::default())
+        }
+        fn download(&self, _: &DownloadPlan, _: &Path, _: &dyn Fn() -> bool, _: &mut dyn FnMut(Progress)) -> Result<(), YtError> {
+            Err(YtError::RateLimited)
+        }
+        fn sponsorblock(&self, _: &VideoId) -> Result<Vec<Segment>, NetError> {
+            Ok(Vec::new())
+        }
+        fn votes(&self, _: &VideoId) -> Result<Option<Votes>, NetError> {
+            Ok(None)
+        }
+        fn subtitles(&self, _: &DownloadPlan, _: &Path) -> Result<(), YtError> {
+            Ok(())
+        }
+        fn metadata(&self, _: &VideoId, _: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
+            Err(YtError::RateLimited)
+        }
+        fn thumbnail(&self, _: &str) -> Result<Option<Vec<u8>>, NetError> {
+            Ok(None)
+        }
+    }
+
+    struct Running {
+        _dir: tempfile::TempDir,
+        worker: Worker,
+        youtube: Arc<Throttled>,
+        answer: mpsc::Sender<()>,
+    }
+
+    /// A worker in the middle of a download, with a scan waiting behind it.
+    fn downloading_with_a_scan_waiting() -> Running {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().join("library");
+        let library = Library::new(&root);
+        std::fs::create_dir_all(root.join(".tubekeep")).expect("mkdir");
+        let db = library.index_db();
+        let store = tubekeep_store::Store::open(&db).expect("store");
+        let id: VideoId = "jNQXAC9IVRw".parse().expect("id");
+        let at = || "2026-12-22T00:00:00Z".to_owned();
+        store.queue_put(&tubekeep_store::QueueItem::pending(id, tubekeep_core::Keep::Archive, false, at(), None), false).expect("queue");
+        store
+            .sub_put(&tubekeep_store::Subscription {
+                id: "UC4QobU6STFB0P71PMvOGN5A".into(),
+                kind: tubekeep_store::SubKind::Channel,
+                name: "jawed".into(),
+                keep: tubekeep_core::Keep::Archive,
+                limits: tubekeep_core::Limits::default(),
+                active: true,
+                added_at: at(),
+                added_by: None,
+                scanned_at: None,
+                last_added: 0,
+                last_error: None,
+            })
+            .expect("sub");
+        // No pause between a scan's listings: the runner takes the pace from the settings.
+        let mut settings = tubekeep_core::Settings::default();
+        settings.downloads.pause_seconds = 0;
+        library.save_settings(&settings).expect("settings");
+        let ((began, begun), (answer, wait)) = (mpsc::channel(), mpsc::channel());
+        let youtube = Arc::new(Throttled {
+            began: Mutex::new(began),
+            answer: Mutex::new(wait),
+            probes: AtomicUsize::new(0),
+            lists: AtomicUsize::new(0),
+        });
+        let upkeep = Arc::new(crate::upkeep::Upkeep::start(root.clone(), db.clone()));
+        let config = Config::new(library.work_dir());
+        let worker = Worker::start(library, db, Arc::clone(&youtube) as Arc<dyn Sources + Send + Sync>, config, upkeep).expect("worker");
+        worker.submit(Task::Download).expect("download");
+        begun.recv_timeout(Duration::from_secs(20)).expect("the download began");
+        worker.submit(Task::Scan(vec![])).expect("scan");
+        Running { _dir: dir, worker, youtube, answer }
+    }
+
+    fn until(what: &str, f: impl Fn() -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !f() {
+            assert!(std::time::Instant::now() < end, "never happened: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_task_already_waiting_sits_out_the_hold_off() {
+        let r = downloading_with_a_scan_waiting();
+        r.answer.send(()).expect("answer");
+        until("the download ends in a hold-off", || matches!(r.worker.status().last_end, Some(RunEnd::BackOff { .. })));
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(r.youtube.lists.load(Ordering::SeqCst), 0, "the waiting scan asked YouTube during the hold-off");
+        assert!(r.worker.lift_holdoff());
+        until("the scan runs once the hold-off is lifted", || r.youtube.lists.load(Ordering::SeqCst) > 0);
+    }
+
+    #[test]
+    fn nothing_starts_after_a_shutdown() {
+        let r = downloading_with_a_scan_waiting();
+        r.worker.shutdown();
+        r.answer.send(()).expect("answer");
+        until("the download ends", || r.worker.status().running.is_none());
+        // Without a hold-off in the way, only the shutdown keeps the scan from starting.
+        r.worker.lift_holdoff();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(r.youtube.lists.load(Ordering::SeqCst), 0, "a task started while the server was ending");
     }
 }

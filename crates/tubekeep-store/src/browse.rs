@@ -1,6 +1,6 @@
 //! What the server reads: filtered, paged video lists, one video in full, channels, counts.
 
-use crate::{ROW_SELECT, Store, StoreError, VideoRow};
+use crate::{ROW_COLUMNS, ROW_SELECT, Store, StoreError, VideoRow};
 use rusqlite::types::Value as Sql;
 use rusqlite::{OptionalExtension, params_from_iter};
 use tubekeep_core::query::Query;
@@ -125,6 +125,10 @@ pub struct Stats {
     pub queue_failed: usize,
 }
 
+/// How well a video matches, lower is better: a word in the title counts most, then the channel's name, the tags and
+/// the description (in the order of `video_fts`' columns; the first is unused).
+const RANK: &str = "bm25(video_fts, 0.0, 8.0, 1.0, 4.0, 3.0)";
+
 /// The FTS5 query for `terms`: each word quoted (operators in user input are neutralised), all must match.
 /// Every term must be there, each also as the start of a longer word (`elephant` finds "elephants").
 pub(crate) fn fts_match(terms: &[String]) -> Option<String> {
@@ -143,15 +147,16 @@ pub struct Suggestions {
 }
 
 impl Store {
-    pub fn suggest(&self, text: &str, limit: usize) -> Result<Suggestions, StoreError> {
+    /// At most `channels` channels and `videos` videos for what is typed so far.
+    pub fn suggest(&self, text: &str, channels: usize, videos: usize) -> Result<Suggestions, StoreError> {
         let words: Vec<&str> = text.split_whitespace().take(8).collect();
         let Some((last, rest)) = words.split_last() else { return Ok(Suggestions::default()) };
-        let lim = i64::try_from(limit).unwrap_or(10);
+        let lim = |n: usize| i64::try_from(n).unwrap_or(10);
         let likes: Vec<String> = words.iter().map(|w| like_anywhere(w)).collect();
         let wheres = (1..=likes.len()).map(|i| format!("c.name LIKE ?{i} ESCAPE '\\'")).collect::<Vec<_>>().join(" AND ");
         let mut args: Vec<Sql> = likes.into_iter().map(Sql::Text).collect();
-        args.push(Sql::Integer(lim));
-        let mut st = self.db.prepare(&format!(
+        args.push(Sql::Integer(lim(channels)));
+        let mut st = self.db.prepare_cached(&format!(
             "SELECT c.id, c.name FROM channels c WHERE {wheres}
              ORDER BY (SELECT count(*) FROM videos v WHERE v.channel_id = c.id) DESC, c.name LIMIT ?{}",
             args.len()
@@ -160,12 +165,13 @@ impl Store {
         let quote = |w: &str| format!("\"{}\"", w.replace('"', "\"\""));
         let mut phrase: Vec<String> = rest.iter().map(|w| quote(w)).collect();
         phrase.push(format!("{}*", quote(last)));
-        let mut st = self.db.prepare(
-            "SELECT f.id, v.title FROM video_fts f JOIN videos v ON v.id = f.id
-             WHERE video_fts MATCH ?1 ORDER BY bm25(video_fts) LIMIT ?2",
-        )?;
+        // The best matches first, by the word index alone; only those few rows are then read.
+        let mut st = self.db.prepare_cached(&format!(
+            "WITH h AS MATERIALIZED (SELECT rowid AS n, {RANK} AS k FROM video_fts WHERE video_fts MATCH ?1 ORDER BY k, n LIMIT ?2)
+             SELECT v.id, v.title FROM h JOIN video_rows r ON r.n = h.n JOIN videos v ON v.id = r.id ORDER BY h.k, h.n"
+        ))?;
         let videos = st
-            .query_map(rusqlite::params![format!("{{title}} : ({})", phrase.join(" ")), lim], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map(rusqlite::params![format!("{{title}} : ({})", phrase.join(" ")), lim(videos)], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
         Ok(Suggestions { channels, videos })
     }
@@ -196,14 +202,11 @@ fn count(n: i64) -> usize {
 impl Store {
     /// Videos matching `f`, `limit` of them from `offset`.
     pub fn find_videos(&self, f: &VideoFilter, offset: usize, limit: usize) -> Result<Page<VideoRow>, StoreError> {
-        let mut join = String::new();
         let mut wheres: Vec<String> = Vec::new();
         let mut args: Vec<Sql> = Vec::new();
         let fts = fts_match(&f.terms);
         if let Some(m) = &fts {
-            join.push_str(" JOIN video_fts f ON f.id = v.id");
             args.push(Sql::Text(m.clone()));
-            wheres.push(format!("video_fts MATCH ?{}", args.len()));
         }
         for w in &f.channel_words {
             args.push(Sql::Text(like_anywhere(w)));
@@ -229,17 +232,34 @@ impl Store {
             ));
         }
         let filter = if wheres.is_empty() { String::new() } else { format!(" WHERE {}", wheres.join(" AND ")) };
+        // With words, the matches come from the word index alone (`h`: which row, how well), never from the stored
+        // text: reading each match's description to learn its id made a search cost as much as reading the library.
+        let hits = |k: &str| format!("h AS MATERIALIZED (SELECT rowid AS n{k} FROM video_fts WHERE video_fts MATCH ?1)");
+        const VIA: &str = "h JOIN video_rows r ON r.n = h.n JOIN videos v ON v.id = r.id JOIN channels c ON c.id = v.channel_id";
         let total: i64 = self.db.query_row(
-            &format!("SELECT count(*) FROM videos v JOIN channels c ON c.id = v.channel_id{join}{filter}"),
+            &match (&fts, wheres.is_empty()) {
+                (None, _) => format!("SELECT count(*) FROM videos v JOIN channels c ON c.id = v.channel_id{filter}"),
+                (Some(_), true) => "SELECT count(*) FROM video_fts WHERE video_fts MATCH ?1".to_owned(),
+                (Some(_), false) => format!("WITH {} SELECT count(*) FROM {VIA}{filter}", hits("")),
+            },
             params_from_iter(args.iter()),
             |r| r.get(0),
         )?;
-        let order = if fts.is_some() { "bm25(video_fts), v.id" } else { f.sort.sql() };
         args.push(Sql::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
         args.push(Sql::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
-        let n = args.len();
-        let items =
-            self.rows(&format!("{ROW_SELECT}{join}{filter} ORDER BY {order} LIMIT ?{} OFFSET ?{n}", n - 1), params_from_iter(args.iter()))?;
+        let page = format!("LIMIT ?{} OFFSET ?{}", args.len() - 1, args.len());
+        let sql = match (&fts, wheres.is_empty()) {
+            (None, _) => format!("{ROW_SELECT}{filter} ORDER BY {} {page}", f.sort.sql()),
+            // Nothing else narrows the list: the page is cut before any video is read.
+            (Some(_), true) => format!(
+                "WITH h AS MATERIALIZED (SELECT rowid AS n, {RANK} AS k FROM video_fts WHERE video_fts MATCH ?1 ORDER BY k, n {page})
+                 {ROW_COLUMNS} FROM {VIA} ORDER BY h.k, h.n"
+            ),
+            (Some(_), false) => {
+                format!("WITH {} {ROW_COLUMNS} FROM {VIA}{filter} ORDER BY h.k, h.n {page}", hits(&format!(", {RANK} AS k")))
+            }
+        };
+        let items = self.rows(&sql, params_from_iter(args.iter()))?;
         Ok(Page { items, total: count(total) })
     }
 
@@ -409,6 +429,31 @@ mod tests {
 
     fn ids(p: &crate::Page<crate::VideoRow>) -> Vec<&str> {
         p.items.iter().map(|r| r.id.as_str()).collect()
+    }
+
+    /// Words found through the word index alone: filters, counts and pages agree, an update or a delete leaves no
+    /// stale words, and a title match comes before one in the description.
+    #[test]
+    fn words_filters_updates_and_order() {
+        let s = library();
+        let q = |t: &str| VideoFilter { terms: vec![t.into()], ..VideoFilter::default() };
+        s.upsert(&entry("bbbbbbbbbbb", "Two giraffes", "20190101")).expect("upsert");
+        let mut e = entry("aaaaaaaaaaa", "Something else", "20200101");
+        e.info.description = "a giraffe is mentioned here".into();
+        s.upsert(&e).expect("upsert");
+        let hits = s.find_videos(&q("giraffe"), 0, 10).expect("giraffe");
+        assert_eq!((ids(&hits), hits.total), (vec!["bbbbbbbbbbb", "aaaaaaaaaaa"], 2), "title first");
+        let second = s.find_videos(&q("giraffe"), 1, 1).expect("page 2");
+        assert_eq!((ids(&second), second.total), (vec!["aaaaaaaaaaa"], 2));
+        let gone = s.find_videos(&VideoFilter { served: Some(false), ..q("give") }, 0, 10).expect("gone");
+        assert_eq!((ids(&gone), gone.total), (vec!["dQw4w9WgXcQ"], 1));
+        assert_eq!(s.find_videos(&VideoFilter { served: Some(true), ..q("give") }, 0, 10).expect("served").total, 0);
+        e.info.description = "nothing".into();
+        s.upsert(&e).expect("again");
+        assert_eq!(s.find_videos(&q("giraffe"), 0, 10).expect("updated").total, 1);
+        s.video_delete(&"bbbbbbbbbbb".parse().expect("id"), None).expect("delete");
+        assert_eq!(s.find_videos(&q("giraffe"), 0, 10).expect("deleted").total, 0);
+        assert!(s.suggest("giraffe", 5, 5).expect("suggest").videos.is_empty());
     }
 
     #[test]

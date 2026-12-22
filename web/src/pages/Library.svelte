@@ -23,7 +23,7 @@
   {#if total !== null}<span class="n">{count(total, "video")}</span>{/if}
 </div>
 {#if gone}<p class="tk-hint">Videos YouTube no longer serves (private, deleted, members-only) that this archive kept.</p>{/if}
-<div class="tk-chips">
+{#snippet filters()}
   {#each kinds as [k, label]}
     <button class="tk-chip" class:on={kind === k} onclick={() => pick("kind", k)}>{label}</button>
   {/each}
@@ -34,5 +34,5 @@
   <select class="tk-input tk-sort" value={sort || "newest"} onchange={(e) => pick("sort", e.currentTarget.value === "newest" ? "" : e.currentTarget.value)} aria-label="Sort">
     {#each sorts as [o, label]}<option value={o}>{label}</option>{/each}
   </select>
-</div>
-<VideoList bulk {path} bind:total empty={gone ? "Nothing has disappeared from YouTube so far." : "No videos of this type."} />
+{/snippet}
+<VideoList bulk {filters} {path} bind:total empty={gone ? "Nothing has disappeared from YouTube so far." : "No videos of this type."} />

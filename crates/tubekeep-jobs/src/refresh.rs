@@ -1,4 +1,4 @@
-//! Refresh: look at videos already in the library again, record what YouTube changed (docs/REFRESH.md).
+//! Refresh: look at videos already in the library again, record what YouTube changed.
 //!
 //! - [`due`] picks the videos (pure, tested without a clock): second looks at unconfirmed "gone" answers,
 //!   then the ladder (+1 d, +7 d, +30 d after publication), then a daily slice of the least recently

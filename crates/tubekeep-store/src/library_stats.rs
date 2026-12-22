@@ -60,6 +60,11 @@ pub struct LibraryStats {
 
 pub const TOP_CHANNELS: usize = 15;
 
+/// The two tables, read from the indexes that hold just the columns used here: the rows themselves carry the
+/// descriptions and ffprobe's answers, and this page read all of them six times over.
+const VIDEOS: &str = "videos v INDEXED BY videos_facts";
+const FILES: &str = "media_info m INDEXED BY media_info_facts";
+
 /// A resolution bucket from the video stream's height (what YouTube calls it).
 const RESOLUTION: &str = "CASE WHEN m.height IS NULL THEN 'audio only'
     WHEN m.height >= 2000 THEN '2160p' WHEN m.height >= 1300 THEN '1440p' WHEN m.height >= 1000 THEN '1080p'
@@ -97,7 +102,7 @@ impl Store {
         s.channels = {
             let mut st = self.db.prepare(&format!(
                 "SELECT c.id, c.name, count(*), coalesce(sum(m.size_bytes), 0), coalesce(sum(v.duration_s), 0)
-                 FROM videos v JOIN channels c ON c.id = v.channel_id LEFT JOIN media_info m ON m.video_id = v.id
+                 FROM {VIDEOS} JOIN channels c ON c.id = v.channel_id LEFT JOIN {FILES} ON m.video_id = v.id
                  GROUP BY c.id ORDER BY 4 DESC, 3 DESC LIMIT {TOP_CHANNELS}"
             ))?;
             st.query_map([], |r| {
@@ -125,7 +130,7 @@ impl Store {
     fn shares(&self, key: &str) -> Result<Vec<Share>, StoreError> {
         self.share_query(&format!(
             "SELECT {key}, count(*), sum(m.size_bytes), coalesce(sum(v.duration_s), 0)
-             FROM media_info m JOIN videos v ON v.id = m.video_id GROUP BY 1 ORDER BY 3 DESC, 2 DESC"
+             FROM {FILES} JOIN {VIDEOS} ON v.id = m.video_id GROUP BY 1 ORDER BY 3 DESC, 2 DESC"
         ))
     }
 
@@ -133,7 +138,7 @@ impl Store {
     fn shares_all(&self, key: &str) -> Result<Vec<Share>, StoreError> {
         self.share_query(&format!(
             "SELECT {key}, count(*), coalesce(sum(m.size_bytes), 0), coalesce(sum(v.duration_s), 0)
-             FROM videos v LEFT JOIN media_info m ON m.video_id = v.id GROUP BY 1"
+             FROM {VIDEOS} LEFT JOIN {FILES} ON m.video_id = v.id GROUP BY 1"
         ))
     }
 

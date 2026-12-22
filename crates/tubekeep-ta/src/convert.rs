@@ -390,7 +390,7 @@ pub fn settings(app: &Value, settings: &mut Settings) -> Vec<String> {
     if let Some(c) = dl("comment_max").and_then(Value::as_str).filter(|c| !c.is_empty()) {
         note(format!(
             "not carried over: TA comment_max \"{c}\" — tubekeep's limits are downloads.comments.max ({}) and a deeper \
-             pass later (docs/COMMENTS.md)",
+             pass later",
             d.comments.max
         ));
     }

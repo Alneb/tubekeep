@@ -46,17 +46,28 @@ pub struct CueFilter {
     pub channel_words: Vec<String>,
 }
 
+/// With more matching lines than this, `full:` lists the newest instead of rating them all.
+const RANK_AT_MOST: i64 = 50_000;
+
+/// Tracks the index should hold: what tubekeep could convert, the automatic one only without a written one.
+const WANTED: &str = "s.converted = 1 AND (s.auto = 0 OR NOT EXISTS (
+                SELECT 1 FROM subtitles m WHERE m.video_id = s.video_id AND m.lang = s.lang AND m.auto = 0 AND m.converted = 1))";
+
 impl Store {
+    /// How many tracks [`Store::transcript_tracks`] lists.
+    pub fn transcript_tracks_count(&self) -> Result<usize, StoreError> {
+        let n: i64 = self.db.query_row(&format!("SELECT count(*) FROM subtitles s WHERE {WANTED}"), [], |r| r.get(0))?;
+        Ok(usize::try_from(n).unwrap_or(0))
+    }
+
     /// The tracks to index: per video and language, the written track, else the automatic one (only tracks
     /// tubekeep could convert have a `.vtt`).
     pub fn transcript_tracks(&self) -> Result<Vec<TranscriptTrack>, StoreError> {
-        let mut st = self.db.prepare(
+        let mut st = self.db.prepare(&format!(
             "SELECT s.video_id, s.lang, s.auto, c.dir || '/' || v.stem FROM subtitles s
              JOIN videos v ON v.id = s.video_id JOIN channels c ON c.id = v.channel_id
-             WHERE s.converted = 1 AND (s.auto = 0 OR NOT EXISTS (
-                SELECT 1 FROM subtitles m WHERE m.video_id = s.video_id AND m.lang = s.lang AND m.auto = 0 AND m.converted = 1))
-             ORDER BY s.video_id, s.lang",
-        )?;
+             WHERE {WANTED} ORDER BY s.video_id, s.lang"
+        ))?;
         let rows =
             st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, String>(3)?)))?;
         let mut out = Vec::new();
@@ -117,7 +128,7 @@ impl Store {
     /// Lines matching `f`, best first, `limit` of them from `offset`, and how many there are in all.
     pub fn find_cues(&self, f: &CueFilter, offset: usize, limit: usize) -> Result<Page<CueHit>, StoreError> {
         let Some(m) = fts_match(&f.terms) else { return Ok(Page { items: Vec::new(), total: 0 }) };
-        let mut wheres = vec!["cues MATCH ?1".to_owned()];
+        let mut wheres = Vec::new();
         let mut args = vec![Sql::Text(m)];
         if let Some(l) = &f.lang {
             args.push(Sql::Text(l.to_lowercase()));
@@ -138,13 +149,33 @@ impl Store {
                 wheres.push(format!("c.name LIKE ?{} ESCAPE '\\'", args.len()));
             }
         }
-        let filter = format!("FROM tr.cues f JOIN tr.tracks t ON t.id = f.track{join} WHERE {}", wheres.join(" AND "));
-        let total: i64 = self.db.query_row(&format!("SELECT count(*) {filter}"), rusqlite::params_from_iter(args.iter()), |r| r.get(0))?;
+        // Which lines match comes from the word index alone, and which track a line belongs to from its number (a
+        // track's lines are one range): the lines themselves are read only for the page shown.
+        let narrow = if wheres.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " AND (SELECT a.id FROM tr.tracks a WHERE a.first_row <= cues.rowid ORDER BY a.first_row DESC LIMIT 1)
+                   IN (SELECT t.id FROM tr.tracks t{join} WHERE {})",
+                wheres.join(" AND ")
+            )
+        };
+        let total: i64 = self.db.query_row(
+            &format!("SELECT count(*) FROM tr.cues WHERE cues MATCH ?1{narrow}"),
+            rusqlite::params_from_iter(args.iter()),
+            |r| r.get(0),
+        )?;
         args.push(Sql::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
         args.push(Sql::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
         let (nl, no) = (args.len() - 1, args.len());
+        // Rating every line that holds a very common word takes seconds and tells them apart by length only: then
+        // the lines indexed last come first.
+        let (rank, order) = if total > RANK_AT_MOST { ("0", "rowid DESC") } else { ("bm25(cues)", "k, rowid") };
         let mut st = self.db.prepare(&format!(
-            "SELECT t.video_id, f.start_ms, f.text, t.lang, t.auto {filter} ORDER BY bm25(cues), t.video_id, f.start_ms LIMIT ?{nl} OFFSET ?{no}"
+            "WITH h AS MATERIALIZED (SELECT rowid AS n, {rank} AS k FROM tr.cues WHERE cues MATCH ?1{narrow} ORDER BY {order} LIMIT ?{nl} OFFSET ?{no})
+             SELECT t.video_id, f.start_ms, f.text, t.lang, t.auto FROM h JOIN tr.cues f ON f.rowid = h.n JOIN tr.tracks t ON t.id = f.track
+             ORDER BY h.k, {}",
+            if total > RANK_AT_MOST { "h.n DESC" } else { "h.n" }
         ))?;
         let raw: Vec<(String, i64, String, String, bool)> = st
             .query_map(rusqlite::params_from_iter(args.iter()), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?

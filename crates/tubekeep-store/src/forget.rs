@@ -16,8 +16,9 @@ impl Store {
         if n == 0 {
             return Ok(false);
         }
+        tx.execute("DELETE FROM video_fts WHERE rowid = (SELECT n FROM video_rows WHERE id = ?1)", [id.as_str()])?;
         for table in [
-            "video_fts WHERE id",
+            "video_rows WHERE id",
             "sponsorblock WHERE video_id",
             "votes WHERE video_id",
             "refresh WHERE video_id",

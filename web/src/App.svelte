@@ -1,6 +1,6 @@
 <script>
   // The shell: top bar (search, add, tasks, you), the left column (places, channels), the page, and on a phone the
-  // bottom tabs. Signed out → the sign-in page instead. Layout: docs/UI.md.
+  // bottom tabs. Signed out → the sign-in page instead.
   import Icon from "./lib/Icon.svelte";
   import Avatar from "./lib/Avatar.svelte";
   import { get, qs } from "./lib/api.js";
@@ -145,12 +145,26 @@
   }
   const showSug = $derived(open && (sug.channels.length > 0 || sug.videos.length > 0));
   function keys(e) {
+    if (e.key === "Escape") drawer = false;
     const t = e.target;
     if (e.key === "/" && !(t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t.isContentEditable)) {
       e.preventDefault();
       box?.focus();
     }
   }
+  // On a phone the left column is hidden (the bottom tabs hold the main places): the menu button slides it in.
+  const phone = matchMedia("(max-width: 860px)");
+  let drawer = $state(false);
+  const menu = () => (phone.matches ? (drawer = !drawer) : setSetting("navCollapsed", !settings.navCollapsed));
+  $effect(() => {
+    route.path;
+    drawer = false;
+  });
+  $effect(() => {
+    const off = () => (drawer = false);
+    phone.addEventListener("change", off);
+    return () => phone.removeEventListener("change", off);
+  });
   const running = $derived(!!tasks.status?.running);
   // Anything that failed without a place on its page to say so (a click whose error nobody caught) is said here,
   // instead of nothing at all.
@@ -179,16 +193,16 @@
 {/if}
 
 {#if !session.ready}
-  <div class="tk-splash"></div>
+  <div class="tk-splash"><span role="status">Loading…</span></div>
 {:else if session.error && !session.me}
   <div class="tk-login"><p class="tk-error">{session.error}</p><button class="tk-btn" onclick={() => location.reload()}>Try again</button></div>
 {:else if !signedIn}
   <Login />
 {:else}
-  <div class="tk-app" class:collapsed={settings.navCollapsed}>
+  <div class="tk-app" class:collapsed={settings.navCollapsed && !drawer} class:drawer>
     <header class="tk-top">
       <div class="tk-brand">
-        <button class="tk-icon-btn" aria-label="Menu" onclick={() => setSetting("navCollapsed", !settings.navCollapsed)}><Icon name="menu" /></button>
+        <button class="tk-icon-btn" aria-label="Menu" aria-expanded={drawer} onclick={menu}><Icon name="menu" /></button>
         <a href="/" class="tk-home"><span class="tk-logo"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z" fill="currentColor" /></svg></span>tubekeep</a>
       </div>
       <form class="tk-search" onsubmit={search} role="search">
@@ -222,6 +236,7 @@
       </div>
     </header>
 
+    {#if drawer}<div class="tk-drawer-back" role="presentation" onclick={() => (drawer = false)}></div>{/if}
     <nav class="tk-nav">
       {#each places as [icon, label, href, count, short]}
         <a {href} class:on={here(href)} title={label}><Icon name={icon} /><span class="label">{label}</span><span class="short">{short ?? label}</span>{#if count}<span class="count">{count}</span>{/if}</a>

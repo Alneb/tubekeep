@@ -1,7 +1,7 @@
 //! Subscriptions: finding what a subscribed channel or playlist has that the library does not, and queueing it.
 //!
 //! Modelled on TubeArchivist's scan (`download/src/subscriptions.py`, `download/src/queue.py`,
-//! `channel/src/remote_query.py`), read 2026-12-18:
+//! `channel/src/remote_query.py`):
 //!
 //! - each subscribed channel's tabs are listed with a **flat** extraction capped per tab
 //!   (`https://www.youtube.com/channel/<id>/videos|shorts|streams`, `playlist_items :N`), each playlist likewise;

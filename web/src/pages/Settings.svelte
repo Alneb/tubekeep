@@ -53,7 +53,7 @@
   const hourOptions = Array.from({ length: 24 }, (_, h) => h);
   const hourText = (h) => `${String(h).padStart(2, "0")}:00`;
 
-  // A rough cost of one comment pass, from the measured model (docs/COMMENTS.md): ~20 top-level comments per
+  // A rough cost of one comment pass, from the measured model: ~20 top-level comments per
   // request, ~10 replies per request; ~0.4 s per request plus the pause.
   function passCost(cap, perThread, pauseMs) {
     const requests = Math.ceil(cap / (perThread === 0 ? 20 : 10));
