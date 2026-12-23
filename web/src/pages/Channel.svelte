@@ -16,7 +16,7 @@
 
   let { id } = $props();
   // A public link to all of the channel's videos (administrators; Settings, Sharing).
-  let shared = $state("");
+  let shared = $state(null);
   async function share() {
     try {
       shared = (await shareLink(id, `all videos of ${ch.name}`)) ?? shared;
@@ -104,7 +104,7 @@
     { note: "Subscribing brings only what comes out next; this queues all its videos once." },
   ] } }} />{/if}
   {#if older}<p class="tk-ok">{older}</p>{/if}
-  {#if shared}<p class="tk-ok">Link copied: <a class="tk-link" href={shared} target="_blank" rel="noreferrer">{shared}</a></p>{/if}
+  {#if shared}<p class="tk-ok">{shared.copied ? "Link copied" : "Link made"}: <a class="tk-link" href={shared.url} target="_blank" rel="noreferrer">{shared.url}</a></p>{/if}
   {#if subError}<p class="tk-error">{subError}</p>{/if}
   {#snippet filters()}
     {#each kinds as [k, label]}

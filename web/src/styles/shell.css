@@ -118,3 +118,27 @@
   .tk-strip .at { position: absolute; inset: auto 12px 1px; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
   .tk-strip .at i { display: block; height: 100%; background: var(--fill); }
 }
+/* A phone on its side is low and wide: the tabs stand at the side, icons only, in the width the notch takes anyway. */
+@media (max-height: 520px) and (pointer: coarse) {
+  :root { --pad: 14px; }
+  .tk-app, .tk-app.collapsed, .tk-app.bar { grid-template: "tabs page" minmax(0, 1fr) "tabs strip" auto / auto minmax(0, 1fr); }
+  :root[data-notch="right"] .tk-app { grid-template: "page tabs" minmax(0, 1fr) "strip tabs" auto / minmax(0, 1fr) auto; }
+  .tk-tabs { flex-direction: column; justify-content: center; width: max(56px, calc(var(--in-l) + 30px)); padding: 0 0 env(safe-area-inset-bottom) max(0px, var(--in-l) - 7px); }
+  :root[data-notch="right"] .tk-tabs { width: max(56px, calc(var(--in-r) + 30px)); padding-left: 0; padding-right: max(0px, var(--in-r) - 7px); }
+  .tk-tabs a { flex: 0 1 60px; min-height: 46px; gap: 0; font-size: 0; } /* the word stays for a screen reader */
+  .tk-tabs a.on { background: var(--hover); }
+  .tk-tabs .tk-badge { font-size: 11px; right: -8px; }
+  .tk-main { border-radius: 0; }
+  .tk-content { padding: 6px max(var(--pad), var(--in-r)) calc(20px + env(safe-area-inset-bottom)) var(--pad); }
+  :root[data-notch="right"] .tk-content { padding-right: var(--pad); }
+  .tk-main { border-left: 1px solid var(--line); }
+  :root[data-notch="right"] .tk-main { border: 0; border-right: 1px solid var(--line); }
+  h1 { font-size: 23px; }
+  .tk-head { margin-bottom: 6px; }
+  .tk-strip { padding-right: max(6px, var(--in-r)); }
+  :root[data-notch="right"] .tk-strip { padding-right: 6px; }
+  .tk-app.drawer .tk-nav { padding-left: max(12px, var(--in-l)); width: calc(300px + var(--in-l)); }
+}
+/* A yt-dlp error can be ten lines long and pushed the page, or the video, off the screen; Details has all of it. */
+.tk-alert-bar .tk-grow { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+@media (max-height: 520px) and (pointer: coarse) { .watching .tk-alert-bar { display: none; } } /* the video has the whole height */

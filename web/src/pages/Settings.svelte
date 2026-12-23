@@ -4,6 +4,7 @@
   import { session } from "../lib/session.svelte.js";
   import { CAPTION_BGS, settings, setSetting } from "../lib/settings.svelte.js";
   import { captionLangs } from "../lib/text.js";
+  import { copyText } from "../lib/copy.js";
   import { disconnectTasks } from "../lib/tasks.svelte.js";
   import Head from "../lib/Head.svelte";
   import Icon from "../lib/Icon.svelte";
@@ -105,6 +106,12 @@
     }
   }
 
+  // The button itself says what came of it.
+  async function copy(e, text) {
+    const b = e.currentTarget;
+    b.textContent = (await copyText(text)) ? "Copied" : "Not copied";
+    setTimeout(() => (b.textContent = "Copy"), 1500);
+  }
   function say(area, text, bad = false) {
     msg = { ...msg, [area]: { text, bad } };
   }
@@ -406,7 +413,7 @@
       <p>Copy the token for “{made.label}” now: it is not shown again.</p>
       <code>{made.token}</code>
       <div class="tk-inline">
-        <button class="tk-btn" onclick={() => navigator.clipboard?.writeText(made.token)}>Copy</button>
+        <button class="tk-btn" onclick={(e) => copy(e, made.token)}>Copy</button>
         <button class="tk-btn" onclick={() => (made = null)}>Done</button>
       </div>
     </div>
@@ -537,7 +544,7 @@
     <ul class="tk-links">
       {#each links as l (l.token)}
         <li><a href={l.path} target="_blank" rel="noreferrer">{l.label}</a> <span class="tk-sub">{l.kind} · by {l.created_by} {ago(new Date(l.created_at * 1000).toISOString())} · {l.views.toLocaleString()} views{l.expires_at ? ` · until ${new Date(l.expires_at * 1000).toLocaleDateString()}` : ""}{l.working ? "" : " · not working now (sharing off, or never public)"}</span>
-          <button type="button" class="tk-btn" onclick={() => navigator.clipboard?.writeText(location.origin + l.path)}>Copy</button>
+          <button type="button" class="tk-btn" onclick={(e) => copy(e, location.origin + l.path)}>Copy</button>
           <button type="button" class="tk-btn" onclick={() => removeLink(l)}>Remove</button></li>
       {/each}
     </ul>

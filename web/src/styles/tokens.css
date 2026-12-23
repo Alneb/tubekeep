@@ -24,6 +24,11 @@
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 @media (max-width: 860px), (pointer: coarse) { :root { --u: 1PX; } }
+/* What the notch takes at the left and right. A phone on its side reports as much on the side without a notch:
+   lib/notch.js says which side has it (data-notch), and the other one is free. Not known: both count. */
+:root { --env-l: env(safe-area-inset-left, 0px); --env-r: env(safe-area-inset-right, 0px); --in-l: var(--env-l); --in-r: var(--env-r); }
+:root[data-notch="left"] { --in-r: 0px; }
+:root[data-notch="right"] { --in-l: 0px; }
 :root[data-size="small"] { --size: .85; }
 :root[data-size="large"] { --size: 1.17; }
 :root[data-size="larger"] { --size: 1.33; }

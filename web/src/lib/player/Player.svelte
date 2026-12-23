@@ -101,7 +101,8 @@
   });
 
   // Picture-in-picture shows only the video element, never what we draw over it: while it is open, the same cues go
-  // into a native track, which the browser draws in its small window (Firefox/Zen and Chrome do).
+  // into a native track, which the browser draws in its small window (Firefox/Zen and Chrome do). An iPhone's full
+  // screen is the same case: the video alone.
   let pip = $state(false);
   let pipTrack = null;
   $effect(() => {
@@ -588,7 +589,8 @@
     onplaying={waitingOff} oncanplay={waitingOff} onseeking={() => started && waitingOn()} onprogress={progressed} onseeked={() => { waitingOff(); tick(); }}
     onplay={() => { playing = strip.playing = true; started = true; wake(); mediaState("playing"); }} onpause={() => { playing = strip.playing = false; idle = false; save(true); mediaState("paused"); }}
     onended={() => { playing = strip.playing = false; idle = false; save(true); mediaState("none"); onended?.(); }}
-    onerror={failed} onenterpictureinpicture={() => (pip = true)} onleavepictureinpicture={() => (pip = false)}></video>
+    onerror={failed} onenterpictureinpicture={() => (pip = true)} onleavepictureinpicture={() => (pip = false)}
+    onwebkitbeginfullscreen={() => (pip = true)} onwebkitendfullscreen={() => (pip = false)}></video>
 
   <!-- Chrome sends a dblclick for a double tap too, and it does not say that a finger made it. -->
   <div bind:this={surface} class="tk-pl-surface" role="presentation" ondblclick={() => byMouse && toggleFull()}></div>

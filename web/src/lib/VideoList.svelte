@@ -82,10 +82,11 @@
   let loading = $state(false);
   let sentinel = $state();
   let page = 0;
+  let end = false; // a page brought nothing new
   let gen = 0;
 
   async function more() {
-    if (loading || (total !== null && items.length >= total)) return;
+    if (loading || end || (total !== null && items.length >= total)) return;
     const g = gen;
     loading = true;
     try {
@@ -96,7 +97,11 @@
       const p = pick(r);
       page = p.page;
       total = p.total;
-      items = [...items, ...p.items];
+      // A download between two pages moves everything on by one: the last of the page before comes again.
+      const have = new Set(items.map((v) => v.id));
+      const fresh = p.items.filter((v) => !have.has(v.id));
+      end = !fresh.length;
+      items = [...items, ...fresh];
       if (p.items.length) {
         const m = await get(`/mine?ids=${p.items.map((v) => v.id).join(",")}`);
         if (g === gen) mine = { ...mine, ...m };
@@ -115,6 +120,7 @@
     mine = {};
     total = null;
     page = 0;
+    end = false;
     error = null;
     loading = false;
     more();
@@ -141,7 +147,10 @@
   $effect(() => () => clearTimeout(later));
   $effect(() => {
     if (!sentinel || row) return;
-    const io = new IntersectionObserver((es) => es[0].isIntersecting && more(), { rootMargin: "800px" });
+    // The margin counts only for the element that scrolls, not for the window. An observer tells changes only: after
+    // each page a new one looks again, for a window so large that the end of the list is still in view.
+    items.length;
+    const io = new IntersectionObserver((es) => es[0].isIntersecting && more(), { root: sentinel.closest(".tk-main"), rootMargin: "800px" });
     io.observe(sentinel);
     return () => io.disconnect();
   });

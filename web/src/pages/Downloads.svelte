@@ -17,6 +17,7 @@
   let first = $state(false);
   let result = $state(null);
   let error = $state(null);
+  let lost = $state(null); // why the queue could not be read; gone with the next answer
   let queue = $state([]);
   let input = $state();
   const admin = $derived(!!session.me?.admin);
@@ -25,13 +26,14 @@
   async function load() {
     try {
       const q = await get("/queue");
+      lost = null;
       // Nothing new: the cards are left alone (a long queue is hundreds of them).
       const s = JSON.stringify(q);
       if (s === last) return;
       last = s;
       queue = q;
     } catch (e) {
-      error = e.message;
+      lost = e.message;
     }
   }
   $effect(() => {
@@ -135,7 +137,7 @@
 
 <Head title="Downloads">{#if admin}<a class="tk-btn" href="/problems"><Icon name="alert" size={17} />Problems in the background</a>{/if}</Head>
 
-{#if error}<p class="tk-error" role="alert">{error}</p>{/if}
+{#if error ?? lost}<p class="tk-error" role="alert">{error ?? lost}</p>{/if}
 
 <div class="tk-dl">
 {#if session.me}

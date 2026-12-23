@@ -182,7 +182,10 @@ a.tk-watch-channel:hover b { color: var(--accent); }
   .tk-watch-player { position: static; }
   .tk-watch .tk-pl, .tk-watch.theater .tk-pl { height: 100dvh; min-height: 0; max-height: none; aspect-ratio: auto; }
   .tk-watch .tk-pl.full { height: 100%; }
-  .tk-under { inset: 0 0 0 auto; width: min(400px, 52vw); border-radius: 18px 0 0 18px; }
+  .tk-main.watching { border: 0; }
+  .tk-main.watching .tk-content { padding: 0 0 30px; }
+  .tk-watch-main, .tk-watch-next { padding-left: max(var(--pad), var(--in-l)); padding-right: max(var(--pad), var(--in-r)); }
+  .tk-under { inset: 0 0 0 auto; width: calc(min(400px, 52vw) + var(--in-r)); padding-right: var(--in-r); border-radius: 18px 0 0 18px; }
 }
 /* A page shared by its link: the same without the frame. */
 .tk-shared { display: grid; grid-template-rows: 60px minmax(0, 1fr); height: 100dvh; background: var(--wall); }

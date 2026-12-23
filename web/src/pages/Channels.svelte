@@ -10,7 +10,10 @@
   let total = $state(null);
   let error = $state(null);
   let page = 0;
+  let busy = $state(false);
   async function more() {
+    busy = true;
+    error = null;
     try {
       const p = await get(`/channels?page=${page + 1}&size=200`);
       page = p.page;
@@ -18,6 +21,8 @@
       list = [...list, ...p.items];
     } catch (e) {
       error = e.message;
+    } finally {
+      busy = false;
     }
   }
   $effect(() => {
@@ -35,4 +40,4 @@
     </a>
   {/each}
 </div>
-{#if total !== null && list.length < total}<button class="tk-btn" onclick={more}>More channels</button>{/if}
+{#if total !== null && list.length < total}<button class="tk-btn" disabled={busy} onclick={more}>More channels</button>{/if}

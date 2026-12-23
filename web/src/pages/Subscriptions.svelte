@@ -80,8 +80,8 @@
       if (v !== "") limits[k] = /^\d+$/.test(v) ? +v : v;
     }
     if (form.audio_only) limits.audio_only = true;
-    act(() => patch(`/subscriptions/${s.id}`, { limits }), "Saved: the next scan uses it.");
-    editing = null;
+    // Refused (not a number, all or off): the form stays open, with what was typed.
+    act(async () => (await patch(`/subscriptions/${s.id}`, { limits }), (editing = null)), "Saved: the next scan uses it.");
   }
   async function unsubscribe(s) {
     if (await sure(`Unsubscribe from ${s.name}?`, "Its videos stay in the library.", "Unsubscribe")) act(() => del(`/subscriptions/${s.id}`));

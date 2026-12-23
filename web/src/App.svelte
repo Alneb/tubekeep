@@ -294,7 +294,8 @@
           <!-- drawn above -->
         {:else if view[0]}
           {@const Page = view[0]}
-          <Page {...view[1]} />
+          <!-- another channel or playlist is another page: nothing said about the one before stays -->
+          {#key view[1].id}<Page {...view[1]} />{/key}
         {:else}
           <Head title="No such page" />
           <p class="tk-empty"><Icon name="search" size={34} />There is nothing at this address. <a class="tk-btn" href="/">Home</a></p>

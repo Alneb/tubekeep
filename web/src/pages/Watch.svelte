@@ -81,7 +81,7 @@
           if (more.length) moreMine = await get(`/mine?ids=${more.map((m) => m.id).join(",")}`).catch(() => ({}));
         }, () => {});
       },
-      (e) => (error = e.message),
+      (e) => want === id && (error = e.message),
     );
   });
 
@@ -234,7 +234,7 @@
       {#if menu}<Menu anchor={menu.which === "save" ? saveButton : moreButton} sheet={menu.sheet} width={270} onclose={() => (menu = null)}
         pages={{ main: menu.which === "save" ? { title: "Save to a playlist", rows: saveRows } : { title: v.title, rows: moreRows } }} />{/if}
 
-      {#if shared}<p class="tk-ok">Link copied: <a class="tk-link" href={shared} target="_blank" rel="noreferrer">{shared}</a></p>{/if}
+      {#if shared}<p class="tk-ok">{shared.copied ? "Link copied" : "Link made"}: <a class="tk-link" href={shared.url} target="_blank" rel="noreferrer">{shared.url}</a></p>{/if}
       {#if isGone(v)}<p class="tk-gone"><Icon name="gone" size={18} />No longer on YouTube: {availabilityText[v.availability].toLowerCase()}{v.availability_since ? ` since ${days(v.availability_since)}` : ""}. This copy is yours.</p>{/if}
 
       {#if timeline.chapters.length}<Chapters chapters={timeline.chapters} {time} onseek={seek} pictures={readonly || v.audio || !v.media_url ? null : v.thumb_url} />{/if}

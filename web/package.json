@@ -1,7 +1,7 @@
 {
   "license": "AGPL-3.0-or-later",
   "name": "tubekeep-web",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "The web UI built into tubekeep",
   "private": true,
   "type": "module",
@@ -11,6 +11,7 @@
     "shots": "node test/shots.mjs",
     "smoke": "node test/smoke.mjs",
     "player": "node test/player.mjs",
+    "pages": "node test/pages.mjs",
     "test": "node --test test/unit.mjs",
     "extension": "node test/extension.mjs",
     "check": "svelte-check --fail-on-warnings"

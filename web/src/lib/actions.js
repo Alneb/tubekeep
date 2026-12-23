@@ -1,5 +1,6 @@
 // What one can do with a video, the same from its page and from its menu in a list.
 import { del, get, post, put } from "./api.js";
+import { copyText } from "./copy.js";
 import { ask } from "./dialogs.svelte.js";
 
 const enc = encodeURIComponent;
@@ -36,7 +37,8 @@ export async function removeVideo(v) {
   return true;
 }
 
-/** A public link to a video, or to all of a channel's (administrators; Settings, Sharing): made and copied. */
+/** A public link to a video, or to all of a channel's (administrators; Settings, Sharing): made and copied (`copied`: whether the
+ *  browser let it). */
 export async function shareLink(target, what) {
   const a = await ask({
     title: "Make a share link", ok: "Make and copy", text: `A public page of ${what}, no sign-in needed. Settings, Sharing lists the links and removes them.`,
@@ -45,7 +47,7 @@ export async function shareLink(target, what) {
   if (!a) return null;
   const l = await post("/shares", { target, expires_days: a.text.trim() ? +a.text : null });
   const url = location.origin + l.path;
-  await navigator.clipboard?.writeText(url).catch(() => {});
+  const copied = await copyText(url);
   if (!l.working) await ask({ title: "The link is made, but does not work yet", only: true, text: "Public pages are off, or this is never public: Settings, Sharing." });
-  return url;
+  return { url, copied };
 }
