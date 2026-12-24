@@ -88,7 +88,7 @@
       const r = await fetch("/api/v1/settings/cookies", { method: "PUT", credentials: "same-origin", body: cookieText });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `${r.status}`);
       cookieText = "";
-    }, "Saved: yt-dlp uses it from the next request on.").then(checkCookies);
+    }, "Saved: used when YouTube asks for a sign-in.").then(checkCookies);
   };
   // One request to YouTube (the Liked videos playlist answers only a signed-in account), as TubeArchivist checks.
   let checking = $state(false);
@@ -711,7 +711,8 @@
       tubekeep browser extension's options: <b>Make PO tokens</b> (YouTube's own code in your browser makes a token whenever
       yt-dlp needs one; with them yt-dlp also gets every format, AV1 and VP9 included) and <b>Send my YouTube cookies</b>.
       Or upload a <code>cookies.txt</code> (Netscape format) here, exported from a private window signed in to a spare account.
-      Cookies alone make YouTube give fewer formats; without any, tubekeep keeps a short-lived session of its own.</p>
+      tubekeep uses the cookies only when YouTube asks for a sign-in (age-restricted, members-only or private videos, or that check);
+      everything else goes without your account.</p>
     <p class="tk-sub"><b>Why cookies stop working:</b> a browser you keep using renews its YouTube cookies every few minutes,
       and Google then treats any other copy as replaced (“rotated as a security measure”). Cookies from your everyday
       browser therefore go stale on the server soon; tubekeep then sets them aside by itself and goes on without them.
@@ -722,7 +723,7 @@
         {pot.minted} made since the server started{pot.last_minted_at ? `, the last ${ago(new Date(pot.last_minted_at * 1000).toISOString())}` : ""}.
         {#if pot.last_error}<br /><span class="tk-error">Last problem, {ago(new Date(pot.last_error.at * 1000).toISOString())}: {pot.last_error.message}</span>{/if}</span></div>
     {/if}
-    <div class="tk-setting"><span>{#if cookies.present}A cookies file is in use: {cookies.youtube_cookies} YouTube cookies, changed {ago(cookies.modified)}.{:else}No cookies file.{/if}</span>
+    <div class="tk-setting"><span>{#if cookies.present}There is a cookies file, for when YouTube asks for a sign-in: {cookies.youtube_cookies} YouTube cookies, changed {ago(cookies.modified)}.{:else}No cookies file.{/if}</span>
       {#if cookies.present}<span class="tk-inline">
         <button type="button" class="tk-btn" disabled={checking} onclick={checkCookies} title="One request to YouTube: does it treat them as signed in?">{checking ? "Checking…" : "Check"}</button>
         <button type="button" class="tk-btn" onclick={removeCookies}>Remove</button></span>{/if}</div>

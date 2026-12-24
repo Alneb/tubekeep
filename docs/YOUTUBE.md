@@ -22,8 +22,9 @@ can provide them.
 
 - **PO tokens**: your browser makes them when needed. No account is involved, so try this first. A
   separate token provider also works (**Settings → Downloads**).
-- **Cookies**: tubekeep then downloads as that Google account. Use a spare one, as YouTube may
-  restrict it.
+- **Cookies**: used only when YouTube asks for a sign-in: age-restricted, members-only and private
+  videos, private playlists, and the "not a bot" check (then for three hours). Those requests run as
+  that Google account. Use a spare one, as YouTube may restrict it.
 
 Cookies from a browser you keep using stop working within hours, because the browser renews its
 session. For cookies that last, sign in to YouTube in a **private window**, export the cookies with

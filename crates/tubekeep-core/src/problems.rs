@@ -28,6 +28,9 @@ pub struct Problem {
     pub count: u32,
     /// Unix seconds of the first of them.
     pub first_at: i64,
+    /// Unix seconds since when it works again; none: not known to be over.
+    #[serde(default)]
+    pub solved_at: Option<i64>,
 }
 
 /// yt-dlp warnings that say nothing about why a call failed (they appear on calls that work too): left out of the
@@ -93,6 +96,24 @@ fn save(log: &Log) {
     }
 }
 
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Marks the problems of `source` whose text `over` accepts as solved: what failed works again. Reported once more,
+/// a problem is open again.
+pub fn solve(source: &str, over: impl Fn(&str) -> bool) {
+    let mut log = LOG.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut changed = false;
+    for p in log.items.iter_mut().filter(|p| p.source == source && p.solved_at.is_none() && over(&p.text)) {
+        p.solved_at = Some(now());
+        changed = true;
+    }
+    if changed {
+        save(&log);
+    }
+}
+
 /// Prints `[source] text` (and the detail lines) to stderr and keeps the problem.
 pub fn report(source: &str, text: impl Into<String>, detail: Vec<String>) {
     let text = text.into();
@@ -100,7 +121,7 @@ pub fn report(source: &str, text: impl Into<String>, detail: Vec<String>) {
     for l in &detail {
         eprintln!("[{source}]   {l}");
     }
-    let at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let at = now();
     let detail = tidy_detail(detail);
     let mut log = LOG.lock().unwrap_or_else(PoisonError::into_inner);
     log.seq += 1;
@@ -111,7 +132,7 @@ pub fn report(source: &str, text: impl Into<String>, detail: Vec<String>) {
         Some(i) => log.items.remove(i).map_or((1, at), |p| (p.count + 1, p.first_at)),
         None => (1, at),
     };
-    log.items.push_back(Problem { seq, at, source: source.to_owned(), text, detail, count, first_at });
+    log.items.push_back(Problem { seq, at, source: source.to_owned(), text, detail, count, first_at, solved_at: None });
     while log.items.len() > KEEP {
         log.items.pop_front();
     }
@@ -176,6 +197,25 @@ mod tests {
                 "ERROR: [youtube] x: Sign in to confirm you're not a bot."
             ]
         );
+    }
+
+    #[test]
+    fn solved_until_it_happens_again() {
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = || -> Vec<(String, bool)> {
+            list().into_iter().filter(|p| p.source == "solve-test").map(|p| (p.text, p.solved_at.is_some())).collect()
+        };
+        report("solve-test", "a", vec![]);
+        report("solve-test", "b", vec![]);
+        report("other-test", "a", vec![]);
+        solve("solve-test", |t| t == "a");
+        assert_eq!(state(), [("b".to_owned(), false), ("a".to_owned(), true)]);
+        assert!(list().iter().any(|p| p.source == "other-test" && p.solved_at.is_none()), "another part's stays");
+        report("solve-test", "a", vec![]);
+        assert_eq!(state(), [("a".to_owned(), false), ("b".to_owned(), false)], "open again");
+        // A file from before `solved_at` is still read.
+        let old = r#"{"seq":1,"at":2,"source":"s","text":"t","detail":[],"count":1,"first_at":2}"#;
+        assert_eq!(serde_json::from_str::<Problem>(old).expect("old").solved_at, None);
     }
 
     #[test]

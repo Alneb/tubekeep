@@ -11,6 +11,22 @@ const TICKS_PER_S: f64 = 10_000_000.0;
 const PAGE: usize = 1000;
 const KINDS: &str = "Episode,Movie,Video,MusicVideo,Audio";
 
+/// How every error starts that says Jellyfin itself was away (restarting, starting, no network), and nothing is wrong
+/// with the settings or the request.
+pub const AWAY: &str = "Jellyfin is not answering";
+
+fn no_answer(what: &str, why: impl std::fmt::Display) -> String {
+    format!("{AWAY} ({what}: {why})")
+}
+
+/// An answer that is not a success. 502 to 504 come from a proxy in front of Jellyfin, or from Jellyfin while it starts.
+fn refused(what: &str, status: u16) -> String {
+    match status {
+        502..=504 => no_answer(what, format!("HTTP {status}")),
+        _ => format!("Jellyfin {what}: HTTP {status}{}", hint(status)),
+    }
+}
+
 pub struct Client {
     base: String,
     token: String,
@@ -33,15 +49,11 @@ impl Client {
 
     fn get(&self, path: &str) -> Result<Value, String> {
         let what = path.split('?').next().unwrap_or(path);
-        let mut r = self
-            .agent
-            .get(&format!("{}{path}", self.base))
-            .header("Authorization", &self.auth())
-            .call()
-            .map_err(|e| format!("Jellyfin {what}: {e}"))?;
+        let mut r =
+            self.agent.get(&format!("{}{path}", self.base)).header("Authorization", &self.auth()).call().map_err(|e| no_answer(what, e))?;
         let status = r.status().as_u16();
         if status != 200 {
-            return Err(format!("Jellyfin {what}: HTTP {status}{}", hint(status)));
+            return Err(refused(what, status));
         }
         r.body_mut().with_config().limit(1 << 28).read_json().map_err(|e| format!("Jellyfin {what}: unreadable answer: {e}"))
     }
@@ -98,10 +110,10 @@ impl Client {
             .post(&format!("{}{path}", self.base))
             .header("Authorization", &self.auth())
             .send_empty()
-            .map_err(|e| format!("Jellyfin scan: {e}"))?;
+            .map_err(|e| no_answer("scan", e))?;
         match r.status().as_u16() {
             200 | 204 => Ok(()),
-            status => Err(format!("Jellyfin scan: HTTP {status}{}", hint(status))),
+            status => Err(refused("scan", status)),
         }
     }
 }

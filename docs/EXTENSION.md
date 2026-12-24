@@ -33,7 +33,7 @@ need an administrator:
 
 - **Make PO tokens for the server in this browser.** Works while the browser is open. It may open a
   YouTube tab in the background.
-- **Send my YouTube cookies.** The server then downloads as that Google account.
+- **Send my YouTube cookies.** The server then uses that Google account whenever YouTube asks for a sign-in.
 
 ### Permissions
 

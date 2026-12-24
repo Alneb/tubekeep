@@ -237,7 +237,7 @@ fn items_parse() {
 /// and every request it saw (`"METHOD path"`, the Authorization header, the body).
 type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>;
 
-fn http_fake(answer: fn(&str) -> (u16, String)) -> (String, Seen) {
+fn http_fake(answer: impl Fn(&str) -> (u16, String) + Send + 'static) -> (String, Seen) {
     use std::io::{BufRead, BufReader, Read, Write};
     let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = format!("http://{}", l.local_addr().expect("addr"));
@@ -276,6 +276,28 @@ fn http_fake(answer: fn(&str) -> (u16, String)) -> (String, Seen) {
         }
     });
     (addr, seen)
+}
+
+#[test]
+fn a_jellyfin_that_is_away_is_told_from_one_that_refuses() {
+    let ask = |status: u16| {
+        let (url, _) = http_fake(move |_| (status, "{}".into()));
+        let c = client::Client::new(&url, "SECRET");
+        (c.users().expect_err("no users"), c.scan(None).expect_err("no scan"))
+    };
+    for status in [502, 503, 504] {
+        let (users, scan) = ask(status);
+        assert!(users.starts_with(client::AWAY) && users.contains(&status.to_string()), "{users}");
+        assert!(scan.starts_with(client::AWAY), "{scan}");
+    }
+    for status in [401, 404, 500] {
+        let (users, scan) = ask(status);
+        assert!(!users.starts_with(client::AWAY) && !scan.starts_with(client::AWAY), "{users} / {scan}");
+    }
+    // Nobody listens there.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
+    let e = client::Client::new(&format!("http://127.0.0.1:{port}"), "SECRET").users().expect_err("nobody");
+    assert!(e.starts_with(client::AWAY), "{e}");
 }
 
 #[test]

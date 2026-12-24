@@ -20,9 +20,11 @@ use tubekeep_core::{Availability, CommentLimits, DownloadSettings, Dubs, VideoKi
 mod error;
 mod info;
 mod listing;
+mod signin;
 pub use error::{CookieReason, Retry, YtError, classify};
 pub use info::{AudioDub, SubTrack, VideoInfo};
 pub use listing::{Listed, Listing};
+pub use signin::SignIns;
 
 /// Which JavaScript engine yt-dlp uses to solve YouTube's challenges. Without one, YouTube hides most
 /// formats ("n challenge solving failed").
@@ -61,14 +63,17 @@ pub struct YtDlp {
     /// ejs:github`). Not needed when the `yt-dlp-ejs` package is installed next to yt-dlp — the better choice
     /// in the Docker image, since then nothing is fetched at run time.
     pub fetch_solver: bool,
-    /// A Netscape cookies file, for age-gated or members-only videos. Used only while the file exists (the
-    /// server points this at `<library>/.tubekeep/cookies.txt`, which Settings → Cookies uploads or removes).
+    /// A Netscape cookies file. Used only when YouTube asks for a sign-in (age gate, members-only, bot wall) and
+    /// while the file exists (the server points this at `<library>/.tubekeep/cookies.txt`, which Settings → Cookies
+    /// uploads or removes).
     /// yt-dlp writes rotated cookies back into it, as TA does with its stored cookie.
     pub cookies: Option<PathBuf>,
-    /// Without a cookies file: a cookie jar of tubekeep's own, so consecutive calls look like one visitor
+    /// For every other call: a cookie jar of tubekeep's own, so consecutive calls look like one visitor
     /// rather than a new one each time. Started afresh when older than [`SESSION_COOKIES_MAX_AGE`] (TA's
     /// `cookie_temp`: 30 minutes).
     pub session_cookies: Option<PathBuf>,
+    /// What needed the cookies file lately.
+    pub sign_ins: SignIns,
     /// yt-dlp's cache (`--cache-dir`): the player script, its solved challenges, tokens. Without one yt-dlp asks
     /// YouTube for the ~2.5 MB player script again at every call, which no real client does; TA keeps it in
     /// `/cache/ytdlp`. The server points this at `<library>/.tubekeep/yt-dlp-cache`.
@@ -122,6 +127,7 @@ impl Default for YtDlp {
             fetch_solver: true,
             cookies: None,
             session_cookies: None,
+            sign_ins: SignIns::default(),
             cache_dir: None,
             plugin_dir: None,
             pot: None,
@@ -130,26 +136,6 @@ impl Default for YtDlp {
 }
 
 impl YtDlp {
-    /// The cookie file for the next call: the user's if it exists, else the session jar (a stale jar is
-    /// removed first, so yt-dlp starts a fresh one), else none.
-    pub fn cookie_file(&self) -> Option<PathBuf> {
-        if let Some(c) = &self.cookies
-            && c.is_file()
-        {
-            return Some(c.clone());
-        }
-        let jar = self.session_cookies.as_ref()?;
-        let stale =
-            std::fs::metadata(jar).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() > SESSION_COOKIES_MAX_AGE);
-        if stale {
-            let _ = std::fs::remove_file(jar);
-        }
-        if let Some(dir) = jar.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        Some(jar.clone())
-    }
-
     /// When yt-dlp says the cookies file is stale ("The provided YouTube account cookies are no longer valid": the
     /// browser they came from has rotated them), the file is moved aside (`cookies.txt.rotated-<unix time>`) and
     /// `true` returned: the caller tries once more without it, on yt-dlp's own session jar as TA does without
@@ -884,15 +870,12 @@ impl YtDlp {
     }
 
     fn dump_json(&self, video: &YtVideoId, extra: &[&str]) -> Result<Probe, YtError> {
-        match self.dump_json_once(video, extra) {
-            Err((_, stderr)) if self.set_aside_rotated_cookies(&stderr) => self.dump_json_once(video, extra).map_err(|(e, _)| e),
-            r => r.map_err(|(e, _)| e),
-        }
+        self.signed_in_if_asked(&format!("-J {video}"), video.as_str(), |cookies| self.dump_json_once(video, extra, cookies))
     }
 
-    fn dump_json_once(&self, video: &YtVideoId, extra: &[&str]) -> Result<Probe, (YtError, String)> {
+    fn dump_json_once(&self, video: &YtVideoId, extra: &[&str], cookies: Option<&Path>) -> Result<Probe, (YtError, String)> {
         let mut args: Vec<String> = ["-J", "--no-playlist"].iter().chain(extra).map(|s| (*s).to_owned()).collect();
-        if let Some(ck) = self.cookie_file() {
+        if let Some(ck) = cookies {
             args.extend(["--cookies".to_owned(), ck.display().to_string()]);
         }
         args.push(watch_url(video));
@@ -902,7 +885,7 @@ impl YtDlp {
             .map_err(|e| (YtError::NotInstalled(format!("{}: {e}", self.program.display())), String::new()))?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() {
-            return Err((failed(&format!("-J {video}"), &stderr), stderr.into_owned()));
+            return Err((classify(&stderr), stderr.into_owned()));
         }
         let json: Value = serde_json::from_slice(&out.stdout)
             .map_err(|e| (YtError::BadOutput(format!("yt-dlp -J did not print JSON: {e}")), String::new()))?;
@@ -925,22 +908,37 @@ impl YtDlp {
         mut on_progress: impl FnMut(Progress),
     ) -> Result<(), YtError> {
         std::fs::create_dir_all(work_dir).map_err(|e| YtError::Io(format!("{}: {e}", work_dir.display())))?;
+        self.signed_in_if_asked(&format!("download {}", plan.video), plan.video.as_str(), |cookies| {
+            self.download_once(plan, work_dir, cookies, cancelled, &mut on_progress)
+        })
+    }
+
+    fn download_once(
+        &self,
+        plan: &DownloadPlan,
+        work_dir: &Path,
+        cookies: Option<&Path>,
+        cancelled: &dyn Fn() -> bool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<(), (YtError, String)> {
+        // Failures that are not yt-dlp's words about YouTube.
+        let own = |e: YtError| (e, String::new());
         let mut child = self
-            .command_with(plan.args(work_dir, self.cookie_file().as_deref()))
+            .command_with(plan.args(work_dir, cookies))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| YtError::NotInstalled(format!("{}: {e}", self.program.display())))?;
+            .map_err(|e| own(YtError::NotInstalled(format!("{}: {e}", self.program.display()))))?;
 
         // Both pipes are drained on their own threads, so a chatty yt-dlp never blocks on a full pipe and
         // this thread stays free to watch `cancelled`. Progress lines come back over a channel.
-        let mut stderr = child.stderr.take().ok_or_else(|| YtError::Io("no stderr pipe".into()))?;
+        let mut stderr = child.stderr.take().ok_or_else(|| own(YtError::Io("no stderr pipe".into())))?;
         let err_thread = std::thread::spawn(move || {
             let mut s = String::new();
             let _ = stderr.read_to_string(&mut s);
             s
         });
-        let stdout = child.stdout.take().ok_or_else(|| YtError::Io("no stdout pipe".into()))?;
+        let stdout = child.stdout.take().ok_or_else(|| own(YtError::Io("no stdout pipe".into())))?;
         let (tx, rx) = mpsc::channel();
         let out_thread = std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -967,7 +965,7 @@ impl YtDlp {
                     }
                 }
                 // stdout closed: yt-dlp is exiting; wait for it below.
-                Err(mpsc::RecvTimeoutError::Disconnected) => break child.wait().map_err(|e| YtError::Io(e.to_string()))?,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break child.wait().map_err(|e| own(YtError::Io(e.to_string())))?,
             }
             if cancelled() {
                 // The ffmpeg yt-dlp started (the merge) first, or it would finish on its own.
@@ -976,7 +974,7 @@ impl YtDlp {
                 let _ = child.wait();
                 let _ = out_thread.join();
                 let _ = err_thread.join();
-                return Err(YtError::Cancelled);
+                return Err(own(YtError::Cancelled));
             }
         };
         let _ = out_thread.join();
@@ -984,9 +982,7 @@ impl YtDlp {
         if status.success() {
             return Ok(());
         }
-        // The probe before it would have met stale cookies first; should the download, the next try goes without.
-        self.set_aside_rotated_cookies(&stderr);
-        Err(failed(&format!("download {}", plan.video), &stderr))
+        Err((classify(&stderr), stderr))
     }
 }
 
@@ -994,11 +990,17 @@ impl YtDlp {
     /// Fetches only the plan's subtitle tracks into `work_dir` ([`DownloadPlan::subtitle_args`]).
     pub fn fetch_subtitles(&self, plan: &DownloadPlan, work_dir: &Path) -> Result<(), YtError> {
         std::fs::create_dir_all(work_dir).map_err(|e| YtError::Io(format!("{}: {e}", work_dir.display())))?;
-        let out = self
-            .command_with(plan.subtitle_args(work_dir, self.cookie_file().as_deref()))
-            .output()
-            .map_err(|e| YtError::NotInstalled(format!("{}: {e}", self.program.display())))?;
-        if out.status.success() { Ok(()) } else { Err(failed(&format!("subtitles {}", plan.video), &String::from_utf8_lossy(&out.stderr))) }
+        self.signed_in_if_asked(&format!("subtitles {}", plan.video), plan.video.as_str(), |cookies| {
+            let out = self
+                .command_with(plan.subtitle_args(work_dir, cookies))
+                .output()
+                .map_err(|e| (YtError::NotInstalled(format!("{}: {e}", self.program.display())), String::new()))?;
+            if out.status.success() {
+                return Ok(());
+            }
+            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            Err((classify(&stderr), stderr))
+        })
     }
 }
 

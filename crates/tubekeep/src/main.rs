@@ -35,7 +35,7 @@
 //!         --db FILE       (default <library>/.tubekeep/index.db)
 //! serve:  --listen ADDR (default 127.0.0.1:8090) --auth login|proxy (default login)
 //!         proxy mode: --proxy-admin NAME (repeatable) --trusted-proxy CIDR (repeatable) --dev-user NAME
-//!         --cookies FILE (default <library>/.tubekeep/cookies.txt, used when it exists)  --js-runtime quickjs[:path]|deno[:path]|node[:path]  --no-fetch-solver
+//!         --cookies FILE (default <library>/.tubekeep/cookies.txt, used when YouTube asks for a sign-in)  --js-runtime quickjs[:path]|deno[:path]|node[:path]  --no-fetch-solver
 //! ```
 //!
 //! Every stage of an `add` names itself on stderr; nothing fails silently.

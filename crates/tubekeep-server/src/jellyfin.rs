@@ -14,8 +14,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tubekeep_core::jellyfin::TOKEN_ENV;
 use tubekeep_files::Library;
-use tubekeep_jellyfin::Server;
-use tubekeep_jellyfin::client::Client;
+use tubekeep_jellyfin::client::{AWAY, Client};
+use tubekeep_jellyfin::{PairReport, Server};
 use tubekeep_store::Store;
 
 pub const LAST: &str = "jellyfin.last";
@@ -76,6 +76,8 @@ pub fn run(library: &Library, db: &Path, dry_run: bool) -> Result<Value, String>
             Err(e) => json!({"at": now, "dry_run": dry_run, "error": e}),
         };
         if !dry_run {
+            let before = store.meta_get(LAST).ok().flatten().and_then(|l| serde_json::from_str::<Value>(&l).ok());
+            let was_away = before.is_some_and(|l| found_away(&l));
             let _ = store.meta_set(LAST, &report.to_string());
             for p in result.as_ref().map(Vec::as_slice).unwrap_or_default() {
                 eprintln!(
@@ -89,25 +91,47 @@ pub fn run(library: &Library, db: &Path, dry_run: bool) -> Result<Value, String>
                     p.error.as_ref().map(|e| format!(" — {e}")).unwrap_or_default()
                 );
             }
-            for p in result.as_ref().map(Vec::as_slice).unwrap_or_default() {
-                if let Some(e) = &p.error {
-                    tubekeep_core::problems::report("jellyfin", format!("{} ↔ {}: {e}", p.tubekeep, p.jellyfin), vec![]);
-                } else if !p.failed.is_empty() {
-                    tubekeep_core::problems::report(
-                        "jellyfin",
-                        format!("{} ↔ {}: {} changes failed", p.tubekeep, p.jellyfin, p.failed.len()),
-                        vec![],
-                    );
-                }
-            }
-            if let Err(e) = &result {
-                tubekeep_core::problems::report("jellyfin", e.to_string(), vec![]);
-            }
+            tell(was_away, &result);
         }
         result.map(|_| report)
     })();
     RUNNING.store(false, Ordering::SeqCst);
     out
+}
+
+const SCAN: &str = "scan request: ";
+
+/// Did the sync that left this report find Jellyfin away, as a whole or for a pair?
+fn found_away(last: &Value) -> bool {
+    let away = |e: &Value| e["error"].as_str().is_some_and(|e| e.starts_with(AWAY));
+    away(last) || last["pairs"].as_array().is_some_and(|p| p.iter().any(away))
+}
+
+/// The Problems page after a sync. Jellyfin away once is no problem: it restarts (an update, the server's start) and the
+/// next sync makes up for it, so that is told only when the sync before found it away too. What works again is solved.
+fn tell(was_away: bool, result: &Result<Vec<PairReport>, String>) {
+    let report = |text: String| {
+        if text.contains(AWAY) && !was_away {
+            eprintln!("[jellyfin] {text}; told as a problem only if the next sync finds it away too");
+        } else {
+            tubekeep_core::problems::report("jellyfin", text, vec![]);
+        }
+    };
+    let pairs = match result {
+        Ok(pairs) => pairs,
+        Err(e) => return report(e.clone()),
+    };
+    let name = |p: &PairReport| format!("{} ↔ {}: ", p.tubekeep, p.jellyfin);
+    let bad: Vec<String> = pairs.iter().filter(|p| p.error.is_some() || !p.failed.is_empty()).map(name).collect();
+    // A scan that was not asked for is not made up for by a sync.
+    tubekeep_core::problems::solve("jellyfin", |t| !t.starts_with(SCAN) && !bad.iter().any(|b| t.starts_with(b)));
+    for p in pairs {
+        if let Some(e) = &p.error {
+            report(format!("{}{e}", name(p)));
+        } else if !p.failed.is_empty() {
+            report(format!("{}{} changes failed", name(p), p.failed.len()));
+        }
+    }
 }
 
 /// After a download run that brought videos: asks Jellyfin to scan, on a thread of its own (a log line either way).
@@ -127,8 +151,11 @@ pub fn scan_after_downloads(library: &Library) {
             c.scan(id.as_deref())
         });
         match result {
-            Ok(()) => eprintln!("[jellyfin] asked Jellyfin to scan for the new videos"),
-            Err(e) => tubekeep_core::problems::report("jellyfin", format!("scan request: {e}"), vec![]),
+            Ok(()) => {
+                eprintln!("[jellyfin] asked Jellyfin to scan for the new videos");
+                tubekeep_core::problems::solve("jellyfin", |t| t.starts_with(SCAN));
+            }
+            Err(e) => tubekeep_core::problems::report("jellyfin", format!("{SCAN}{e}"), vec![]),
         }
     });
     if let Err(e) = spawned {
@@ -205,5 +232,41 @@ mod tests {
         let on = JellyfinSettings { users: vec![UserPair { tubekeep: "a".into(), jellyfin: "a".into() }], every_minutes: 0, ..half };
         assert!(!due(&on, 1_000_000, None), "0 minutes: only when asked");
         assert!(describe(&on, true).is_some_and(|l| l.contains("only when asked")));
+    }
+
+    #[test]
+    fn away_once_is_quiet_and_what_works_again_is_solved() {
+        let pair = |error: Option<String>, failed: usize| PairReport {
+            tubekeep: "ann".into(),
+            jellyfin: "tv".into(),
+            error,
+            failed: vec!["x".into(); failed],
+            ..Default::default()
+        };
+        let mine = || -> Vec<(String, bool)> {
+            let all = tubekeep_core::problems::list().into_iter().filter(|p| p.source == "jellyfin");
+            all.map(|p| (p.text, p.solved_at.is_some())).collect()
+        };
+        let away = format!("{AWAY} (/Users: HTTP 502)");
+        assert!(found_away(&json!({"error": away})));
+        assert!(found_away(&json!({"pairs": [{"error": null}, {"error": away}]})));
+        assert!(!found_away(&json!({"pairs": [{"error": null}]})) && !found_away(&json!({"error": "Jellyfin /Users: HTTP 401"})));
+
+        tell(false, &Err(away.clone()));
+        tell(false, &Ok(vec![pair(Some(away.clone()), 0)]));
+        assert!(mine().is_empty(), "away once: not a word");
+        tell(true, &Err(away.clone()));
+        assert_eq!(mine(), [(away.clone(), false)], "away twice");
+        tell(true, &Ok(vec![pair(None, 0)]));
+        assert_eq!(mine(), [(away.clone(), true)], "back");
+
+        // Other errors are told at once, and a pair that still fails stays open.
+        tell(false, &Err("Jellyfin /Users: HTTP 401".into()));
+        tubekeep_core::problems::report("jellyfin", format!("{SCAN}no"), vec![]);
+        tell(false, &Ok(vec![pair(None, 2)]));
+        let open = || -> Vec<String> { mine().into_iter().filter(|p| !p.1).map(|p| p.0).collect() };
+        assert_eq!(open(), ["ann ↔ tv: 2 changes failed", "scan request: no"]);
+        tell(false, &Ok(vec![pair(None, 0)]));
+        assert_eq!(open(), ["scan request: no"], "a sync does not make up for a scan");
     }
 }
