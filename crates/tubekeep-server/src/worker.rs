@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::broadcast;
-use tubekeep_core::VideoId;
+use tubekeep_core::YtVideoId;
 use tubekeep_files::{Library, now_rfc3339};
 use tubekeep_jobs::{Config, Event, RunEnd, RunLock, Sources, Stage, Stop, unix_now};
 use tubekeep_store::Store;
@@ -24,7 +24,7 @@ pub enum Task {
     /// Drain the download queue.
     Download,
     /// Refresh these videos; empty = whatever the schedule says is due.
-    Refresh(Vec<VideoId>),
+    Refresh(Vec<YtVideoId>),
     /// Scan these subscriptions; empty = every active one. With auto-start on, what it queued is downloaded next.
     Scan(Vec<String>),
 }
@@ -42,7 +42,7 @@ pub enum TaskKind {
 /// The video being worked on, as far as the events have told.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Current {
-    pub id: VideoId,
+    pub id: YtVideoId,
     pub title: String,
     /// The channel's name, once the metadata said.
     pub channel: String,
@@ -85,7 +85,7 @@ fn now_f64() -> f64 {
 }
 
 impl Current {
-    fn new(id: VideoId, title: String) -> Self {
+    fn new(id: YtVideoId, title: String) -> Self {
         Current {
             id,
             title,
@@ -131,7 +131,7 @@ pub enum Outcome {
 /// A video a run finished with, newest first in [`Status::recent`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Finished {
-    pub id: VideoId,
+    pub id: YtVideoId,
     pub title: String,
     pub outcome: Outcome,
     /// The error (failed, waiting) or where the file went (done).
@@ -179,7 +179,7 @@ pub struct Status {
 
 impl Status {
     /// A video ended: counted, put first in [`Status::recent`] with its notes, no longer current.
-    fn finish(&mut self, id: &VideoId, outcome: Outcome, text: String, until: Option<i64>) {
+    fn finish(&mut self, id: &YtVideoId, outcome: Outcome, text: String, until: Option<i64>) {
         let (title, notes, started_at, steps) = match self.current.take() {
             Some(c) if c.id == *id => (c.title, c.notes, Some(c.started_at), c.steps),
             _ => (String::new(), Vec::new(), None, Vec::new()),
@@ -321,7 +321,7 @@ impl Shared {
     fn thread(&self, rx: &Receiver<Task>, store: &Store, library: &Library, sources: &dyn Sources, config: &Config) {
         let mut backlog: Vec<Task> = Vec::new();
         // Filed videos whose comments come once the runner has nothing else to do.
-        let mut comments: std::collections::VecDeque<VideoId> = std::collections::VecDeque::new();
+        let mut comments: std::collections::VecDeque<YtVideoId> = std::collections::VecDeque::new();
         loop {
             if self.ending.load(Ordering::SeqCst) {
                 return;
@@ -388,7 +388,7 @@ impl Shared {
 
     /// What a task leaves for the comments: nothing when it was stopped, ended by YouTube pushing back or by
     /// something to fix, or failed (the gaps stay recorded; the refresh fills them).
-    fn after(&self, (queued, filed, end): (u32, Vec<VideoId>, Option<RunEnd>)) -> (u32, Vec<VideoId>) {
+    fn after(&self, (queued, filed, end): (u32, Vec<YtVideoId>, Option<RunEnd>)) -> (u32, Vec<YtVideoId>) {
         let ended_well = matches!(end, Some(RunEnd::Drained)) && !lock(&self.stop).requested();
         (queued, if ended_well { filed } else { Vec::new() })
     }
@@ -399,7 +399,7 @@ impl Shared {
     #[allow(clippy::too_many_arguments)] // the thread's parts
     fn comments(
         &self,
-        ids: &mut std::collections::VecDeque<VideoId>,
+        ids: &mut std::collections::VecDeque<YtVideoId>,
         rx: &Receiver<Task>,
         backlog: &mut Vec<Task>,
         store: &Store,
@@ -501,7 +501,7 @@ impl Shared {
         library: &Library,
         sources: &dyn Sources,
         config: &Config,
-    ) -> (u32, Vec<VideoId>, Option<RunEnd>) {
+    ) -> (u32, Vec<YtVideoId>, Option<RunEnd>) {
         let _held = match RunLock::acquire_patiently(&library.run_lock(), std::time::Duration::from_secs(5)) {
             Ok(l) => l,
             Err(e) => {
@@ -534,7 +534,7 @@ impl Shared {
         let comments_later = kind == TaskKind::Download
             && settings.downloads.comments.max > 0
             && settings.downloads.comments.when == tubekeep_core::CommentTiming::AfterFiling;
-        let mut filed: Vec<VideoId> = Vec::new();
+        let mut filed: Vec<YtVideoId> = Vec::new();
         let mut emit = |e: Event| {
             if let Event::RunFinished { done, failed, .. } = &e {
                 finished = Some((*done, *failed));
@@ -703,7 +703,7 @@ impl Shared {
 fn coalesce(tasks: Vec<Task>) -> Vec<Task> {
     let mut out: Vec<Task> = Vec::new();
     let mut due = false;
-    let mut ids: BTreeSet<VideoId> = BTreeSet::new();
+    let mut ids: BTreeSet<YtVideoId> = BTreeSet::new();
     let mut download = false;
     let mut scan_all = false;
     let mut scan_ids: Vec<String> = Vec::new();
@@ -767,15 +767,15 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
-    use tubekeep_core::VideoId;
+    use tubekeep_core::YtVideoId;
     use tubekeep_files::Library;
     use tubekeep_net::{NetError, Segment, Votes};
     use tubekeep_ytdlp::{CommentPass, DownloadPlan, Listing, Probe, Progress, YtError};
 
     #[test]
     fn requests_coalesce() {
-        let a: tubekeep_core::VideoId = "jNQXAC9IVRw".parse().expect("id");
-        let b: tubekeep_core::VideoId = "dQw4w9WgXcQ".parse().expect("id");
+        let a: tubekeep_core::YtVideoId = "jNQXAC9IVRw".parse().expect("id");
+        let b: tubekeep_core::YtVideoId = "dQw4w9WgXcQ".parse().expect("id");
         let got = coalesce(vec![
             Task::Download,
             Task::Refresh(vec![a.clone()]),
@@ -797,7 +797,7 @@ mod tests {
     }
 
     impl Sources for Throttled {
-        fn probe(&self, _: &VideoId, _: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
+        fn probe(&self, _: &YtVideoId, _: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
             if self.probes.fetch_add(1, Ordering::SeqCst) == 0 {
                 let _ = self.began.lock().expect("began").send(());
                 let _ = self.answer.lock().expect("answer").recv_timeout(Duration::from_secs(20));
@@ -811,16 +811,16 @@ mod tests {
         fn download(&self, _: &DownloadPlan, _: &Path, _: &dyn Fn() -> bool, _: &mut dyn FnMut(Progress)) -> Result<(), YtError> {
             Err(YtError::RateLimited)
         }
-        fn sponsorblock(&self, _: &VideoId) -> Result<Vec<Segment>, NetError> {
+        fn sponsorblock(&self, _: &YtVideoId) -> Result<Vec<Segment>, NetError> {
             Ok(Vec::new())
         }
-        fn votes(&self, _: &VideoId) -> Result<Option<Votes>, NetError> {
+        fn votes(&self, _: &YtVideoId) -> Result<Option<Votes>, NetError> {
             Ok(None)
         }
         fn subtitles(&self, _: &DownloadPlan, _: &Path) -> Result<(), YtError> {
             Ok(())
         }
-        fn metadata(&self, _: &VideoId, _: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
+        fn metadata(&self, _: &YtVideoId, _: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
             Err(YtError::RateLimited)
         }
         fn thumbnail(&self, _: &str) -> Result<Option<Vec<u8>>, NetError> {
@@ -843,7 +843,7 @@ mod tests {
         std::fs::create_dir_all(root.join(".tubekeep")).expect("mkdir");
         let db = library.index_db();
         let store = tubekeep_store::Store::open(&db).expect("store");
-        let id: VideoId = "jNQXAC9IVRw".parse().expect("id");
+        let id: YtVideoId = "jNQXAC9IVRw".parse().expect("id");
         let at = || "2026-12-22T00:00:00Z".to_owned();
         store.queue_put(&tubekeep_store::QueueItem::pending(id, tubekeep_core::Keep::Archive, false, at(), None), false).expect("queue");
         store

@@ -7,6 +7,9 @@
   import { untrack } from "svelte";
   import { get, qs } from "./lib/api.js";
   import Dialogs from "./lib/Dialogs.svelte";
+  import Edit from "./lib/Edit.svelte";
+  import { editing } from "./lib/edit.svelte.js";
+  import { VIDEO_ID } from "./lib/own.js";
   import VideoMenu from "./lib/VideoMenu.svelte";
   import { shell, toggleMenu } from "./lib/shell.svelte.js";
   import { now } from "./lib/player/now.svelte.js";
@@ -26,6 +29,7 @@
   import Channel from "./pages/Channel.svelte";
   import Search from "./pages/Search.svelte";
   import Watch from "./pages/Watch.svelte";
+  import AddOwn from "./pages/AddOwn.svelte";
   import Downloads from "./pages/Downloads.svelte";
   import Subscriptions from "./pages/Subscriptions.svelte";
   import Settings from "./pages/Settings.svelte";
@@ -74,6 +78,7 @@
     get("/stats").then((s) => (stats = s), () => {});
   });
 
+  const WATCH = new RegExp(`^/watch/(${VIDEO_ID})$`);
   // path → [page, props]
   const view = $derived.by(() => {
     const p = route.path;
@@ -87,8 +92,9 @@
     if ((m = p.match(/^\/playlist\/([^/]+)$/))) return [Playlist, { id: decodeURIComponent(m[1]) }];
     if (p === "/channels") return [Channels, {}];
     if ((m = p.match(/^\/channel\/([^/]+)$/))) return [Channel, { id: decodeURIComponent(m[1]) }];
-    if (/^\/watch\/[\w-]{11}$/.test(p)) return [Watch, {}]; // drawn below, from `watch`
+    if (WATCH.test(p)) return [Watch, {}]; // drawn below, from `watch`
     if (p === "/search") return [Search, {}];
+    if (p === "/add") return [AddOwn, {}];
     if (p === "/downloads") return [Downloads, {}];
     if (p === "/subscriptions") return [Subscriptions, {}];
     if (p === "/settings") return [Settings, {}];
@@ -320,5 +326,6 @@
     </nav>
   </div>
   <VideoMenu />
+  {#if editing.open}{#key editing.open}<Edit />{/key}{/if}
 {/if}
 <Dialogs />

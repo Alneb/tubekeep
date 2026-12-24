@@ -18,13 +18,13 @@
 use crate::control::{Jitter, Stop};
 use crate::{Event, JobError, RunEnd, Sources, unix_now};
 use std::time::Duration;
-use tubekeep_core::{ChannelId, Playlist, PlaylistEntry, SubscriptionSettings, Tab, Target};
+use tubekeep_core::{Playlist, PlaylistEntry, SubscriptionSettings, Tab, Target, YtChannelId};
 use tubekeep_files::{Library, now_rfc3339};
 use tubekeep_store::{Added, QueueItem, Store, SubKind, Subscription};
 use tubekeep_ytdlp::{Listing, Retry, YtError};
 
 /// The URL a scan lists for a channel tab.
-pub fn tab_url(channel: &ChannelId, tab: Tab) -> String {
+pub fn tab_url(channel: &YtChannelId, tab: Tab) -> String {
     format!("https://www.youtube.com/channel/{channel}/{}", tab.path())
 }
 
@@ -140,7 +140,7 @@ fn scan_one(
     let mut lists: Vec<(String, Option<u32>)> = Vec::new();
     match sub.kind {
         SubKind::Channel => {
-            let Ok(channel) = sub.id.parse::<ChannelId>() else {
+            let Ok(channel) = sub.id.parse::<YtChannelId>() else {
                 return Ok(Err(Stop2::Failed(format!("{} is not a channel id", sub.id), Found::default())));
             };
             for tab in Tab::ALL {
@@ -191,7 +191,7 @@ fn scan_one(
         }
         found.listed += listing.entries.len();
         // A channel already in the library without its pictures gets them from this listing: no extra request.
-        if let (SubKind::Channel, Ok(channel)) = (&sub.kind, sub.id.parse::<ChannelId>())
+        if let (SubKind::Channel, Ok(channel)) = (&sub.kind, sub.id.parse::<YtChannelId>())
             && let Ok(Some(dir)) = store.channel_dir(&channel)
         {
             for text in crate::channel_pictures(lib, sources, &dir, &listing) {

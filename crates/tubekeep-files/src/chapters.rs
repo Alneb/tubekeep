@@ -387,10 +387,14 @@ impl Library {
         let stem = &entry.stem;
         let media = dir.join(format!("{stem}.{src}"));
         let target = dir.join(format!("{stem}.{out_ext}"));
-        let tmp = dir.join(format!("{stem}.conform-tmp.{out_ext}"));
-        let meta = dir.join(format!("{stem}.conform-tmp.txt"));
-        let info_tmp = dir.join(format!("{stem}.conform-tmp.info.json"));
-        let _ = fs::remove_file(&tmp); // a copy left by a stop in the middle
+        // Hidden: a media server watching the folder skips dot files. By another name it took the copy for a new video,
+        // and failed on it when the copy was gone.
+        let tmp = dir.join(format!(".{stem}.conform-tmp.{out_ext}"));
+        let meta = dir.join(format!(".{stem}.conform-tmp.txt"));
+        let info_tmp = dir.join(format!(".{stem}.conform-tmp.info.json"));
+        // Copies left by a stop in the middle; without the dot, by a version before 1.2.2.
+        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(dir.join(format!("{stem}.conform-tmp.{out_ext}")));
         let original = fs::metadata(&media).map_err(|e| format!("{}: {e}", media.display()))?;
         // The swap below replaces this name only: with another name on the same data (TubeArchivist's folder after
         // an import by hard links), nothing would be freed and the library would grow by the file's whole size.
@@ -466,7 +470,8 @@ impl Library {
                 }
                 if plan.metadata {
                     let i = &entry.info;
-                    let link = format!("https://www.youtube.com/watch?v={}", i.id.as_str());
+                    // An own video has no page to point to; its own comment tag, if any, stays.
+                    let link = i.id.youtube().map(|y| tubekeep_ytdlp::watch_url(&y)).unwrap_or_default();
                     let mut tag = |k: &str, v: &str| {
                         if !v.is_empty() {
                             c.arg("-metadata").arg(format!("{k}={v}"));

@@ -19,6 +19,8 @@
 //!                            subscriptions: channels (a video's URL means its channel) and playlists
 //! tubekeep scan [<id>...] [--queue-only]
 //!                            list the subscriptions, queue what is new, then download it
+//! tubekeep add-files <folder> [--channel <name>] [--dry-run]
+//!                            your own videos: the folder becomes a channel, its files stay (docs/MANUAL.md)
 //! tubekeep ta-export --es <url> [--es-user elastic] <dump folder>
 //!                            TubeArchivist's Elasticsearch index, read-only, into a dump (env TA_ES_PASSWORD)
 //! tubekeep ta-import <dump> --media <dir> [--cache <dir>] [--copy] [--dry-run] [--watched-by <user>]… [--no-settings]
@@ -46,7 +48,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use tubekeep_core::watch::QueueState;
-use tubekeep_core::{Availability, Keep, Target, VideoId, parse_target};
+use tubekeep_core::{Availability, Keep, Target, VideoId, YtVideoId, parse_target};
 use tubekeep_files::{Library, now_rfc3339};
 use tubekeep_jobs::{Config, Event, Live, Reason, RunEnd, RunLock, Stage, Stop};
 use tubekeep_store::{Added, QueueItem, Store};
@@ -66,13 +68,13 @@ enum Command {
     Run,
     Queue,
     /// Empty: whatever the schedule says is due.
-    Refresh(Vec<VideoId>),
+    Refresh(Vec<YtVideoId>),
     History(VideoId),
     Delete {
         ids: Vec<VideoId>,
         ignore: bool,
     },
-    Retry(Vec<VideoId>),
+    Retry(Vec<YtVideoId>),
     Rebuild,
     List,
     Search(String),
@@ -84,6 +86,12 @@ enum Command {
     Scan {
         ids: Vec<String>,
         run: bool,
+    },
+    /// The user's own video files, one folder as one channel.
+    AddFiles {
+        folder: PathBuf,
+        channel: Option<String>,
+        dry_run: bool,
     },
     /// Copy TubeArchivist's Elasticsearch index into a dump folder (read-only).
     TaExport {
@@ -194,6 +202,7 @@ const USAGE: &str = "usage:
   tubekeep user add <name> [--admin] | passwd <name> | rm <name> | ls | admin <name> on|off
   tubekeep token add <user> <label…> [--scope queue] | ls | rm <id>   API tokens (queue: may only add to the queue)
   tubekeep config [show] | set <key> <value> | reset <key>   e.g. set downloads.comments.max 3000
+  tubekeep add-files <folder> [--channel <name>] [--dry-run]   your own videos: the folder becomes a channel
   tubekeep ta-export --es <url> [--es-user elastic] <dump folder>   TubeArchivist's index, read-only (env TA_ES_PASSWORD)
   tubekeep ta-import <dump folder> --media <dir> [--cache <dir>] [--copy] [--dry-run] [--watched-by <user>]… [--no-settings]
   tubekeep jellyfin users | sync [--dry-run]   watched state both ways (env TUBEKEEP_JELLYFIN_TOKEN; config jellyfin.*)
@@ -219,6 +228,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Command, Option
     };
     let mut keep = Keep::Archive;
     let (mut priority, mut run, mut ignore, mut audio_only) = (false, true, false, false);
+    let mut channel: Option<String> = None;
     let mut words: Vec<String> = Vec::new();
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -243,6 +253,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Command, Option
                     _ => return Err(format!("--limit: {what:?} is not videos, shorts, streams or playlist")),
                 }
             }
+            "--channel" => channel = Some(value("--channel")?),
             "--now" => priority = true,
             "--audio-only" => audio_only = true,
             "--queue-only" => run = false,
@@ -290,13 +301,17 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Command, Option
         }
         Some("run") => Command::Run,
         Some("queue") => Command::Queue,
-        Some("refresh") => Command::Refresh(words.map(|w| video_id(&w)).collect::<Result<_, _>>()?),
+        Some("refresh") => Command::Refresh(words.map(|w| youtube_id(&w)).collect::<Result<_, _>>()?),
         Some(c @ ("delete" | "retry")) => {
-            let ids: Vec<VideoId> = words.map(|w| video_id(&w)).collect::<Result<_, _>>()?;
-            if ids.is_empty() {
+            let words: Vec<String> = words.collect();
+            if words.is_empty() {
                 return Err(format!("{c} needs at least one video id"));
             }
-            if c == "delete" { Command::Delete { ids, ignore } } else { Command::Retry(ids) }
+            if c == "delete" {
+                Command::Delete { ids: words.iter().map(|w| video_id(w)).collect::<Result<_, _>>()?, ignore }
+            } else {
+                Command::Retry(words.iter().map(|w| youtube_id(w)).collect::<Result<_, _>>()?)
+            }
         }
         Some("history") => match (words.next(), words.next()) {
             (Some(w), None) => Command::History(video_id(&w)?),
@@ -376,6 +391,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Command, Option
             (Some(dump), None) if opts.ta.media.is_some() => Command::TaImport { dump: dump.into() },
             _ => return Err("ta-import <dump folder> --media <TA's /youtube> [--cache <TA's /cache>] [--copy] [--dry-run] [--watched-by <user>]… [--no-settings]".into()),
         },
+        Some("add-files") => match (words.next(), words.next()) {
+            (Some(folder), None) => Command::AddFiles { folder: folder.into(), channel, dry_run: opts.ta.dry_run },
+            _ => return Err("add-files <folder> [--channel <name>] [--dry-run]".into()),
+        },
         Some("jellyfin") => match (words.next().as_deref(), words.next()) {
             (Some("users"), None) => Command::Jellyfin { sync: false },
             (Some("sync"), None) => Command::Jellyfin { sync: true },
@@ -401,8 +420,18 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Command, Option
     Ok((cmd, opts))
 }
 
-/// A video id, or any URL that names one.
+/// A video of the library: its id (an own one too), or any URL that names one.
 fn video_id(w: &str) -> Result<VideoId, String> {
+    w.parse().or_else(|_| youtube_id(w).map(VideoId::from))
+}
+
+/// A YouTube video id, or any URL that names one.
+fn youtube_id(w: &str) -> Result<YtVideoId, String> {
+    if let Ok(own) = w.parse::<VideoId>()
+        && own.is_own()
+    {
+        return Err(format!("{own} is one of your own videos: there is nothing to ask YouTube about it"));
+    }
     match parse_target(w).map_err(|e| e.to_string())? {
         Target::Video(id) => Ok(id),
         other => Err(format!("{other:?} is not a single video")),
@@ -486,6 +515,7 @@ fn main() -> ExitCode {
         Command::Sub(c) => sub(&opts, c),
         Command::TaExport { out } => ta_export(&opts, &out),
         Command::TaImport { dump } => ta_import(&opts, &dump),
+        Command::AddFiles { folder, channel, dry_run } => add_files(&opts, &folder, channel.as_deref(), dry_run),
         Command::Jellyfin { sync } => jellyfin(&opts, sync),
         Command::Scan { ids, run } => scan(&opts, &ids).and_then(|(ok, added)| {
             let auto = opts.lib().load_settings().map(|s| s.subscriptions.auto_start).unwrap_or(true);
@@ -500,6 +530,65 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// A folder of the user's own videos into the library. The files stay where they are.
+fn add_files(opts: &Options, folder: &std::path::Path, channel: Option<&str>, dry_run: bool) -> Result<bool, String> {
+    use tubekeep_own::{After, Looked, Shelf, Taken, Wish, folder as own_folder, plan};
+    let folder = folder.canonicalize().map_err(|e| format!("{}: {e}", folder.display()))?;
+    let name = channel.map(str::to_owned).or_else(|| Some(folder.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
+    let (files, refused) = own_folder::list(&folder, 4);
+    let planned = plan(&files);
+    if planned.videos.is_empty() {
+        return Err(format!("{}: no videos in it", folder.display()));
+    }
+    let (store, lib) = (open_store(opts)?, opts.lib());
+    let youtube = |id: &YtVideoId| {
+        eprintln!("[youtube] asking about {id}");
+        match opts.ytdlp.probe_metadata(id, None) {
+            Ok(p) => Looked::Found(Box::new(p.json)),
+            Err(tubekeep_ytdlp::YtError::Unavailable(a)) => Looked::Gone(a),
+            Err(e) => Looked::NotNow(e.to_string()),
+        }
+    };
+    let shelf = Shelf { library: &lib, store: &store, youtube: &youtube };
+    let c = shelf.channel(&name).map_err(|e| e.to_string())?;
+    println!("Channel: {} ({})", c.name, if c.new { "new" } else { "already in the library" });
+    let at = |f: &str| folder.join(f);
+    let mut ok = true;
+    for v in &planned.videos {
+        if dry_run {
+            let what = v.youtube.as_ref().map_or_else(String::new, |y| format!(", YouTube video {y}"));
+            println!(
+                "would add  {:?} {} <- {}{what}, {} subtitles",
+                v.title,
+                v.date.as_deref().unwrap_or("(date from the file)"),
+                v.file,
+                v.subtitles.len()
+            );
+            continue;
+        }
+        eprintln!("[adding] {}", v.file);
+        let modified = files.iter().find(|f| f.name == v.file).and_then(|f| f.modified);
+        match shelf.take(v, &Wish::default(), modified, &c, &at, After::Keep) {
+            Ok(Taken::Added { id, title }) => println!("added      {title:?} [{id}]"),
+            Ok(Taken::Already { id, title }) => println!("already in the library, as {title:?} [{id}]: {}", v.file),
+            Err(e) => {
+                ok = false;
+                println!("not added  {}: {e}", v.file);
+            }
+        }
+    }
+    if let Some(p) = &planned.channel_picture {
+        println!("channel picture: {p}");
+        if !dry_run {
+            shelf.channel_picture(&c, &at(p), After::Keep).map_err(|e| e.to_string())?;
+        }
+    }
+    for l in refused.iter().chain(&planned.left) {
+        println!("not used   {}: {}", l.file, l.why);
+    }
+    Ok(ok)
 }
 
 fn jellyfin(opts: &Options, sync: bool) -> Result<bool, String> {
@@ -629,13 +718,13 @@ fn run_queue(opts: &Options) -> Result<bool, String> {
 
 /// Refreshes the given videos, or every video the schedule says is due. Shares the download runner's lock:
 /// one yt-dlp at a time per library.
-fn refresh(opts: &Options, ids: &[VideoId]) -> Result<bool, String> {
+fn refresh(opts: &Options, ids: &[YtVideoId]) -> Result<bool, String> {
     let _lock = RunLock::acquire(&opts.lib().run_lock()).map_err(|e| e.to_string())?;
     let store = open_store(opts)?;
     let config = runner_config(opts)?;
     // Nothing named: what the schedule says is due, then the channels and playlists (as the server does).
     let scheduled = ids.is_empty();
-    let due: Vec<(VideoId, Reason)> = if scheduled {
+    let due: Vec<(YtVideoId, Reason)> = if scheduled {
         let due = tubekeep_jobs::due(&store.refresh_candidates().map_err(|e| e.to_string())?, tubekeep_jobs::unix_now(), &config.refresh);
         for (id, why) in &due {
             let why = match why {
@@ -896,11 +985,11 @@ fn delete(opts: &Options, ids: &[VideoId], ignore: bool) -> Result<bool, String>
             continue;
         };
         let removed = lib.delete_video(&d.channel_dir, &d.stem).map_err(|e| format!("{id}: {e} (the index is unchanged)"))?;
-        let item = ignore.then(|| QueueItem {
+        let item = id.youtube().filter(|_| ignore).map(|yt| QueueItem {
             state: QueueState::Ignored,
             title: d.row.title.clone(),
             channel_name: d.row.channel_name.clone(),
-            ..QueueItem::pending(id.clone(), d.row.keep, false, now_rfc3339(), None)
+            ..QueueItem::pending(yt, d.row.keep, false, now_rfc3339(), None)
         });
         store.video_delete(id, item.as_ref()).map_err(|e| e.to_string())?;
         eprintln!("[deleted] {id} {:?}: {} files{}", d.row.title, removed.len(), if ignore { ", ignored from now on" } else { "" });
@@ -917,7 +1006,7 @@ fn export_state(store: &Store, opts: &Options) {
     }
 }
 
-fn retry(opts: &Options, ids: &[VideoId]) -> Result<bool, String> {
+fn retry(opts: &Options, ids: &[YtVideoId]) -> Result<bool, String> {
     let store = open_store(opts)?;
     let mut all_ok = true;
     for id in ids {
@@ -1315,6 +1404,11 @@ mod tests {
             Command::Add { priority: true, run: false, .. }
         ));
         assert!(matches!(parse_args(args("run")).expect("ok").0, Command::Run));
+        let (c, _) = parse_args(args("add-files /films/Rosa --channel Lakes --dry-run")).expect("ok");
+        assert!(
+            matches!(c, Command::AddFiles { ref folder, channel: Some(ref n), dry_run: true } if folder.ends_with("Rosa") && n == "Lakes")
+        );
+        assert!(parse_args(args("add-files")).is_err());
         assert!(matches!(parse_args(args("config")).expect("ok").0, Command::Config(ConfigCmd::Show)));
         assert!(
             matches!(parse_args(args("config set downloads.comments.max 3000")).expect("ok").0, Command::Config(ConfigCmd::Set { ref key, ref value }) if key == "downloads.comments.max" && value == "3000")

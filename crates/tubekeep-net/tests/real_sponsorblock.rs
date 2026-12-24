@@ -3,7 +3,7 @@
 #[test]
 fn parses_a_real_bucket() {
     let body = include_str!("fixtures/sb-bucket-5f6b.json");
-    let id: tubekeep_core::VideoId = "NrWK2j0n_cw".parse().expect("id");
+    let id: tubekeep_core::YtVideoId = "NrWK2j0n_cw".parse().expect("id");
     let segs = tubekeep_net::parse_sponsorblock(&id, body).expect("real answer parses");
     assert!(!segs.is_empty());
     assert!(segs.windows(2).all(|w| w[0].start_s <= w[1].start_s), "sorted");

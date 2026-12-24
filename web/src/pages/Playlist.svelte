@@ -5,6 +5,7 @@
   import { go } from "../lib/router.svelte.js";
   import Head from "../lib/Head.svelte";
   import { ask, sure } from "../lib/dialogs.svelte.js";
+  import { isOwn } from "../lib/own.js";
   import Icon from "../lib/Icon.svelte";
   import VideoCard from "../lib/VideoCard.svelte";
   import { count } from "../lib/format.js";
@@ -88,7 +89,7 @@
         {#if e.card}
           <VideoCard v={e.card} compact href={href(e.id)} />
         {:else}
-          <div class="absent">{e.title || e.id}{e.channel_name ? ` · ${e.channel_name}` : ""}: not archived · <a class="tk-link" href={`https://www.youtube.com/watch?v=${e.id}`} target="_blank" rel="noreferrer">YouTube</a></div>
+          <div class="absent">{e.title || e.id}{e.channel_name ? ` · ${e.channel_name}` : ""}{#if isOwn(e.id)}: no longer in the library{:else}: not archived · <a class="tk-link" href={`https://www.youtube.com/watch?v=${e.id}`} target="_blank" rel="noreferrer">YouTube</a>{/if}</div>
         {/if}
         {#if p.mine}
           <div class="tools">

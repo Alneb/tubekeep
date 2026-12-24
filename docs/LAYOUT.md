@@ -19,14 +19,20 @@ Channel Name [UC…]/
   2024-05-03 Title [videoId].history.jsonl       what changed on YouTube since
   2024-05-03 Title [videoId].tubekeep.json       when it was added, and similar
   tvshow.nfo, poster.jpg, banner.jpg             the channel
+Add videos here/                                 your own videos go in here (MANUAL.md)
 .tubekeep/
   index.db                                       the index
   settings.json, playlists/, state/, backups/
+  uploads/                                       own videos still being uploaded
 ```
 
+- A video of your own ([MANUAL.md](MANUAL.md)) looks the same, with an id tubekeep made: `own-` and 16
+  hexadecimal digits, its channel `ownc-` and 16. Its `info.json` is written by tubekeep and says
+  `"_tubekeep_source": "own"`.
 - `.zst` files are compressed with [zstd](https://facebook.github.io/zstd/): `zstdcat FILE.zst`.
 - Automatic captions have `.auto` after the language (`.en.auto.srt`).
-- Files are **never renamed** after the download, so links and other programs keep working. A new
+- Files are **never renamed** after the download (moving an own video to another channel moves its files
+  to that folder), so links and other programs keep working. A new
   title shows in tubekeep and in the `.nfo`.
 - You can add files of your own beside a video. tubekeep recognises its own by the `[id]` and leaves
   the rest alone. Deleting a video deletes the files that start with its name.

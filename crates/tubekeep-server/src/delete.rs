@@ -34,7 +34,7 @@ pub async fn video_delete(
     Query(how): Query<How>,
 ) -> Result<Json<Deleted>, ApiError> {
     let id = crate::api::parse_video(&id)?;
-    if app.worker.status().current.is_some_and(|c| c.id == id) {
+    if app.worker.status().current.is_some_and(|c| *c.id == id) {
         return Err(ApiError::conflict("the runner is working on this video right now; stop it or wait, then delete"));
     }
     let i = id.clone();
@@ -49,12 +49,14 @@ pub async fn video_delete(
             ApiError::internal(format!("deleting the files stopped (the index is unchanged; a rescan shows what is left): {e}"))
         })?;
 
-    let ignore = how.ignore.then(|| QueueItem {
+    // Nothing could download an own video again, so there is nothing to ignore.
+    let ignore = id.youtube().filter(|_| how.ignore).map(|yt| QueueItem {
         state: QueueState::Ignored,
         title: detail.row.title.clone(),
         channel_name: detail.row.channel_name.clone(),
-        ..QueueItem::pending(id.clone(), detail.row.keep, false, now_rfc3339(), Some(me.name.clone()))
+        ..QueueItem::pending(yt, detail.row.keep, false, now_rfc3339(), Some(me.name.clone()))
     });
+    let ignored = ignore.is_some();
     let (i, state_file) = (id.clone(), app.library.state_file());
     let warning = app
         .db(move |s| {
@@ -63,6 +65,6 @@ pub async fn video_delete(
             Ok(s.write_state_file(&state_file, &now_rfc3339()).err().map(|e| format!("state export: {e}")))
         })
         .await?;
-    eprintln!("[serve] {} deleted {id} ({} files){}", me.name, removed_files.len(), if how.ignore { ", ignored" } else { "" });
-    Ok(Json(Deleted { removed_files, ignored: how.ignore, warning }))
+    eprintln!("[serve] {} deleted {id} ({} files){}", me.name, removed_files.len(), if ignored { ", ignored" } else { "" });
+    Ok(Json(Deleted { removed_files, ignored, warning }))
 }

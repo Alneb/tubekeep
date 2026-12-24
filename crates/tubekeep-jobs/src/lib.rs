@@ -16,7 +16,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tubekeep_core::watch::QueueState;
-use tubekeep_core::{Availability, DownloadSettings, VideoId};
+use tubekeep_core::{Availability, DownloadSettings, VideoId, YtVideoId};
 use tubekeep_files::{Entry, FilesError, Library, UserState, now_rfc3339};
 use tubekeep_net::{NetError, Segment, Votes};
 use tubekeep_store::{QueueItem, Store, StoreError, StoredVotes};
@@ -40,7 +40,7 @@ mod tests;
 /// queue logic is tested without YouTube.
 pub trait Sources {
     /// The metadata before a download; with `comments`, the comments too (the download then reads them from it).
-    fn probe(&self, id: &VideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError>;
+    fn probe(&self, id: &YtVideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError>;
     fn download(
         &self,
         plan: &DownloadPlan,
@@ -50,15 +50,15 @@ pub trait Sources {
     ) -> Result<(), YtError>;
     /// Only the plan's subtitle tracks, into `work` (a refresh filling gaps).
     fn subtitles(&self, plan: &DownloadPlan, work: &Path) -> Result<(), YtError>;
-    fn sponsorblock(&self, id: &VideoId) -> Result<Vec<Segment>, NetError>;
-    fn votes(&self, id: &VideoId) -> Result<Option<Votes>, NetError>;
+    fn sponsorblock(&self, id: &YtVideoId) -> Result<Vec<Segment>, NetError>;
+    fn votes(&self, id: &YtVideoId) -> Result<Option<Votes>, NetError>;
     /// Metadata only, for a refresh (no format may fail it); with `comments`, also a comment pass (the JSON
     /// then carries a `comments` array).
-    fn metadata(&self, id: &VideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError>;
+    fn metadata(&self, id: &YtVideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError>;
     /// The image at a thumbnail URL; `None` when the server has none.
     fn thumbnail(&self, url: &str) -> Result<Option<Vec<u8>>, NetError>;
     /// Title and channel from YouTube's oEmbed (a name for a queued video before its probe). Fakes need not.
-    fn oembed(&self, _id: &VideoId) -> Result<Option<(String, String)>, NetError> {
+    fn oembed(&self, _id: &YtVideoId) -> Result<Option<(String, String)>, NetError> {
         Ok(None)
     }
     /// A flat listing of a channel tab or a playlist, the first `cap` entries (`None`: all).
@@ -71,7 +71,7 @@ pub struct Live {
 }
 
 impl Sources for Live {
-    fn probe(&self, id: &VideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
+    fn probe(&self, id: &YtVideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
         self.ytdlp.probe_for_download(id, comments)
     }
     fn download(
@@ -86,19 +86,19 @@ impl Sources for Live {
     fn subtitles(&self, plan: &DownloadPlan, work: &Path) -> Result<(), YtError> {
         self.ytdlp.fetch_subtitles(plan, work)
     }
-    fn sponsorblock(&self, id: &VideoId) -> Result<Vec<Segment>, NetError> {
+    fn sponsorblock(&self, id: &YtVideoId) -> Result<Vec<Segment>, NetError> {
         tubekeep_net::fetch_sponsorblock(id)
     }
-    fn votes(&self, id: &VideoId) -> Result<Option<Votes>, NetError> {
+    fn votes(&self, id: &YtVideoId) -> Result<Option<Votes>, NetError> {
         tubekeep_net::fetch_ryd(id)
     }
-    fn metadata(&self, id: &VideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
+    fn metadata(&self, id: &YtVideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
         self.ytdlp.probe_metadata(id, comments)
     }
     fn thumbnail(&self, url: &str) -> Result<Option<Vec<u8>>, NetError> {
         tubekeep_net::fetch_thumbnail(url)
     }
-    fn oembed(&self, id: &VideoId) -> Result<Option<(String, String)>, NetError> {
+    fn oembed(&self, id: &YtVideoId) -> Result<Option<(String, String)>, NetError> {
         tubekeep_net::fetch_oembed(id)
     }
     fn list(&self, url: &str, cap: Option<u32>) -> Result<Listing, YtError> {
@@ -190,23 +190,23 @@ pub enum Event {
         pending: usize,
     },
     ItemStarted {
-        id: VideoId,
+        id: YtVideoId,
         title: String,
     },
     /// The metadata arrived: the title and channel (a video queued by id alone had neither).
     Described {
-        id: VideoId,
+        id: YtVideoId,
         title: String,
         channel: String,
     },
     Stage {
-        id: VideoId,
+        id: YtVideoId,
         stage: Stage,
         detail: String,
     },
     /// At most a few per second (throttled here, so no consumer has to).
     Progress {
-        id: VideoId,
+        id: YtVideoId,
         fraction: Option<f64>,
         downloaded_bytes: u64,
         total_bytes: Option<u64>,
@@ -219,22 +219,22 @@ pub enum Event {
     },
     /// Something non-fatal worth reading (a subtitle that would not convert, SponsorBlock unreachable…).
     Note {
-        id: VideoId,
+        id: YtVideoId,
         text: String,
     },
     ItemDone {
-        id: VideoId,
+        id: YtVideoId,
         path: String,
     },
     /// Held back after a transient error; the run goes on with other videos.
     ItemWaiting {
-        id: VideoId,
+        id: YtVideoId,
         until: i64,
         error: String,
     },
     /// Failed for good until a human retries (gone from YouTube, needs cookies, out of attempts).
     ItemFailed {
-        id: VideoId,
+        id: YtVideoId,
         error: String,
     },
     /// The pause between two videos.
@@ -243,24 +243,24 @@ pub enum Event {
     },
     /// A wait inside the current video: yt-dlp's spacing between subtitle files, or YouTube asking it to wait.
     Wait {
-        id: VideoId,
+        id: YtVideoId,
         seconds: f64,
         why: String,
     },
     /// A refresh got its answer and wrote it; `changed` names the fields (empty: nothing new).
     Refreshed {
-        id: VideoId,
+        id: YtVideoId,
         changed: Vec<String>,
     },
     /// YouTube said the video is gone; it is looked at again after `recheck_after` before that is believed.
     Suspect {
-        id: VideoId,
+        id: YtVideoId,
         availability: Availability,
         recheck_after: i64,
     },
     /// A refresh could not get an answer this time; nothing was written and the video stays due.
     Skipped {
-        id: VideoId,
+        id: YtVideoId,
         error: String,
     },
     /// A subscription scan begins.
@@ -437,7 +437,7 @@ pub fn prune_work(store: &Store, work_root: &std::path::Path) -> Result<Vec<Stri
     for d in dirs.flatten() {
         let name = d.file_name().to_string_lossy().into_owned();
         // Only the downloader's own folders (named by video id): `ta-<id>` belongs to an import that may be running.
-        if name.parse::<VideoId>().is_err() || waiting.contains(&name) || !d.file_type().is_ok_and(|t| t.is_dir()) {
+        if name.parse::<YtVideoId>().is_err() || waiting.contains(&name) || !d.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
         if let Err(e) = std::fs::remove_dir_all(d.path()) {
@@ -560,7 +560,7 @@ fn one(
     if let (Some(height), Some((dir, stem))) = (item.replace_height, &replacing) {
         return replace_one(store, library, sources, config, stop, item, &probe, height, (dir.as_str(), stem.as_str()), emit);
     }
-    let mut plan = DownloadPlan::new(info, config.settings.clone());
+    let mut plan = DownloadPlan::new(id, info, config.settings.clone());
     if let Some(path) = adopt(store, library, config, item, info, &plan, emit)? {
         return Ok(Ok(path));
     }
@@ -650,9 +650,10 @@ fn one(
     }
     // The channel's pictures, once: one listing (first entry only) names them. Never fails the download.
     if let Some(dir) = first_of_channel.filter(|d| !library.has_channel_art(d, tubekeep_files::ChannelArt::Poster))
-        && art_tried.insert(info.channel_id.to_string())
+        && let Some(channel) = info.channel_id.youtube()
+        && art_tried.insert(channel.to_string())
     {
-        let listing = sources.list(&format!("{}/videos", tubekeep_ytdlp::channel_url(&info.channel_id)), Some(1));
+        let listing = sources.list(&format!("{}/videos", tubekeep_ytdlp::channel_url(&channel)), Some(1));
         *last_asked = Some(std::time::Instant::now());
         match listing {
             Ok(listing) => {
@@ -745,7 +746,7 @@ fn bundle(
     segments: Option<&Result<Vec<Segment>, NetError>>,
     plan: &DownloadPlan,
     stop: &Stop,
-    id: &VideoId,
+    id: &YtVideoId,
     emit: &mut dyn FnMut(Event),
 ) -> Option<Entry> {
     use tubekeep_files::chapters;
@@ -819,7 +820,7 @@ fn bundle(
 }
 
 /// The subtitles put inside a file yt-dlp made (MP4: tubekeep's one pass is for MKV). A note on failure only.
-fn embed_subtitles(library: &Library, entry: &Entry, id: &VideoId, emit: &mut dyn FnMut(Event)) {
+fn embed_subtitles(library: &Library, entry: &Entry, id: &YtVideoId, emit: &mut dyn FnMut(Event)) {
     emit(Event::Stage {
         id: id.clone(),
         stage: Stage::Files,
@@ -832,7 +833,7 @@ fn embed_subtitles(library: &Library, entry: &Entry, id: &VideoId, emit: &mut dy
 }
 
 /// Whether [`comments_for`] would ask YouTube for this video (filed, without comments, comments wanted).
-pub fn comments_wanted(store: &Store, library: &Library, config: &Config, id: &VideoId) -> bool {
+pub fn comments_wanted(store: &Store, library: &Library, config: &Config, id: &YtVideoId) -> bool {
     config.settings.comments.max > 0
         && matches!(store.location(id), Ok(Some((dir, stem))) if library.read_one(&dir, &stem).is_ok_and(|(e, _)| !e.has_comments))
 }
@@ -845,7 +846,7 @@ pub fn comments_for(
     library: &Library,
     sources: &dyn Sources,
     config: &Config,
-    id: &VideoId,
+    id: &YtVideoId,
     emit: &mut dyn FnMut(Event),
 ) -> Result<Option<RunEnd>, JobError> {
     let s = &config.settings;
@@ -898,7 +899,7 @@ fn fetch_media(
     plan: &mut DownloadPlan,
     work: &std::path::Path,
     stop: &Stop,
-    id: &VideoId,
+    id: &YtVideoId,
     emit: &mut dyn FnMut(Event),
 ) -> Result<(), YtError> {
     let mut skipped = None;
@@ -977,7 +978,7 @@ fn replace_one(
         Err(e) => return Ok(Err((files_verdict(&e), e.to_string()))),
     };
     let before = entry.media_rel_path().and_then(|rel| media_info(store, &library.root, id, &rel).ok());
-    let mut plan = DownloadPlan::new(&probe.info, config.settings.clone()).capped_at(height);
+    let mut plan = DownloadPlan::new(id, &probe.info, config.settings.clone()).capped_at(height);
     plan.manual_langs.clear();
     plan.auto_langs.clear();
     plan.translated_langs.clear();
@@ -1059,7 +1060,7 @@ pub fn reconcile_missing(
     progress: &dyn Fn(usize, usize),
 ) -> Result<(usize, usize), JobError> {
     let candidates = store.refresh_candidates()?;
-    let ids: Vec<(VideoId, tubekeep_store::Lane)> = candidates
+    let ids: Vec<(YtVideoId, tubekeep_store::Lane)> = candidates
         .into_iter()
         .map(|c| {
             let added = c.added_at.parse::<jiff::Timestamp>().map(|t| t.as_second()).unwrap_or(0);
@@ -1072,7 +1073,7 @@ pub fn reconcile_missing(
         if let Some((dir, stem)) = store.location(id)?
             && let Ok((entry, _)) = library.read_one(&dir, &stem)
         {
-            let wanted = DownloadPlan::new(&entry.info, settings.clone()).wanted_tracks();
+            let wanted = DownloadPlan::new(id, &entry.info, settings.clone()).wanted_tracks();
             let m = record_missing(store, &entry, &wanted, &settings.comments, tubekeep_store::Turn::Keep, *lane)?;
             gaps += usize::from(!m.is_empty());
             read += 1;
@@ -1216,7 +1217,9 @@ pub fn community(
     entry: &Entry,
     asked: Option<Result<Vec<Segment>, NetError>>,
 ) -> Result<Vec<String>, JobError> {
-    let id = &entry.info.id;
+    // Nobody there knows the user's own videos.
+    let Some(id) = entry.info.id.youtube() else { return Ok(Vec::new()) };
+    let id = &id;
     let now = now_rfc3339();
     let mut notes = Vec::new();
     let segments = match asked.unwrap_or_else(|| sources.sponsorblock(id)) {

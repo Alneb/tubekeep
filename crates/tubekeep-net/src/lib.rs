@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
-use tubekeep_core::VideoId;
+use tubekeep_core::YtVideoId;
 use tubekeep_core::watch::SbCategory;
 
 const SB_API: &str = "https://sponsor.ajay.app/api";
@@ -41,14 +41,14 @@ pub struct Segment {
 }
 
 /// The first 4 hex characters of `sha256(video id)` — what the privacy API is asked for.
-pub fn sb_hash_prefix(id: &VideoId) -> String {
+pub fn sb_hash_prefix(id: &YtVideoId) -> String {
     let digest = Sha256::digest(id.as_str().as_bytes());
     digest.iter().take(2).map(|b| format!("{b:02x}")).collect()
 }
 
 /// Picks `id`'s segments out of a hash-prefix answer (`[{videoID, segments: [...]}, …]`). Categories tubekeep
 /// does not know are dropped (SponsorBlock adds some now and then); malformed entries are an error, not silence.
-pub fn parse_sponsorblock(id: &VideoId, body: &str) -> Result<Vec<Segment>, NetError> {
+pub fn parse_sponsorblock(id: &YtVideoId, body: &str) -> Result<Vec<Segment>, NetError> {
     let err = |m: String| NetError::Parse { service: "SponsorBlock", message: m };
     let all: Vec<Value> = serde_json::from_str(body).map_err(|e| err(e.to_string()))?;
     let Some(mine) = all.iter().find(|v| v.get("videoID").and_then(Value::as_str) == Some(id.as_str())) else {
@@ -76,7 +76,7 @@ pub fn parse_sponsorblock(id: &VideoId, body: &str) -> Result<Vec<Segment>, NetE
 }
 
 /// Fetches all categories' segments for `id`. "No segments" (HTTP 404) is an empty list, not an error.
-pub fn fetch_sponsorblock(id: &VideoId) -> Result<Vec<Segment>, NetError> {
+pub fn fetch_sponsorblock(id: &YtVideoId) -> Result<Vec<Segment>, NetError> {
     // `categories=["sponsor",…]`, percent-encoded: `[` `]` `"` are not valid raw in a URL query.
     let cats: Vec<String> = SbCategory::ALL.iter().map(|c| format!("%22{}%22", c.api_name())).collect();
     let url = format!("{SB_API}/skipSegments/{}?categories=%5B{}%5D", sb_hash_prefix(id), cats.join(","));
@@ -105,7 +105,7 @@ pub fn parse_ryd(body: &str) -> Result<Votes, NetError> {
     })
 }
 
-pub fn fetch_ryd(id: &VideoId) -> Result<Option<Votes>, NetError> {
+pub fn fetch_ryd(id: &YtVideoId) -> Result<Option<Votes>, NetError> {
     match get(&format!("{RYD_API}/votes?videoId={id}"), "RYD")? {
         None => Ok(None),
         Some(body) => parse_ryd(&body).map(Some),
@@ -115,7 +115,7 @@ pub fn fetch_ryd(id: &VideoId) -> Result<Option<Votes>, NetError> {
 /// Title and channel name from YouTube's oEmbed endpoint: one small public request, outside the player and its
 /// bot check, so a video added to the queue has a name before its probe. `Ok(None)`: YouTube has no such video
 /// (or it is private).
-pub fn fetch_oembed(id: &VideoId) -> Result<Option<(String, String)>, NetError> {
+pub fn fetch_oembed(id: &YtVideoId) -> Result<Option<(String, String)>, NetError> {
     let url = format!("https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D{id}");
     match get(&url, "oEmbed")? {
         None => Ok(None),
@@ -179,7 +179,7 @@ mod tests {
         assert!(parse_oembed("{}").is_err());
     }
 
-    fn id() -> VideoId {
+    fn id() -> YtVideoId {
         "dQw4w9WgXcQ".parse().expect("id")
     }
 

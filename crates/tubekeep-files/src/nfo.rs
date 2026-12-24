@@ -5,7 +5,13 @@
 //! Written by hand rather than through an XML library: the shape is tiny and fixed, and every
 //! text value goes through [`esc`].
 
+use tubekeep_core::ChannelId;
 use tubekeep_ytdlp::VideoInfo;
+
+/// Whose id a `<uniqueid>` holds: an own video must not send a media server's plugins to YouTube.
+fn id_kind(own: bool) -> &'static str {
+    if own { "tubekeep" } else { "youtube" }
+}
 
 /// XML text escaping, plus removal of characters XML 1.0 forbids (control characters other than tab/LF/CR).
 pub fn esc(s: &str) -> String {
@@ -46,18 +52,19 @@ pub fn episode(info: &VideoInfo) -> String {
     for t in &info.tags {
         tag("tag", t);
     }
-    x.push_str(&format!("  <uniqueid type=\"youtube\" default=\"true\">{}</uniqueid>\n</episodedetails>\n", info.id));
+    x.push_str(&format!("  <uniqueid type=\"{}\" default=\"true\">{}</uniqueid>\n</episodedetails>\n", id_kind(info.id.is_own()), info.id));
     x
 }
 
 /// The show `.nfo` for a channel folder. `description` comes from a channel probe when one was made.
-pub fn show(name: &str, channel_id: &str, description: &str) -> String {
+pub fn show(name: &str, channel_id: &ChannelId, description: &str) -> String {
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<tvshow>\n  <title>{}</title>\n  <plot>{}</plot>\n  <studio>{}</studio>\n  <uniqueid type=\"youtube\" default=\"true\">{}</uniqueid>\n</tvshow>\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<tvshow>\n  <title>{}</title>\n  <plot>{}</plot>\n  <studio>{}</studio>\n  <uniqueid type=\"{}\" default=\"true\">{}</uniqueid>\n</tvshow>\n",
         esc(name),
         esc(description),
         esc(name),
-        esc(channel_id)
+        id_kind(channel_id.is_own()),
+        channel_id
     )
 }
 

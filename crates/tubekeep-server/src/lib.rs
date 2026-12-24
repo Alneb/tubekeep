@@ -30,6 +30,7 @@ pub mod jellyfin;
 pub mod login;
 mod media;
 mod notify;
+mod own;
 mod playlists;
 pub mod pot;
 mod schedule;
@@ -78,6 +79,8 @@ pub struct App {
     db_path: PathBuf,
     /// The transcript index's thread (`full:` search).
     upkeep: Arc<upkeep::Upkeep>,
+    /// Uploads and the "Add videos here" folder.
+    own: own::Own,
     /// yt-dlp asks a browser for PO tokens through this ([`pot`]).
     pot: Option<Arc<pot::Broker>>,
 }
@@ -126,6 +129,7 @@ pub fn build(cfg: &ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Res
     let worker =
         Worker::start(Library::new(&cfg.library), db.clone(), Arc::clone(&sources), Config::new(library.work_dir()), Arc::clone(&upkeep))?;
     let cookies = cfg.cookies.clone().unwrap_or_else(|| library.cookies_path());
+    let own = own::Own::new(&library);
     let app = Arc::new(App {
         stores,
         next_store: std::sync::atomic::AtomicUsize::new(0),
@@ -137,8 +141,10 @@ pub fn build(cfg: &ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Res
         cookies,
         db_path: db.clone(),
         upkeep,
+        own,
         pot: cfg.pot.clone().map(|l| Arc::new(pot::Broker::new(l))),
     });
+    own::start(&app, db.clone());
     schedule::start(Arc::downgrade(&app), Library::new(&cfg.library), db)?;
     let started = jiff::Timestamp::now().as_second().to_string();
     let router = Router::new()
@@ -151,6 +157,7 @@ pub fn build(cfg: &ServerConfig, sources: Arc<dyn Sources + Send + Sync>) -> Res
                 .merge(settings::routes())
                 .merge(subs::routes())
                 .merge(playlists::routes())
+                .merge(own::routes())
                 .merge(jellyfin::routes())
                 .merge(pot::routes())
                 .merge(share::api_routes()),

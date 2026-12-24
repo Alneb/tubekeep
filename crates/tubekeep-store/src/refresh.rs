@@ -3,7 +3,7 @@
 
 use crate::{Store, StoreError};
 use rusqlite::{OptionalExtension, params};
-use tubekeep_core::{Availability, VideoId};
+use tubekeep_core::{Availability, VideoId, YtVideoId};
 use tubekeep_files::HistoryLine;
 
 /// A first "gone" answer from YouTube, waiting for the second look that confirms it (a throttled or
@@ -18,7 +18,7 @@ pub struct Suspect {
 /// One video as the schedule sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefreshCandidate {
-    pub id: VideoId,
+    pub id: YtVideoId,
     /// `YYYY-MM-DD`, when known.
     pub upload_date: Option<String>,
     /// RFC 3339: the download, which counts as the first check.
@@ -61,7 +61,8 @@ impl Store {
         Ok((videos, channels))
     }
 
-    /// Every video in the index with what the schedule needs, in id order.
+    /// Every video YouTube knows in the index, with what the schedule needs, in id order. The user's own videos have
+    /// nobody to be asked about, so they are not here.
     pub fn refresh_candidates(&self) -> Result<Vec<RefreshCandidate>, StoreError> {
         let mut st = self.db.prepare(
             "SELECT v.id, v.upload_date, v.added_at, r.checked_at, r.suspect, r.suspect_since, v.availability, m.since, a.at, coalesce(m.slow, 0)
@@ -83,8 +84,11 @@ impl Store {
                 r.get::<_, bool>(9)?,
             ))
         })?;
-        raw.map(|row| {
+        let mut out = Vec::new();
+        for row in raw {
             let (id, upload_date, added_at, checked_at, suspect, since, availability, missing_since, asked_at, missing_slow) = row?;
+            let id: VideoId = id.parse().map_err(|_| StoreError::Corrupt { column: "videos.id", value: id })?;
+            let Some(id) = id.youtube() else { continue };
             let availability =
                 Availability::parse(&availability).ok_or(StoreError::Corrupt { column: "videos.availability", value: availability })?;
             let suspect = match (suspect, since) {
@@ -94,8 +98,8 @@ impl Store {
                 }),
                 _ => None,
             };
-            Ok(RefreshCandidate {
-                id: id.parse().map_err(|_| StoreError::Corrupt { column: "videos.id", value: id.clone() })?,
+            out.push(RefreshCandidate {
+                id,
                 upload_date,
                 added_at,
                 checked_at,
@@ -104,9 +108,9 @@ impl Store {
                 missing_since,
                 missing_slow,
                 asked_at,
-            })
-        })
-        .collect()
+            });
+        }
+        Ok(out)
     }
 
     /// A refresh got a definite answer: record the check, forget any suspicion.

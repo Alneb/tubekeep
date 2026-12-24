@@ -18,14 +18,18 @@ pub struct Cue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceFormat {
     Json3,
+    /// WebVTT, and SRT, which differs only in the comma of its times.
     Vtt,
+    /// SubStation Alpha: the words and the times, without the styling.
+    Ass,
 }
 
 impl SourceFormat {
     pub fn from_ext(ext: &str) -> Option<SourceFormat> {
         match ext {
             "json3" => Some(SourceFormat::Json3),
-            "vtt" => Some(SourceFormat::Vtt),
+            "vtt" | "srt" => Some(SourceFormat::Vtt),
+            "ass" => Some(SourceFormat::Ass),
             _ => None,
         }
     }
@@ -41,6 +45,7 @@ pub fn parse(format: SourceFormat, text: &str) -> Result<Vec<Cue>, SubError> {
     let cues = match format {
         SourceFormat::Json3 => parse_json3(text)?,
         SourceFormat::Vtt => parse_vtt(text),
+        SourceFormat::Ass => parse_ass(text),
     };
     Ok(tidy(cues))
 }
@@ -92,9 +97,32 @@ fn parse_vtt(text: &str) -> Vec<Cue> {
     cues
 }
 
-/// `HH:MM:SS.mmm` or `MM:SS.mmm` → ms.
+/// `Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\i1}Hello\Nworld`: the times are the second and third field, the
+/// words everything after the ninth comma.
+fn parse_ass(text: &str) -> Vec<Cue> {
+    let cue = |l: &str| {
+        let f: Vec<&str> = l.strip_prefix("Dialogue:")?.splitn(10, ',').collect();
+        // Hundredths of a second there.
+        let at = |i: usize| vtt_time(&format!("{}0", f.get(i)?.trim()));
+        let mut words = String::new();
+        let mut styled = false;
+        for c in f.get(9)?.replace("\\N", "\n").replace("\\n", " ").replace("\\h", " ").chars() {
+            match c {
+                '{' => styled = true,
+                '}' => styled = false,
+                c if !styled => words.push(c),
+                _ => {}
+            }
+        }
+        let words = words.trim().to_owned();
+        (!words.is_empty()).then_some(Cue { start_ms: at(1)?, end_ms: at(2)?, text: words })
+    };
+    text.lines().filter_map(cue).collect()
+}
+
+/// `HH:MM:SS.mmm` or `MM:SS.mmm` → ms (a comma in SRT).
 fn vtt_time(s: &str) -> Option<u64> {
-    let (hms, ms) = s.split_once('.')?;
+    let (hms, ms) = s.split_once(['.', ','])?;
     let ms: u64 = ms.get(..3)?.parse().ok()?;
     let parts: Vec<u64> = hms.split(':').map(|p| p.parse().ok()).collect::<Option<_>>()?;
     let secs = match parts.as_slice() {
@@ -223,6 +251,15 @@ pub fn to_vtt(cues: &[Cue]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_srt_and_ass() {
+        let want = [Cue { start_ms: 1000, end_ms: 2500, text: "Hola\nmundo".into() }];
+        let srt = "1\r\n00:00:01,000 --> 00:00:02,500\r\n<i>Hola</i>\r\nmundo\r\n\r\n";
+        assert_eq!(parse(SourceFormat::from_ext("srt").expect("known"), srt).expect("srt"), want);
+        let ass = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,{\\i1}Hola{\\i0}\\Nmundo\nDialogue: broken\n";
+        assert_eq!(parse(SourceFormat::from_ext("ass").expect("known"), ass).expect("ass"), want);
+    }
 
     #[test]
     fn json3_manual() {

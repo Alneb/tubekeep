@@ -3,9 +3,9 @@
 use crate::tests::entry;
 use crate::{Imported, QueueItem, Store, StoredVotes, Waiting};
 use tubekeep_core::watch::QueueState;
-use tubekeep_core::{Keep, VideoId};
+use tubekeep_core::{Keep, YtVideoId};
 
-fn vid(s: &str) -> VideoId {
+fn vid(s: &str) -> YtVideoId {
     s.parse().expect("id")
 }
 
@@ -262,10 +262,10 @@ fn playlists_youtube_for_all_user_ones_for_their_owner() {
     assert!(items[0].video.is_none() && items[1].video.is_some(), "the gap shows");
 
     s.playlist_create("ana", "tk-abc", "Mine", "t1").expect("create");
-    assert!(s.playlist_set_items("ana", "tk-abc", &[vid("aaaaaaaaaaa"), vid("jNQXAC9IVRw")], "t2").expect("ok"));
+    assert!(s.playlist_set_items("ana", "tk-abc", &[vid("aaaaaaaaaaa").into(), vid("jNQXAC9IVRw").into()], "t2").expect("ok"));
     assert!(!s.playlist_set_items("ben", "tk-abc", &[], "t3").expect("ok"), "not ben's");
     assert!(!s.playlist_set_items("ana", &yt.id, &[], "t3").expect("ok"), "YouTube's are read-only");
-    assert!(s.playlist_set_items("ana", "tk-abc", &[vid("bbbbbbbbbbb")], "t3").is_err(), "unknown video");
+    assert!(s.playlist_set_items("ana", "tk-abc", &[vid("bbbbbbbbbbb").into()], "t3").is_err(), "unknown video");
     assert!(s.playlist("ben", "tk-abc").expect("ok").is_none());
     let titles: Vec<_> = s.playlists("ana").expect("list").into_iter().map(|p| p.title).collect();
     assert_eq!(titles, ["Mine", "Zoo trips"], "own first");

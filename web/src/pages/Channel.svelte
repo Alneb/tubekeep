@@ -4,6 +4,8 @@
   import { session } from "../lib/session.svelte.js";
   import Icon from "../lib/Icon.svelte";
   import { go, param, route } from "../lib/router.svelte.js";
+  import { editChannel } from "../lib/edit.svelte.js";
+  import { isOwn } from "../lib/own.js";
   import Avatar from "../lib/Avatar.svelte";
   import Head from "../lib/Head.svelte";
   import Sort from "../lib/Sort.svelte";
@@ -45,7 +47,7 @@
   let subError = $state(null);
   $effect(() => {
     subscribed = null;
-    get("/subscriptions").then((r) => (subscribed = r.subscriptions.some((s) => s.id === id && s.active)), () => {});
+    if (!isOwn(id)) get("/subscriptions").then((r) => (subscribed = r.subscriptions.some((s) => s.id === id && s.active)), () => {});
   });
   async function toggle() {
     subError = null;
@@ -87,10 +89,16 @@
     <Avatar id={ch.id} name={ch.name} size={shell.phone ? 64 : 104} />
     <div class="who">
       <Head title={ch.name} />
-      <div class="tk-sub">{ch.handle ? `${ch.handle} · ` : ""}{count(ch.videos, "video")}{ch.latest ? ` · latest ${ago(ch.latest)}` : ""} · <a class="tk-link" href={`https://www.youtube.com/channel/${ch.id}`} target="_blank" rel="noreferrer">on YouTube</a></div>
+      <div class="tk-sub">{ch.handle ? `${ch.handle} · ` : ""}{count(ch.videos, "video")}{ch.latest ? ` · latest ${ago(ch.latest)}` : ""}{#if !isOwn(ch.id)} · <a class="tk-link" href={`https://www.youtube.com/channel/${ch.id}`} target="_blank" rel="noreferrer">on YouTube</a>{/if}</div>
     </div>
     <div class="acts">
-      {#if subscribed !== null && session.me?.admin}
+      {#if isOwn(ch.id)}
+        {#if session.me?.admin}
+          <a class="tk-btn" href="/add"><Icon name="plus" size={17} />Add videos</a>
+          <button class="tk-btn" onclick={() => editChannel(ch, async () => (ch = await get(`/channels/${encodeURIComponent(id)}`)))}><Icon name="edit" size={17} />Edit</button>
+          <button class="tk-btn" onclick={share} title="A public link to this channel's videos (no sign-in)"><Icon name="share" size={17} />Share</button>
+        {/if}
+      {:else if subscribed !== null && session.me?.admin}
         <button class="tk-btn" class:primary={!subscribed} class:on={subscribed} onclick={toggle}><Icon name={subscribed ? "check" : "subs"} size={17} />{subscribed ? "Subscribed" : "Subscribe"}</button>
         <button class="tk-btn" onclick={share} title="A public link to this channel's videos (no sign-in)"><Icon name="share" size={17} />Share</button>
         <button class="tk-btn" bind:this={moreButton} aria-label="More" aria-haspopup="menu" aria-expanded={!!more} onclick={(e) => (more = more ? null : { sheet: shell.phone || e.pointerType === "touch" })}><Icon name="more" size={18} /></button>

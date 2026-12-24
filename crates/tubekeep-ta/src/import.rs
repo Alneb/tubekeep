@@ -8,7 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use tubekeep_core::watch::QueueState;
-use tubekeep_core::{Availability, ChannelId, Keep, VideoId};
+use tubekeep_core::{Availability, ChannelId, Keep, VideoId, YtVideoId};
 use tubekeep_files::{FilesError, Fresh, Library, UserState, nfo};
 use tubekeep_store::{QueueItem, Store, StoredVotes};
 use tubekeep_ytdlp::VideoInfo;
@@ -227,7 +227,7 @@ fn channels(dump: &Dump, src: &Source, lib: &Library, opts: &Options, r: &mut Re
         fs::create_dir_all(&dir).map_err(io_err(&dir))?;
         let show = dir.join("tvshow.nfo");
         if !show.exists() {
-            fs::write(&show, nfo::show(name, id, s(c, "channel_description").unwrap_or(""))).map_err(io_err(&show))?;
+            fs::write(&show, nfo::show(name, &cid, s(c, "channel_description").unwrap_or(""))).map_err(io_err(&show))?;
         }
         for (from, to) in art {
             bring(&from, &to, How::Copy, false)?;
@@ -443,7 +443,7 @@ fn comments(dump: &Dump, lib: &Library, store: &Store, r: &mut Report, say: &mut
 /// TA's download queue: `pending` stays pending, `ignore` becomes ignored. Items already known are left.
 fn queue(dump: &Dump, store: &Store, opts: &Options, r: &mut Report) -> Result<(), TaError> {
     for d in &dump.downloads {
-        let Some(id) = s(d, "youtube_id").and_then(|i| i.parse::<VideoId>().ok()) else { continue };
+        let Some(id) = s(d, "youtube_id").and_then(|i| i.parse::<YtVideoId>().ok()) else { continue };
         let state = match s(d, "status") {
             Some("pending") => QueueState::Pending { priority: false },
             Some("ignore") => QueueState::Ignored,

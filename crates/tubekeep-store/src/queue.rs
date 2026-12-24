@@ -3,11 +3,11 @@
 use crate::{Store, StoreError};
 use rusqlite::{OptionalExtension, params};
 use tubekeep_core::watch::QueueState;
-use tubekeep_core::{Keep, VideoId};
+use tubekeep_core::{Keep, YtVideoId};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueueItem {
-    pub id: VideoId,
+    pub id: YtVideoId,
     pub title: String,
     pub channel_name: String,
     pub state: QueueState,
@@ -36,7 +36,7 @@ pub struct Waiting {
 
 impl QueueItem {
     /// A fresh pending item (what `add` creates). Title and channel may be empty until the first probe.
-    pub fn pending(id: VideoId, keep: Keep, priority: bool, added_at: String, added_by: Option<String>) -> QueueItem {
+    pub fn pending(id: YtVideoId, keep: Keep, priority: bool, added_at: String, added_by: Option<String>) -> QueueItem {
         QueueItem {
             id,
             title: String::new(),
@@ -123,7 +123,7 @@ impl Store {
 
     /// Sets the state. Any waiting period ends; moving an item back to pending (a human "retry") also
     /// clears its attempt count.
-    pub fn queue_set_state(&self, id: &VideoId, state: &QueueState) -> Result<(), StoreError> {
+    pub fn queue_set_state(&self, id: &YtVideoId, state: &QueueState) -> Result<(), StoreError> {
         let message = match state {
             QueueState::Failed { message } => Some(message.as_str()),
             _ => None,
@@ -138,7 +138,7 @@ impl Store {
     }
 
     /// Holds a pending item back until `until` (unix seconds) after a transient error, counting the attempt.
-    pub fn queue_wait(&self, id: &VideoId, until: i64, last_error: &str) -> Result<(), StoreError> {
+    pub fn queue_wait(&self, id: &YtVideoId, until: i64, last_error: &str) -> Result<(), StoreError> {
         self.db.execute(
             "UPDATE queue SET attempts = attempts + 1, retry_at = ?2, message = ?3 WHERE video_id = ?1",
             params![id.as_str(), until, last_error],
@@ -148,19 +148,19 @@ impl Store {
 
     /// Holds a pending item back until `until` for a reason that is not a failure (a live stream that has
     /// not ended): the attempt count is left alone.
-    pub fn queue_postpone(&self, id: &VideoId, until: i64, reason: &str) -> Result<(), StoreError> {
+    pub fn queue_postpone(&self, id: &YtVideoId, until: i64, reason: &str) -> Result<(), StoreError> {
         self.db.execute("UPDATE queue SET retry_at = ?2, message = ?3 WHERE video_id = ?1", params![id.as_str(), until, reason])?;
         Ok(())
     }
 
     /// Fills in what the first probe learned (an item added by id alone has no title yet).
-    pub fn queue_describe(&self, id: &VideoId, title: &str, channel_name: &str) -> Result<(), StoreError> {
+    pub fn queue_describe(&self, id: &YtVideoId, title: &str, channel_name: &str) -> Result<(), StoreError> {
         self.db.execute("UPDATE queue SET title = ?2, channel_name = ?3 WHERE video_id = ?1", params![id.as_str(), title, channel_name])?;
         Ok(())
     }
 
     /// Notes the subscription that queued the item (unsubscribing takes it out again).
-    pub fn queue_from(&self, id: &VideoId, subscription: &str) -> Result<(), StoreError> {
+    pub fn queue_from(&self, id: &YtVideoId, subscription: &str) -> Result<(), StoreError> {
         self.db.execute("UPDATE queue SET subscription = ?2 WHERE video_id = ?1", [id.as_str(), subscription])?;
         Ok(())
     }
@@ -170,7 +170,7 @@ impl Store {
         Ok(self.db.execute("DELETE FROM queue WHERE state = ?1", [state])?)
     }
 
-    pub fn queue_remove(&self, id: &VideoId) -> Result<(), StoreError> {
+    pub fn queue_remove(&self, id: &YtVideoId) -> Result<(), StoreError> {
         self.db.execute("DELETE FROM queue WHERE video_id = ?1", [id.as_str()])?;
         Ok(())
     }
@@ -203,7 +203,7 @@ impl Store {
         }
     }
 
-    pub fn queue_get(&self, id: &VideoId) -> Result<Option<QueueItem>, StoreError> {
+    pub fn queue_get(&self, id: &YtVideoId) -> Result<Option<QueueItem>, StoreError> {
         Ok(self.queue_where("WHERE video_id = ?1", params![id.as_str()])?.into_iter().next())
     }
 

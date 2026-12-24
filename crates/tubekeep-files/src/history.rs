@@ -168,6 +168,13 @@ const DOWNLOAD_KEYS: &[&str] = &[
     "_filename",
 ];
 
+/// Takes those keys out: metadata of a video whose file came from somewhere else says nothing about that file.
+pub fn forget_download(json: &mut Value) {
+    if let Some(o) = json.as_object_mut() {
+        o.retain(|k, _| !DOWNLOAD_KEYS.contains(&k.as_str()) && !matches!(k.as_str(), "comments" | "formats"));
+    }
+}
+
 /// `2027-01-03T12:00:00.123Z` → `20270103T120000Z` (sortable, no `:` in file names).
 pub(crate) fn stamp(at: &str) -> String {
     at.parse::<jiff::Timestamp>()
@@ -302,7 +309,14 @@ impl Library {
 
     /// Replaces the thumbnail when `bytes` differ from the stored original; the old one is renamed to
     /// `<stem><was>.thumb.<ext>`. Returns that name when it swapped.
-    fn swap_thumbnail(&self, entry: &Entry, was: &str, bytes: &[u8], ext: &str, notes: &mut Notes) -> Result<Option<String>, FilesError> {
+    pub(crate) fn swap_thumbnail(
+        &self,
+        entry: &Entry,
+        was: &str,
+        bytes: &[u8],
+        ext: &str,
+        notes: &mut Notes,
+    ) -> Result<Option<String>, FilesError> {
         let dir = self.video_dir(entry);
         let stem = &entry.stem;
         let jpg = dir.join(format!("{stem}{}", crate::names::THUMB_SUFFIX));
@@ -364,7 +378,7 @@ pub(crate) fn append_line(path: &Path, line: &HistoryLine) -> Result<(), FilesEr
     f.sync_data().map_err(io_err(path))
 }
 
-fn read_zst_json(path: &Path) -> Result<Value, FilesError> {
+pub(crate) fn read_zst_json(path: &Path) -> Result<Value, FilesError> {
     let bytes = zstd::decode_all(fs::File::open(path).map_err(io_err(path))?).map_err(io_err(path))?;
     serde_json::from_slice(&bytes).map_err(|source| FilesError::Json { path: path.to_owned(), source })
 }

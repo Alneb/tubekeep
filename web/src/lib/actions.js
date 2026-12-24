@@ -1,6 +1,7 @@
 // What one can do with a video, the same from its page and from its menu in a list.
 import { del, get, post, put } from "./api.js";
 import { copyText } from "./copy.js";
+import { isOwn } from "./own.js";
 import { ask } from "./dialogs.svelte.js";
 
 const enc = encodeURIComponent;
@@ -29,7 +30,7 @@ export async function newPlaylist(videos = []) {
 /** Asks, then deletes the video and everything kept with it; false when cancelled. */
 export async function removeVideo(v) {
   const a = await ask({
-    title: "Delete this video?", danger: true, ok: "Delete", check: "Never download it again",
+    title: "Delete this video?", danger: true, ok: "Delete", check: isOwn(v.id) ? null : "Never download it again",
     text: `“${v.title}” and everything kept with it (subtitles, comments, pictures, history) are removed from the disk. This cannot be undone.`,
   });
   if (!a) return false;

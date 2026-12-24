@@ -308,3 +308,67 @@ test("a background job's time left comes from its pace since its run began", asy
   assert.equal(etaText({ ...job, done: 400 }, now), null, "done");
   assert.equal(etaText({ ...job, done: 390 }, now), "about 3 min left at this pace");
 });
+
+// ---- own videos ----
+import { VIDEO_ID, isOwn, matching, sendFile, sendable, wishes } from "../src/lib/own.js";
+
+test("own ids are told from YouTube's", () => {
+  assert.ok(isOwn("own-0123456789abcdef") && isOwn("ownc-0123456789abcdef"));
+  for (const id of ["dQw4w9WgXcQ", "own-0123456", "UCuAXFkgsw1L7xaCfnd5JJOw", "", undefined]) assert.ok(!isOwn(id), String(id));
+  const watch = new RegExp(`^/watch/(${VIDEO_ID})$`);
+  assert.ok(watch.test("/watch/dQw4w9WgXcQ") && watch.test("/watch/own-0123456789abcdef"));
+  assert.ok(!watch.test("/watch/own-0123456789abcde") && !watch.test("/watch/a"));
+});
+
+/** A server that keeps what it is sent and does as `answers` says first. */
+function server(size, answers = [], had = 0) {
+  const got = new Uint8Array(size);
+  let have = had;
+  const log = [];
+  const file = { size, slice: (a, b) => ({ a, b }) };
+  const opts = {
+    piece: 4 << 20, waiting: (s) => log.push(s === null ? "on" : `wait ${s}`), moved: () => {}, stopped: () => false, sleep: async () => {},
+    put: async (offset, { a, b }) => {
+      const x = answers.shift();
+      if (x === "lost") { have = b; got.fill(1, a, b); return { status: 0 }; } // it arrived, the answer did not
+      if (x) return x;
+      if (offset !== have) return { status: 409, have };
+      got.fill(got[a] ? 2 : 1, a, b);
+      have = b;
+      return { status: 200, have };
+    },
+  };
+  return { file, opts, got, log };
+}
+test("a file arrives whole and once, whatever happens on the way", async () => {
+  const size = (10 << 20) + 7;
+  for (const answers of [[], [{ status: 413 }, { status: 413 }], ["lost"], [{ status: 0 }, { status: 502 }], [{ status: 429 }]]) {
+    const s = server(size, answers);
+    assert.equal(await sendFile(s.file, 0, s.opts), true);
+    assert.ok(s.got.every((x) => x === 1));
+  }
+  const s = server(size, [], 5 << 20);
+  await sendFile(s.file, 0, s.opts); // believed to be at the start: the server's word wins
+  assert.ok(s.got.subarray(5 << 20).every((x) => x === 1) && !s.got[0]);
+});
+test("a refusal ends the upload with the server's words, an endless disagreement too", async () => {
+  const full = server(100, [{ status: 507, error: "the disk is full" }]);
+  await assert.rejects(sendFile(full.file, 0, full.opts), /disk is full/);
+  const stuck = server(100, Array(20).fill({ status: 409, have: 0 }));
+  await assert.rejects(sendFile(stuck.file, 0, stuck.opts));
+});
+
+test("the same files are found again, also without their folder", () => {
+  const want = { name: "Rosa/lake.mp4", size: 5 };
+  const files = [{ name: "lake.mp4", size: 4 }, { name: "lake.mp4", size: 5 }, { name: "Rosa/lake.mp4", size: 5 }];
+  assert.equal(matching(files, want), files[2]);
+  assert.equal(matching(files.slice(0, 2), want), files[1]);
+  assert.equal(matching(files.slice(0, 1), want), null);
+});
+
+test("only what was typed over is sent as a wish; companions go before their video", () => {
+  const v = { file: "a.mp4", title: "A", date: "", guess: { title: "A", date: null }, notYoutube: false, picture: "a.jpg", subtitles: [{ file: "a.srt" }] };
+  assert.deepEqual(wishes([v]), {});
+  assert.deepEqual(wishes([{ ...v, title: "B ", date: "2024-01-02", notYoutube: true }]), { "a.mp4": { title: "B", date: "2024-01-02", not_youtube: true } });
+  assert.deepEqual(sendable({ videos: [v], channel_picture: "cover.jpg" }), ["cover.jpg", "a.jpg", "a.srt", "a.mp4"]);
+});

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
-use tubekeep_core::{Availability, ChannelId, CommentLimits, DownloadSettings, Dubs, VideoId, VideoKind};
+use tubekeep_core::{Availability, CommentLimits, DownloadSettings, Dubs, VideoKind, YtChannelId, YtVideoId};
 
 mod error;
 mod info;
@@ -262,7 +262,7 @@ pub struct Probe {
 /// What to fetch for one video, decided from its [`Probe`] before anything is downloaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadPlan {
-    pub video: VideoId,
+    pub video: YtVideoId,
     /// Manual subtitle languages to keep (all of them; includes `live_chat` for streams).
     pub manual_langs: Vec<String>,
     /// Automatic-caption languages to keep: the video's own language and the extra languages of the settings,
@@ -322,7 +322,7 @@ pub const AUDIO_ONLY_FORMAT: &str = "bestaudio[ext=m4a]/bestaudio/best";
 impl DownloadPlan {
     /// Chooses the subtitle tracks from what the video offers: every manual track, and automatic captions
     /// as the settings say.
-    pub fn new(info: &VideoInfo, mut settings: DownloadSettings) -> DownloadPlan {
+    pub fn new(video: &YtVideoId, info: &VideoInfo, mut settings: DownloadSettings) -> DownloadPlan {
         let long_cap = long_video_cap(info.duration_seconds, &settings);
         let settings_long_audio = settings.long_video_audio_only && is_long(info.duration_seconds, &settings);
         if let Some(cap) = long_cap {
@@ -361,7 +361,7 @@ impl DownloadPlan {
         }
         let dub_langs = pick_dubs(info, &settings);
         DownloadPlan {
-            video: info.id.clone(),
+            video: video.clone(),
             manual_langs,
             auto_langs,
             translated_langs,
@@ -815,7 +815,7 @@ fn temp_bytes(dir: &Path) -> Option<u64> {
 }
 
 /// The canonical watch URL for an id (tracking parameters never reach yt-dlp).
-pub fn watch_url(id: &VideoId) -> String {
+pub fn watch_url(id: &YtVideoId) -> String {
     format!("https://www.youtube.com/watch?v={id}")
 }
 
@@ -859,13 +859,13 @@ fn base_lang(l: &str) -> &str {
 
 impl YtDlp {
     /// Fetches the metadata of one video without downloading it.
-    pub fn probe(&self, video: &VideoId) -> Result<Probe, YtError> {
+    pub fn probe(&self, video: &YtVideoId) -> Result<Probe, YtError> {
         self.dump_json(video, &[])
     }
 
     /// The probe before a download: with `comments`, the same page load also fetches them, so the download can
     /// run from this JSON alone ([`DownloadPlan::info_json`]).
-    pub fn probe_for_download(&self, video: &VideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
+    pub fn probe_for_download(&self, video: &YtVideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
         let extra = comments.map(|c| comment_args(c.limits, c.cap, c.known)).unwrap_or_default();
         let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
         self.dump_json(video, &extra)
@@ -874,7 +874,7 @@ impl YtDlp {
     /// Like [`probe`](Self::probe), for a refresh: only the metadata matters, so a missing format (or an
     /// unsolved JS challenge, which only hides formats) must not fail it. With `comments`, the same call also
     /// fetches comments (the JSON then has a `comments` array): one page load instead of two.
-    pub fn probe_metadata(&self, video: &VideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
+    pub fn probe_metadata(&self, video: &YtVideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
         let mut extra = vec!["--ignore-no-formats-error".to_owned()];
         if let Some(c) = comments {
             extra.extend(comment_args(c.limits, c.cap, c.known));
@@ -883,14 +883,14 @@ impl YtDlp {
         self.dump_json(video, &extra)
     }
 
-    fn dump_json(&self, video: &VideoId, extra: &[&str]) -> Result<Probe, YtError> {
+    fn dump_json(&self, video: &YtVideoId, extra: &[&str]) -> Result<Probe, YtError> {
         match self.dump_json_once(video, extra) {
             Err((_, stderr)) if self.set_aside_rotated_cookies(&stderr) => self.dump_json_once(video, extra).map_err(|(e, _)| e),
             r => r.map_err(|(e, _)| e),
         }
     }
 
-    fn dump_json_once(&self, video: &VideoId, extra: &[&str]) -> Result<Probe, (YtError, String)> {
+    fn dump_json_once(&self, video: &YtVideoId, extra: &[&str]) -> Result<Probe, (YtError, String)> {
         let mut args: Vec<String> = ["-J", "--no-playlist"].iter().chain(extra).map(|s| (*s).to_owned()).collect();
         if let Some(ck) = self.cookie_file() {
             args.extend(["--cookies".to_owned(), ck.display().to_string()]);
@@ -1023,7 +1023,7 @@ pub(crate) fn failed(what: &str, stderr: &str) -> YtError {
 }
 
 /// Re-exported for callers that only hold a channel id from elsewhere.
-pub fn channel_url(id: &ChannelId) -> String {
+pub fn channel_url(id: &YtChannelId) -> String {
     format!("https://www.youtube.com/channel/{id}")
 }
 
@@ -1040,6 +1040,10 @@ pub fn kind_of(json: &Value) -> VideoKind {
 mod tests {
     use super::*;
 
+    fn plan_of(info: &VideoInfo, settings: DownloadSettings) -> DownloadPlan {
+        DownloadPlan::new(&info.id.youtube().expect("a YouTube video"), info, settings)
+    }
+
     #[test]
     fn long_videos_get_a_lower_limit_or_only_their_audio() {
         let info = VideoInfo::from_json(&info::tests::fixture()).expect("fixture"); // 19 s long
@@ -1050,18 +1054,18 @@ mod tests {
             long_video_audio_only: audio,
             ..DownloadSettings::default()
         };
-        let off = DownloadPlan::new(&info, s("vcodec:av01,acodec:opus", 0, 1080, false));
+        let off = plan_of(&info, s("vcodec:av01,acodec:opus", 0, 1080, false));
         assert_eq!((off.settings.format_sort.as_str(), off.long_cap, off.long_audio), ("vcodec:av01,acodec:opus", None, false));
-        let short = DownloadPlan::new(&info, s("", 1, 1080, true));
+        let short = plan_of(&info, s("", 1, 1080, true));
         assert_eq!((short.long_cap, short.long_audio), (None, false), "19 s is not over a minute");
         let mut long = info.clone();
         long.duration_seconds = Some(3 * 3600);
-        let p = DownloadPlan::new(&long, s("vcodec:av01,acodec:opus,res:1440", 60, 1080, false));
+        let p = plan_of(&long, s("vcodec:av01,acodec:opus,res:1440", 60, 1080, false));
         assert_eq!((p.settings.format_sort.as_str(), p.long_cap), ("vcodec:av01,acodec:opus,res:1080", Some(1080)));
         assert!(p.args(Path::new("/w"), None).join(" ").contains("-S vcodec:av01,acodec:opus,res:1080"));
-        let lower = DownloadPlan::new(&long, s("res:720", 60, 1080, false));
+        let lower = plan_of(&long, s("res:720", 60, 1080, false));
         assert_eq!((lower.settings.format_sort.as_str(), lower.long_cap), ("res:720", None), "already lower: kept");
-        let audio = DownloadPlan::new(&long, s("res:1440", 60, 1080, true));
+        let audio = plan_of(&long, s("res:1440", 60, 1080, true));
         assert_eq!((audio.long_cap, audio.long_audio, audio.settings.format_sort.as_str()), (None, true, "res:1440"));
     }
 
@@ -1077,7 +1081,7 @@ mod tests {
             Some("Finishing the file (Odd)")
         );
         assert_eq!(Progress::parse_line(r#"tkprog [{"downloaded_bytes": 1}, {}]"#).and_then(|p| p.step_text()), None);
-        let plan = DownloadPlan::new(&VideoInfo::from_json(&info::tests::fixture()).expect("f"), DownloadSettings::default());
+        let plan = plan_of(&VideoInfo::from_json(&info::tests::fixture()).expect("f"), DownloadSettings::default());
         let a = plan.args(Path::new("/w"), None);
         assert!(
             a.iter()
@@ -1195,7 +1199,7 @@ mod tests {
     #[test]
     fn plan_args() {
         let info = VideoInfo::from_json(&info::tests::fixture()).expect("fixture");
-        let plan = DownloadPlan::new(&info, DownloadSettings::default());
+        let plan = plan_of(&info, DownloadSettings::default());
         assert_eq!(plan.manual_langs, ["en", "live_chat"]);
         assert_eq!(plan.auto_langs, ["fr-orig"], "orig-language auto captions, none duplicating a manual one");
         let args = plan.args(Path::new("/w"), None);
@@ -1230,7 +1234,7 @@ mod tests {
     #[test]
     fn dubs_and_more_caption_languages() {
         let info = VideoInfo::from_json(&info::tests::fixture()).expect("fixture");
-        let plan = |s: DownloadSettings| DownloadPlan::new(&info, s);
+        let plan = |s: DownloadSettings| plan_of(&info, s);
         let off = plan(DownloadSettings::default());
         assert!(off.dub_langs.is_empty());
         let a = off.args(Path::new("/w"), None).join(" ");
@@ -1274,7 +1278,7 @@ mod tests {
         let only = DownloadSettings { subtitle_langs: vec!["de".into()], ..DownloadSettings::default() };
         assert_eq!(plan(only.clone()).manual_langs, ["en", "live_chat"], "en is the video's own language: kept");
         let foreign = VideoInfo { original_audio: None, language: None, ..info.clone() };
-        assert_eq!(DownloadPlan::new(&foreign, only).manual_langs, ["live_chat"], "a language not asked for is left out");
+        assert_eq!(plan_of(&foreign, only).manual_langs, ["live_chat"], "a language not asked for is left out");
         let subs = plan(DownloadSettings { auto_caption_langs: vec!["de".into(), "pt".into()], ..DownloadSettings::default() });
         let a = subs.args(Path::new("/w"), None).join(" ");
         assert!(

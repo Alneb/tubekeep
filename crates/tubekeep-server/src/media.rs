@@ -133,8 +133,9 @@ pub async fn thumb(
     req: Request,
 ) -> Result<Response, ApiError> {
     let id = video_id(&id)?;
+    let own = id.is_own();
     let path = thumb_file(&app, id, q.w).await?;
-    send(path, req).await.map(cached)
+    send(path, req).await.map(|r| if own { changeable(r) } else { cached(r) })
 }
 
 /// The thumbnail of `id`: the file yt-dlp wrote, or its small copy `w` pixels wide (made now if missing).
@@ -304,7 +305,7 @@ fn frame(video: &std::path::Path, second: u32, to: &std::path::Path) -> Result<(
 /// The picture of a video still in the queue: YouTube's 320-wide one, fetched by the server the first time and
 /// kept in the thumbnail cache. Only for queued ids, so this is no open proxy to YouTube's image server.
 pub async fn queue_cover(State(app): State<Arc<App>>, _: User, Path(id): Path<String>, req: Request) -> Result<Response, ApiError> {
-    let id = video_id(&id)?;
+    let id = crate::api::parse_youtube(&id)?;
     let path = app.library.thumb_cache().join("queue").join(format!("{}.jpg", id.as_str()));
     if !path.is_file() {
         let key = id.clone();
@@ -357,6 +358,13 @@ fn cached(mut r: Response) -> Response {
     r
 }
 
+/// The user may change the picture of an own video or channel at any moment: the browser asks each time (304 when it is
+/// the same).
+fn changeable(mut r: Response) -> Response {
+    r.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("private, no-cache"));
+    r
+}
+
 /// A channel's picture, as Jellyfin names it in the channel folder: `poster` (the avatar) or `banner`
 /// (fetched with the channel's first download or scan, or imported from TubeArchivist). 404 when there is none.
 pub async fn channel_art(
@@ -373,13 +381,14 @@ pub async fn channel_art(
         _ => return Err(ApiError::not_found("no such picture")),
     };
     let id: tubekeep_core::ChannelId = id.parse().map_err(|_| ApiError::not_found("no such channel"))?;
+    let keep: fn(Response) -> Response = if id.is_own() { changeable } else { cached };
     let key = id.clone();
     let dir = app.db(move |s| s.channel_dir(&key)).await?.ok_or_else(|| ApiError::not_found("no such channel"))?;
     let path = inside(&app, &format!("{dir}/{file}"))?;
     if let Some(w) = width {
         let copy = art_copy(&app.library, id.as_str(), &kind, w);
         if kind == "poster" && w == Width::Avatar && ready(&copy).await {
-            return send(copy, req).await.map(cached);
+            return send(copy, req).await.map(keep);
         }
     }
     if !path.is_file() {
@@ -394,7 +403,7 @@ pub async fn channel_art(
                 .map_err(|e| ApiError::internal(format!("picture task: {e}")))?
         }
     };
-    send(path, req).await.map(cached)
+    send(path, req).await.map(keep)
 }
 
 #[cfg(test)]

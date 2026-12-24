@@ -3,11 +3,12 @@
   // transcript), read-only: nothing is saved and no other part of the library is reachable. The server decides
   // what it may show (share.rs); this reads its JSON under the share's own path instead of /api/v1.
   import { setApiBase } from "./lib/api.js";
+  import { VIDEO_ID } from "./lib/own.js";
   import Icon from "./lib/Icon.svelte";
   import Watch from "./pages/Watch.svelte";
 
   // /s/l/<token>/v/<id>, /s/l/<token> (a link to one video: the server answered with this page), /s/v/<id>
-  const m = location.pathname.match(/^\/s\/(?:l\/([0-9a-f]{32})\/?)?(?:v\/([\w-]{11}))?\/?$/);
+  const m = location.pathname.match(new RegExp(`^/s/(?:l/([0-9a-f]{32})/?)?(?:v/(${VIDEO_ID}))?/?$`));
   const base = m?.[1] ? `/s/l/${m[1]}` : "/s";
   setApiBase(`${base}/api`);
   let id = $state(m?.[2] ?? null);

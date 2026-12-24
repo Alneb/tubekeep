@@ -15,7 +15,7 @@ cargo test --workspace
 ```
 
 `cd web && npm run dev` shows changes to the web app at once, against a running `tubekeep serve`. The
-browser tests (`npm run smoke`, `player`, `extension`) need Chromium, and say what else they need when
+browser tests (`npm run smoke`, `player`, `own`, `extension`) need Chromium, and say what else they need when
 started without arguments. No test contacts YouTube.
 
 ## Where things are
@@ -29,6 +29,7 @@ started without arguments. No test contacts YouTube.
 | `crates/tubekeep-jobs` | downloads, subscription checks, refreshes, one at a time |
 | `crates/tubekeep-ytdlp` | running yt-dlp and reading its answers |
 | `crates/tubekeep-files` | names and files of the library |
+| `crates/tubekeep-own` | taking in and editing videos that are not from YouTube ([MANUAL.md](docs/MANUAL.md)) |
 | `crates/tubekeep-store` | the index (SQLite) |
 | `crates/tubekeep-net` | SponsorBlock and Return YouTube Dislike |
 | `crates/tubekeep-jellyfin`, `crates/tubekeep-ta` | the Jellyfin sync, the TubeArchivist import |

@@ -26,7 +26,8 @@ on a computer or a phone, alone or as a household.
 - **Find**: search titles, channels and tags, and the **words said** in videos. History, playlists
   and *Continue watching*.
 - **Add**: paste links, use the [browser extension](docs/EXTENSION.md), a phone's share menu, the
-  API or the command line.
+  API or the command line. [Your own videos](docs/MANUAL.md), not from YouTube, too: drop a folder on
+  the page and it becomes a channel.
 - **Subscribe** to channels and playlists, checked on a [schedule](docs/SUBSCRIPTIONS.md).
 - **Share** single videos or channels with people [outside](docs/SHARING.md).
 - **Several people**, each with their own progress, history and lists. Its own sign-in, or your
@@ -56,6 +57,7 @@ source, HTTPS and backups are in [docs/INSTALL.md](docs/INSTALL.md).
 |---|---|
 | [Install and update](docs/INSTALL.md) | containers, source, reverse proxy, single sign-on, backups |
 | [Subscriptions and schedule](docs/SUBSCRIPTIONS.md) | new videos, notifications |
+| [Your own videos](docs/MANUAL.md) | adding files that are not from YouTube |
 | [Browser extension and phone](docs/EXTENSION.md) | adding videos from YouTube itself |
 | [Getting along with YouTube](docs/YOUTUBE.md) | what its errors mean, cookies, quality, comments |
 | [Sharing](docs/SHARING.md) | public pages and links |

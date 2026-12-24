@@ -47,6 +47,18 @@ Make one in **Settings → API tokens** or with `tubekeep token add NAME LABEL`.
 | GET | `/api/v1/pot/next[?wait=false]` | admin | a browser's long poll (~25 s): `{id, content_binding, binding_type, context, client, video_id}` to mint, or 204; asking marks the browser as standing by for 90 s |
 | POST | `/api/v1/pot/{id}` `{po_token}` or `{error}` | admin | the browser's answer (204; 404 when yt-dlp stopped waiting) |
 | POST | `/pot/mint` | yt-dlp's plugin, with the key made at start (`X-Tubekeep-Key`) | `{content_binding, …}` → `{po_token}`; 503 at once when no browser stands by (yt-dlp then goes on without) |
+| GET | `/api/v1/own` | user | your own videos on their way ([MANUAL.md](MANUAL.md)): `{folder, uploads, piece}`; `folder` (admin) is `{name, settle_s, folders: [{name, state, videos, left: [{file, why}]}]}`, `uploads` yours (admin: everyone's) `[{id, user, started_at, into, files: [{name, size, have}], videos: [{file, title, outcome}]}]`; `outcome` is null, `{state: "added" or "already", id, title}` or `{failed}` |
+| POST | `/api/v1/own/plan` `{files: [{name, size, modified}]}` | user | what the names would become, one group per top folder; keeps nothing |
+| POST | `/api/v1/own/uploads` `{into, files, wishes}` | user | starts an upload (201). `into`: `{channel: id}` or `{name}`; `wishes`: `{file: {title, date, not_youtube}}` |
+| PUT | `/api/v1/own/uploads/{id}/{n}?offset=` (body: bytes) | owner or admin | a piece (16 MiB at most) of file `n`: `{have}`; 409 with `have` when that is not where the file ends: go on there |
+| POST | `/api/v1/own/uploads/{id}/again` `{not_youtube?}` | owner or admin | tries what failed once more (202) |
+| DELETE | `/api/v1/own/uploads/{id}` | owner or admin | stops it and removes what arrived (204) |
+| POST | `/api/v1/own/folder/look` | admin | looks into "Add videos here" now (202) |
+| PATCH | `/api/v1/own/videos/{id}` `{title?, date?, description?, into?}` | admin | changes an own video (204); 400 for a YouTube one |
+| PUT | `/api/v1/own/videos/{id}/picture` (body: JPEG, PNG or WebP) | admin | its thumbnail (204) |
+| POST | `/api/v1/own/videos/{id}/frame` `{at}` | admin | the frame at that second becomes its thumbnail (204) |
+| PATCH | `/api/v1/own/channels/{id}` `{name}` | admin | an own channel's name (204) |
+| PUT | `/api/v1/own/channels/{id}/picture` (body: a picture) | admin | an own channel's picture (204) |
 | GET | `/api/v1/jellyfin` | admin | the Jellyfin sync: `{token, token_env, running, last}` (`token`: whether the API key is in the environment; the key itself is never sent); `last` is the last sync's `{at, dry_run, pairs \| error}` |
 | GET | `/api/v1/jellyfin/users` | admin | Jellyfin's user names `{users}` (502 when Jellyfin cannot be reached or is not set up) |
 | POST | `/api/v1/jellyfin/sync` `{dry_run}` | admin | syncs now and answers `{at, dry_run, pairs: [{tubekeep, jellyfin, items, matched, to_tubekeep, to_jellyfin, failed, error}]}`; a dry run changes nothing; 409 while one runs |

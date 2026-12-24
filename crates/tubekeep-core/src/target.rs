@@ -4,14 +4,14 @@
 //! Shape-based (no hardcoded host list beyond YouTube's own domains): the id is taken from the place
 //! YouTube puts it, then validated by the newtype.
 
-use crate::{ChannelId, IdError, PlaylistId, VideoId};
+use crate::{IdError, PlaylistId, YtChannelId, YtVideoId};
 
 /// The thing a URL names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    Video(VideoId),
-    Channel(ChannelId),
-    /// `@handle` — resolved to a `ChannelId` by yt-dlp later; kept as written (without the `@`).
+    Video(YtVideoId),
+    Channel(YtChannelId),
+    /// `@handle` — resolved to a [`YtChannelId`] by yt-dlp later; kept as written (without the `@`).
     Handle(String),
     Playlist(PlaylistId),
 }
@@ -26,10 +26,10 @@ pub fn parse_target(input: &str) -> Result<Target, IdError> {
     let err = || IdError::Url(s.to_owned());
 
     // Bare ids first: a video id, a channel id, a playlist id, a handle.
-    if let Ok(v) = s.parse::<VideoId>() {
+    if let Ok(v) = s.parse::<YtVideoId>() {
         return Ok(Target::Video(v));
     }
-    if let Ok(c) = s.parse::<ChannelId>() {
+    if let Ok(c) = s.parse::<YtChannelId>() {
         return Ok(Target::Channel(c));
     }
     if let Some(h) = s.strip_prefix('@') {

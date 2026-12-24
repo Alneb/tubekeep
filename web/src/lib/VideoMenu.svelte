@@ -1,6 +1,8 @@
 <script>
   import Menu from "./Menu.svelte";
   import { get } from "./api.js";
+  import { editVideo } from "./edit.svelte.js";
+  import { isOwn } from "./own.js";
   import { go } from "./router.svelte.js";
   import { session } from "./session.svelte.js";
   import { shell } from "./shell.svelte.js";
@@ -29,11 +31,12 @@
       { icon: "check", label: watched ? "Mark as not watched" : "Mark as watched", on: async () => (await setWatched(v.id, !watched), changed?.(watched ? "unwatched" : "watched", v)) },
       { icon: "channels", label: "Go to the channel", on: () => go(`/channel/${v.channel_id}`) },
       ...(v.media_url ? [{ icon: "download", label: "Download the file", href: v.media_url, download: true }] : []),
-      { icon: "external", label: "Open on YouTube", href: `https://www.youtube.com/watch?v=${v.id}`, out: true },
+      ...(isOwn(v.id) ? [] : [{ icon: "external", label: "Open on YouTube", href: `https://www.youtube.com/watch?v=${v.id}`, out: true }]),
     ];
     if (session.me?.admin) {
       const queued = !!full?.refresh.queued;
-      rows.push({ icon: "refresh", label: queued ? "Do not refresh it next" : "Check on YouTube again", on: () => setQueued(v.id, !queued) });
+      if (isOwn(v.id)) rows.push({ icon: "edit", label: "Edit details", on: () => editVideo(v, () => changed?.("edited", v)) });
+      else rows.push({ icon: "refresh", label: queued ? "Do not refresh it next" : "Check on YouTube again", on: () => setQueued(v.id, !queued) });
       rows.push({ line: true }, { icon: "trash", label: "Delete…", danger: true, on: async () => (await removeVideo(v)) && changed?.("deleted", v) });
     }
     return {

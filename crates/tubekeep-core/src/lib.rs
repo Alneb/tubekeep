@@ -1,8 +1,9 @@
 //! tubekeep's domain types. Everything else speaks in these, never in bare strings.
 //!
 //! The rule (house style, "make bugs compile errors"): an id is parsed ONCE, at the edge, into a newtype
-//! that cannot hold an invalid value. A `VideoId` in hand is always 11 characters of YouTube's alphabet,
-//! so the file layer can put it in a path and the store can use it as a key without re-checking.
+//! that cannot hold an invalid value. A `VideoId` in hand is always 11 characters of YouTube's alphabet, or an own
+//! video's `own-…` (docs/MANUAL.md), so the file layer can put it in a path and the store can use it as a key without
+//! re-checking. What asks YouTube takes a [`YtVideoId`] or a [`YtChannelId`]: an own one does not compile there.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -29,6 +30,10 @@ pub enum IdError {
     Video(String),
     #[error("not a YouTube channel id (UC + 22 characters): {0:?}")]
     Channel(String),
+    #[error("not a YouTube video: {0} is one of your own")]
+    OwnVideo(String),
+    #[error("not a YouTube channel: {0} is one of your own")]
+    OwnChannel(String),
     #[error("not a YouTube playlist id: {0:?}")]
     Playlist(String),
     #[error("not a YouTube URL or id tubekeep understands: {0:?}")]
@@ -80,18 +85,126 @@ macro_rules! id_type {
     };
 }
 
+/// An own video's id: `own-` and 16 lower-case hexadecimal digits. Never YouTube's 11 characters.
+const OWN_VIDEO: &str = "own-";
+/// An own channel's id: `ownc-` and 16 lower-case hexadecimal digits. Never YouTube's `UC…`.
+const OWN_CHANNEL: &str = "ownc-";
+
+fn is_yt_video(s: &str) -> bool {
+    s.len() == 11 && s.chars().all(is_id_char)
+}
+
+fn is_yt_channel(s: &str) -> bool {
+    s.len() == 24 && s.starts_with("UC") && s.chars().all(is_id_char)
+}
+
+fn is_own(prefix: &str, s: &str) -> bool {
+    s.strip_prefix(prefix).is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
 id_type!(
-    /// A video id: exactly 11 characters of `[A-Za-z0-9_-]`.
+    /// A video of the library: YouTube's (11 characters of `[A-Za-z0-9_-]`) or one of the user's own (`own-…`).
+    /// [`VideoId::youtube`] tells them apart.
     VideoId,
     Video,
-    |s| s.len() == 11 && s.chars().all(is_id_char)
+    |s| is_yt_video(s) || is_own(OWN_VIDEO, s)
 );
 id_type!(
-    /// A channel id: `UC` followed by 22 characters of `[A-Za-z0-9_-]`.
+    /// A channel of the library: YouTube's (`UC` and 22 characters of `[A-Za-z0-9_-]`) or an own one (`ownc-…`).
     ChannelId,
     Channel,
-    |s| s.len() == 24 && s.starts_with("UC") && s.chars().all(is_id_char)
+    |s| is_yt_channel(s) || is_own(OWN_CHANNEL, s)
 );
+
+/// A general id YouTube knows: everything that asks YouTube (or SponsorBlock, or Return YouTube Dislike) about an id
+/// takes this type. It reads as the general id wherever the library is meant (`Deref`).
+macro_rules! yt_type {
+    ($(#[$doc:meta])* $name:ident, $general:ident, $valid:expr, $bad:ident, $own:ident) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name($general);
+
+        impl $general {
+            /// The id as YouTube knows it; `None` for one of the user's own.
+            pub fn youtube(&self) -> Option<$name> {
+                let valid: fn(&str) -> bool = $valid;
+                valid(&self.0).then(|| $name(self.clone()))
+            }
+
+            /// One of the user's own, which YouTube knows nothing of.
+            pub fn is_own(&self) -> bool {
+                self.youtube().is_none()
+            }
+        }
+        impl std::ops::Deref for $name {
+            type Target = $general;
+            fn deref(&self) -> &$general {
+                &self.0
+            }
+        }
+        impl FromStr for $name {
+            type Err = IdError;
+            fn from_str(s: &str) -> Result<Self, IdError> {
+                let id: $general = s.parse().map_err(|_| IdError::$bad(s.to_owned()))?;
+                id.youtube().ok_or_else(|| IdError::$own(s.to_owned()))
+            }
+        }
+        impl TryFrom<String> for $name {
+            type Error = IdError;
+            fn try_from(s: String) -> Result<Self, IdError> {
+                s.parse()
+            }
+        }
+        impl From<$name> for String {
+            fn from(id: $name) -> String {
+                id.0.into()
+            }
+        }
+        impl From<$name> for $general {
+            fn from(id: $name) -> $general {
+                id.0
+            }
+        }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+    };
+}
+
+yt_type!(
+    /// A video YouTube knows: what may be asked about there, queued and refreshed.
+    YtVideoId,
+    VideoId,
+    is_yt_video,
+    Video,
+    OwnVideo
+);
+yt_type!(
+    /// A channel YouTube knows.
+    YtChannelId,
+    ChannelId,
+    is_yt_channel,
+    Channel,
+    OwnChannel
+);
+
+impl VideoId {
+    /// The own video id for a file's fingerprint: the same contents, the same id.
+    pub fn own(fingerprint: u64) -> VideoId {
+        VideoId(format!("{OWN_VIDEO}{fingerprint:016x}"))
+    }
+}
+
+impl ChannelId {
+    /// An own channel's id from a random number.
+    pub fn own(random: u64) -> ChannelId {
+        ChannelId(format!("{OWN_CHANNEL}{random:016x}"))
+    }
+}
+
 id_type!(
     /// A playlist id. Shape-based rather than a list of prefixes (PL, UU, OL, FL, RD, …): YouTube adds
     /// prefixes over time, so any 2-letter uppercase prefix with 10–64 id characters after it is accepted.
@@ -540,6 +653,26 @@ impl CommentSort {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_ids_and_youtubes_never_mix() {
+        let (own, yt): (VideoId, VideoId) = (VideoId::own(0xab), "dQw4w9WgXcQ".parse().expect("id"));
+        assert_eq!(own.as_str(), "own-00000000000000ab");
+        assert_eq!(own.as_str().parse::<VideoId>().expect("reads back"), own);
+        assert!(own.is_own() && own.youtube().is_none());
+        assert!(!yt.is_own() && yt.youtube().is_some());
+        assert_eq!("own-00000000000000ab".parse::<YtVideoId>().expect_err("own"), IdError::OwnVideo("own-00000000000000ab".into()));
+        for bad in ["own-00000000000000AB", "own-ab", "own-00000000000000ab/..", "own-../../../../etc"] {
+            assert!(bad.parse::<VideoId>().is_err(), "{bad}");
+        }
+        assert!("own-1234567".parse::<YtVideoId>().is_ok(), "11 characters: YouTube's, whatever they spell");
+
+        let c = ChannelId::own(1);
+        assert!(c.is_own() && c.youtube().is_none());
+        assert!(c.as_str().parse::<YtChannelId>().is_err());
+        assert!(c.as_str().parse::<VideoId>().is_err() && own.as_str().parse::<ChannelId>().is_err());
+        assert!(serde_json::from_str::<YtVideoId>("\"own-00000000000000ab\"").is_err(), "nor through JSON");
+    }
 
     #[test]
     fn comment_passes() {

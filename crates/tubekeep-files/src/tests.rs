@@ -380,7 +380,16 @@ fn an_mp4_becomes_an_mkv_with_everything_inside_and_the_chapters() {
     assert_eq!(fs::read(&mp4).expect("read"), before, "the original as it was");
     assert!(!mp4.with_extension("mkv").exists(), "no copy left behind");
     fs::remove_file(&other).expect("the other copy goes");
-    assert_eq!(lib.conform(&entry, &plan, Gentle::default(), 0, &mut |_, _| true).expect("conform"), "mkv");
+    // While it works, a media server that watches the folder must see no second video.
+    let folder = lib.root.join(&entry.channel_dir);
+    let mut seen = Vec::new();
+    let mut watch = |_, _| {
+        let names = fs::read_dir(&folder).expect("dir").map(|e| e.expect("e").file_name().to_string_lossy().into_owned());
+        seen.extend(names.filter(|n| n.contains("conform-tmp")));
+        true
+    };
+    assert_eq!(lib.conform(&entry, &plan, Gentle::default(), 0, &mut watch).expect("conform"), "mkv");
+    assert!(seen.iter().all(|n| n.starts_with('.')), "{seen:?}");
     assert!(!mp4.exists(), "the MP4 is replaced");
     let mkv = mp4.with_extension("mkv");
     let p = probe(&mkv).expect("probe");

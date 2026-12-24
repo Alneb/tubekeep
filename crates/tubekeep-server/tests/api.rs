@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
-use tubekeep_core::{Keep, VideoId};
+use tubekeep_core::{Keep, YtVideoId};
 use tubekeep_files::{Entry, SubtitleFile, UserState};
 use tubekeep_jobs::Sources;
 use tubekeep_net::{NetError, Segment, Votes};
@@ -21,22 +21,22 @@ use tubekeep_ytdlp::{CommentPass, DownloadPlan, Probe, Progress, VideoInfo, YtEr
 struct NoYtDlp;
 
 impl Sources for NoYtDlp {
-    fn probe(&self, _: &VideoId, _: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
+    fn probe(&self, _: &YtVideoId, _: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
         Err(YtError::NotInstalled("yt-dlp".into()))
     }
     fn download(&self, _: &DownloadPlan, _: &Path, _: &dyn Fn() -> bool, _: &mut dyn FnMut(Progress)) -> Result<(), YtError> {
         Err(YtError::NotInstalled("yt-dlp".into()))
     }
-    fn sponsorblock(&self, _: &VideoId) -> Result<Vec<Segment>, NetError> {
+    fn sponsorblock(&self, _: &YtVideoId) -> Result<Vec<Segment>, NetError> {
         Ok(Vec::new())
     }
-    fn votes(&self, _: &VideoId) -> Result<Option<Votes>, NetError> {
+    fn votes(&self, _: &YtVideoId) -> Result<Option<Votes>, NetError> {
         Ok(None)
     }
     fn subtitles(&self, _: &DownloadPlan, _: &std::path::Path) -> Result<(), YtError> {
         Ok(())
     }
-    fn metadata(&self, _: &VideoId, _: Option<tubekeep_ytdlp::CommentPass<'_>>) -> Result<Probe, YtError> {
+    fn metadata(&self, _: &YtVideoId, _: Option<tubekeep_ytdlp::CommentPass<'_>>) -> Result<Probe, YtError> {
         Err(YtError::NotInstalled("yt-dlp".into()))
     }
     fn thumbnail(&self, _: &str) -> Result<Option<Vec<u8>>, NetError> {
@@ -758,7 +758,8 @@ async fn subscriptions() {
     let mut list = Value::Null;
     for _ in 0..100 {
         list = w.json("GET", "/api/v1/subscriptions", "alex", None).await.1;
-        if !list["subscriptions"][0]["scanned_at"].is_null() {
+        // The first scan, which adds nothing, may be the last one noted when the backfill's video is already queued.
+        if list["subscriptions"][0]["last_added"] == 1 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1052,4 +1053,139 @@ async fn public_pages_show_only_what_the_settings_and_links_allow() {
     let (_, mut s) = w.json("GET", "/api/v1/settings", "root", None).await;
     s["sharing"]["allow"] = json!(["not an id"]);
     assert_eq!(w.json("PUT", "/api/v1/settings", "root", Some(s)).await.0, StatusCode::BAD_REQUEST);
+}
+
+const OWN: &str = "/api/v1/own";
+
+impl World {
+    /// A request with bytes for a body, as an upload's piece and a picture are sent.
+    async fn bytes(&self, uri: &str, user: &str, body: Vec<u8>) -> (StatusCode, Value) {
+        let req = Request::builder().method("PUT").uri(uri).header("remote-user", user).body(Body::from(body)).expect("request");
+        let r = self.router.clone().oneshot(req).await.expect("answer");
+        let status = r.status();
+        let b = r.into_body().collect().await.expect("body").to_bytes();
+        (status, serde_json::from_slice(&b).unwrap_or(Value::Null))
+    }
+
+    /// The disk these tests run on may have less free than the settings keep.
+    fn keep_no_space_free(&self) {
+        let lib = tubekeep_files::Library::new(self._dir.path().join("library"));
+        let mut s = lib.load_settings().expect("settings");
+        s.files.reserve_gib = 0;
+        lib.save_settings(&s).expect("save");
+    }
+
+    /// The first upload once every video of it has an outcome.
+    async fn dealt_with(&self, user: &str) -> Value {
+        for _ in 0..600 {
+            let (_, o) = self.json("GET", OWN, user, None).await;
+            let u = &o["uploads"][0];
+            if u["videos"].as_array().is_some_and(|v| v.iter().all(|v| !v["outcome"].is_null())) {
+                return u.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the upload was not taken in");
+    }
+}
+
+/// A clip of one second; `None` without ffmpeg (CI has it).
+fn clip() -> Option<Vec<u8>> {
+    if !std::process::Command::new("ffprobe").arg("-version").output().is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: ffmpeg/ffprobe not on PATH");
+        return None;
+    }
+    let dir = tempfile::tempdir().expect("tmp");
+    let to = dir.path().join("clip.mp4");
+    let done = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=d=1:s=160x90:r=5", "-c:v", "mpeg4"])
+        .arg(&to)
+        .status()
+        .expect("ffmpeg");
+    assert!(done.success());
+    Some(std::fs::read(to).expect("clip"))
+}
+
+#[tokio::test]
+async fn own_videos_are_uploaded_edited_and_kept_from_youtube() {
+    let w = world(&["alice"]);
+    w.keep_no_space_free();
+    let Some(clip) = clip() else { return };
+    let file = json!({ "name": "Rosa Delgado/The lake at dawn [40318].mp4", "size": clip.len() });
+
+    // What the names say.
+    let (s, plan) = w.json("POST", "/api/v1/own/plan", "bob", Some(json!({ "files": [file] }))).await;
+    assert_eq!(s, StatusCode::OK, "{plan}");
+    assert_eq!((&plan[0]["folder"], &plan[0]["channel"]), (&json!("Rosa Delgado"), &Value::Null));
+    assert_eq!(plan[0]["videos"][0]["title"], "The lake at dawn");
+
+    // Any user uploads; in pieces, and a piece in the wrong place is told the right one.
+    let start = json!({ "into": { "name": "Rosa Delgado" }, "files": [file], "wishes": { "Rosa Delgado/The lake at dawn [40318].mp4": { "date": "2024-05-03" } } });
+    let (s, up) = w.json("POST", "/api/v1/own/uploads", "bob", Some(start)).await;
+    assert_eq!(s, StatusCode::CREATED, "{up}");
+    let base = format!("/api/v1/own/uploads/{}", up["id"].as_str().expect("id"));
+    let half = clip.len() / 2;
+    assert_eq!(w.bytes(&format!("{base}/0?offset=0"), "bob", clip[..half].to_vec()).await, (StatusCode::OK, json!({ "have": half })));
+    let (s, b) = w.bytes(&format!("{base}/0?offset=0"), "bob", clip[..half].to_vec()).await;
+    assert_eq!((s, &b["have"]), (StatusCode::CONFLICT, &json!(half)));
+    // Somebody else's upload does not exist for a user; an administrator sees it.
+    assert_eq!(w.bytes(&format!("{base}/0?offset={half}"), "carol", vec![0]).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(w.json("GET", OWN, "carol", None).await.1["uploads"], json!([]));
+    assert_eq!(w.json("GET", OWN, "alice", None).await.1["uploads"][0]["user"], "bob");
+    assert_eq!(w.json("GET", OWN, "bob", None).await.1["folder"], Value::Null, "the library's disk is the administrators'");
+    assert_eq!(w.bytes(&format!("{base}/0?offset={half}"), "bob", clip[half..].to_vec()).await.0, StatusCode::OK);
+    let done = w.dealt_with("bob").await;
+    let outcome = &done["videos"][0]["outcome"];
+    assert_eq!(outcome["state"], "added", "{done}");
+    let id = outcome["id"].as_str().expect("id").to_owned();
+    assert!(id.starts_with("own-"));
+
+    // It is a video like the others.
+    let page = format!("/api/v1/videos/{id}");
+    let (s, v) = w.json("GET", &page, "bob", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((&v["title"], &v["upload_date"]), (&json!("The lake at dawn"), &json!("2024-05-03")));
+    let channel = v["channel_id"].as_str().expect("channel").to_owned();
+    assert_eq!(w.call("GET", &format!("/thumb/{id}"), Some("bob"), None, &[]).await.0, StatusCode::OK);
+    assert_eq!(w.call("GET", v["media_url"].as_str().expect("media"), Some("bob"), None, &[]).await.2, clip, "not a byte changed");
+
+    // Nothing sends it to YouTube.
+    let refused = |s: StatusCode| s.is_client_error();
+    assert!(refused(w.json("PUT", &format!("{page}/refresh"), "alice", Some(json!({ "queued": true }))).await.0));
+    assert!(refused(w.json("POST", "/api/v1/subscriptions", "alice", Some(json!({ "target": channel }))).await.0));
+    let (_, q) = w.json("POST", "/api/v1/queue", "alice", Some(json!({ "targets": [id] }))).await;
+    assert!(q["queued"].as_array().is_none_or(Vec::is_empty), "{q}");
+
+    // Changing it is for administrators, and for own videos only.
+    let own = format!("/api/v1/own/videos/{id}");
+    let change = json!({ "title": "The lake", "date": "2024-06-01", "description": "Cold.", "into": { "name": "Lakes" } });
+    assert_eq!(w.json("PATCH", &own, "bob", Some(change.clone())).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(w.json("PATCH", &own, "alice", Some(change)).await.0, StatusCode::NO_CONTENT);
+    let (_, v) = w.json("GET", &page, "bob", None).await;
+    assert_eq!((&v["title"], &v["upload_date"], &v["channel_name"]), (&json!("The lake"), &json!("2024-06-01"), &json!("Lakes")));
+    assert_eq!(w.json("POST", &format!("{own}/frame"), "alice", Some(json!({ "at": 0.5 }))).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(w.bytes(&format!("{own}/picture"), "alice", b"not a picture".to_vec()).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(w.json("PATCH", "/api/v1/own/videos/jNQXAC9IVRw", "alice", Some(json!({ "title": "x" }))).await.0, StatusCode::BAD_REQUEST);
+    let mine = format!("/api/v1/own/channels/{}", v["channel_id"].as_str().expect("channel"));
+    assert_eq!(w.json("PATCH", &mine, "alice", Some(json!({ "name": "Waters" }))).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(w.json("GET", &page, "bob", None).await.1["channel_name"], "Waters");
+
+    // Deleting leaves nothing that would keep it from being added again.
+    assert!(w.json("DELETE", &format!("{page}?ignore=true"), "alice", None).await.0.is_success());
+    assert_eq!(w.json("GET", &page, "alice", None).await.0, StatusCode::NOT_FOUND);
+    assert!(!w.json("GET", "/api/v1/queue", "alice", None).await.1.to_string().contains(&id));
+}
+
+#[tokio::test]
+async fn hostile_uploads_are_refused() {
+    let w = world(&["alice"]);
+    for name in ["../../etc/passwd.mp4", "/etc/x.mp4", "a/../../b.mp4", "nul\u{0}.mp4", ".tubekeep/x.mp4"] {
+        let b = json!({ "into": { "name": "X" }, "files": [{ "name": name, "size": 5 }], "wishes": {} });
+        let (s, a) = w.json("POST", "/api/v1/own/uploads", "bob", Some(b)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{name:?}: {a}");
+    }
+    w.keep_no_space_free();
+    let huge = json!({ "into": { "name": "X" }, "files": [{ "name": "a.mp4", "size": 1u64 << 60 }], "wishes": {} });
+    assert_eq!(w.json("POST", "/api/v1/own/uploads", "bob", Some(huge)).await.0, StatusCode::INSUFFICIENT_STORAGE);
+    assert!(w.json("DELETE", "/api/v1/own/uploads/..%2f..%2fx", "bob", None).await.0.is_client_error());
 }

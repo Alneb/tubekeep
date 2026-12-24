@@ -7,7 +7,7 @@
 use crate::control::{Jitter, Stop};
 use crate::refresh::slice_size;
 use crate::{Config, JobError, RunEnd, Sources, unix_now};
-use tubekeep_core::ChannelId;
+use tubekeep_core::YtChannelId;
 use tubekeep_files::{ChannelArt, Library};
 use tubekeep_store::Store;
 use tubekeep_ytdlp::{Retry, YtError};
@@ -21,7 +21,7 @@ pub struct CollectionsReport {
 }
 
 /// The `meta` key holding when a channel was last looked at (unix seconds).
-fn checked_key(id: &ChannelId) -> String {
+fn checked_key(id: &YtChannelId) -> String {
     format!("channel_checked:{id}")
 }
 
@@ -31,7 +31,7 @@ fn playlist_checked_key(id: &str) -> String {
 }
 
 enum Due {
-    Channel(ChannelId, String),
+    Channel(YtChannelId, String),
     Playlist(String),
 }
 
@@ -52,11 +52,12 @@ pub fn refresh_collections(
     let known = store.find_channels(&[], 0, usize::MAX)?;
     let total_channels = known.total;
     for c in known.items {
-        let at: i64 = store.meta_get(&checked_key(&c.id))?.and_then(|v| v.parse().ok()).unwrap_or(0);
+        let Some(id) = c.id.youtube() else { continue };
+        let at: i64 = store.meta_get(&checked_key(&id))?.and_then(|v| v.parse().ok()).unwrap_or(0);
         if now - at >= interval
-            && let Some(dir) = store.channel_dir(&c.id)?
+            && let Some(dir) = store.channel_dir(&id)?
         {
-            channels.push((at, c.id, dir));
+            channels.push((at, id, dir));
         }
     }
     channels.sort_by_key(|(at, ..)| *at);
@@ -133,7 +134,7 @@ fn channel(
     store: &Store,
     library: &Library,
     sources: &dyn Sources,
-    id: &ChannelId,
+    id: &YtChannelId,
     dir: &str,
     now: i64,
     report: &mut CollectionsReport,
@@ -141,7 +142,7 @@ fn channel(
     let listing = sources.list(&format!("{}/videos", tubekeep_ytdlp::channel_url(id)), Some(1))?;
     let mut changed = Vec::new();
     if let Some(name) = listing.channel.as_deref().filter(|n| !n.is_empty()) {
-        match library.update_channel_nfo(dir, id.as_str(), name, listing.description.as_deref().unwrap_or("")) {
+        match library.update_channel_nfo(dir, id, name, listing.description.as_deref().unwrap_or("")) {
             Ok(true) => changed.push("name and description"),
             Ok(false) => {}
             Err(e) => report.notes.push(format!("channel {dir}: tvshow.nfo: {e}")),

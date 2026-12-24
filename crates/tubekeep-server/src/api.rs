@@ -16,7 +16,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::{Stream, StreamExt};
 use tubekeep_core::query::{Query, Scope};
 use tubekeep_core::watch::QueueState;
-use tubekeep_core::{Availability, ChannelId, Keep, Target, VideoId, VideoKind, parse_target};
+use tubekeep_core::{Availability, ChannelId, Keep, Target, VideoId, VideoKind, YtVideoId, parse_target};
 use tubekeep_files::{HistoryLine, now_rfc3339};
 use tubekeep_store::{Added, ChannelRow, QueueItem, Sort, VideoFilter, VideoRow};
 
@@ -152,6 +152,11 @@ pub(crate) fn parse_video(s: &str) -> Result<VideoId, ApiError> {
     s.parse().map_err(|_| ApiError::bad_request(format!("{s:?} is not a video id")))
 }
 
+/// A video YouTube knows: the queue and the refresh take no other.
+pub(crate) fn parse_youtube(s: &str) -> Result<YtVideoId, ApiError> {
+    s.parse().map_err(|e: tubekeep_core::IdError| ApiError::bad_request(e.to_string()))
+}
+
 // ---- handlers ----
 
 async fn me(user: User) -> Json<User> {
@@ -267,7 +272,7 @@ async fn big_files(State(app): State<Arc<App>>, _: Admin, Q(q): Q<BigQuery>) -> 
 async fn big_files_queue(State(app): State<Arc<App>>, admin: Admin, Q(q): Q<BigQuery>) -> Result<Json<serde_json::Value>, ApiError> {
     let list = big_list(&app, q).await?;
     let (above, who) = (list.above, admin.0.name.clone());
-    let ids: Vec<(VideoId, String, String)> =
+    let ids: Vec<(YtVideoId, String, String)> =
         list.files.into_iter().filter(|f| !f.queued).filter_map(|f| Some((f.id.parse().ok()?, f.title, f.channel_name))).collect();
     let n = app
         .db(move |s| {
@@ -580,7 +585,7 @@ async fn refresh_queue(
     Path(id): Path<String>,
     Json(b): Json<QueueIn>,
 ) -> Result<StatusCode, ApiError> {
-    let id = parse_video(&id)?;
+    let id = parse_youtube(&id)?;
     let found = app
         .db(move |s| {
             if s.location(&id)?.is_none() {
@@ -776,7 +781,7 @@ async fn channel(State(app): State<Arc<App>>, _: User, Path(id): Path<String>) -
 
 #[derive(Serialize)]
 struct QueueOut {
-    id: VideoId,
+    id: YtVideoId,
     title: String,
     channel_name: String,
     /// `pending`, `priority`, `ignored`, `failed`.
@@ -859,7 +864,7 @@ struct Skipped {
 
 #[derive(Serialize)]
 struct AddOut {
-    queued: Vec<VideoId>,
+    queued: Vec<YtVideoId>,
     skipped: Vec<Skipped>,
     /// Why the runner was not started, when it was asked to.
     run_refused: Option<String>,
@@ -938,7 +943,7 @@ async fn queue_add(State(app): State<Arc<App>>, user: User, Json(b): Json<AddIn>
 }
 
 async fn queue_remove(State(app): State<Arc<App>>, _: Admin, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
-    let id = parse_video(&id)?;
+    let id = parse_youtube(&id)?;
     app.db(move |s| {
         s.queue_remove(&id)?;
         s.later_forget_absent(&id)
@@ -968,7 +973,7 @@ async fn queue_clear(State(app): State<Arc<App>>, _: Admin, Q(q): Q<ClearQuery>)
 
 /// Never download this one (a later scan does not queue it again).
 async fn queue_ignore(State(app): State<Arc<App>>, _: Admin, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
-    let id = parse_video(&id)?;
+    let id = parse_youtube(&id)?;
     let found = app
         .db(move |s| {
             if s.queue_get(&id)?.is_none() {
@@ -983,7 +988,7 @@ async fn queue_ignore(State(app): State<Arc<App>>, _: Admin, Path(id): Path<Stri
 
 /// A failed or ignored item goes back to pending, its attempts reset.
 async fn queue_retry(State(app): State<Arc<App>>, _: Admin, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
-    let id = parse_video(&id)?;
+    let id = parse_youtube(&id)?;
     let found = app
         .db(move |s| {
             if s.queue_get(&id)?.is_none() {
@@ -1005,7 +1010,7 @@ struct NowOut {
 /// Downloads this one item now: first in the queue (priority), any wait and attempt count cleared (a failed or
 /// ignored one too), and the runner started. A run already going takes it next.
 async fn queue_now(State(app): State<Arc<App>>, _: Admin, Path(id): Path<String>) -> Result<Json<NowOut>, ApiError> {
-    let id = parse_video(&id)?;
+    let id = parse_youtube(&id)?;
     let found = app
         .db(move |s| {
             if s.queue_get(&id)?.is_none() {
@@ -1052,7 +1057,7 @@ struct RefreshIn {
 }
 
 async fn task_refresh(State(app): State<Arc<App>>, _: Admin, body: Option<Json<RefreshIn>>) -> Result<StatusCode, ApiError> {
-    let ids = body.map(|Json(b)| b.ids).unwrap_or_default().iter().map(|s| parse_video(s)).collect::<Result<Vec<_>, _>>()?;
+    let ids = body.map(|Json(b)| b.ids).unwrap_or_default().iter().map(|s| parse_youtube(s)).collect::<Result<Vec<_>, _>>()?;
     submit(&app, Task::Refresh(ids))
 }
 

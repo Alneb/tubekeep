@@ -8,6 +8,7 @@
   import { untrack } from "svelte";
   import { del, get, put } from "./api.js";
   import { session } from "./session.svelte.js";
+  import { isOwn } from "./own.js";
   import Icon from "./Icon.svelte";
   import { tasks } from "./tasks.svelte.js";
   import VideoCard from "./VideoCard.svelte";
@@ -156,7 +157,8 @@
   });
   // Something was done to one video from its menu: shown at once, without starting the list over.
   function changed(what, v) {
-    if (what === "deleted" || (what === "later" && !v.later && path.startsWith("/later")) || (what === "unwatched" && path.startsWith("/history"))) {
+    if (what === "edited") get(`/videos/${v.id}`).then((x) => (items = items.map((i) => (i.id === x.id ? { ...i, ...x } : i))), () => {});
+    else if (what === "deleted" || (what === "later" && !v.later && path.startsWith("/later")) || (what === "unwatched" && path.startsWith("/history"))) {
       items = items.filter((x) => x.id !== v.id);
       total -= 1;
     } else if (what === "watched") mine[v.id] = { ...(mine[v.id] ?? { position_s: 0 }), watched_at: new Date().toISOString() };
@@ -200,7 +202,7 @@
       {/if}
       <select class="tk-input" bind:value={target} onchange={toPlaylist} disabled={!chosen.size || working} aria-label="Add to a playlist"><option value="">Add to playlist…</option>{#each lists as p (p.id)}<option value={p.id}>{p.title}</option>{/each}<option value="new">New playlist…</option></select>
       {#if session.me?.admin}<button class="tk-btn" disabled={!chosen.size || working} title="The next nightly refresh takes them first"
-        onclick={() => each("Queueing", (id) => put(`/videos/${id}/refresh`, { queued: true }))}><Icon name="refresh" size={16} />Refresh</button>{/if}
+        onclick={() => each("Queueing", (id) => (isOwn(id) ? null : put(`/videos/${id}/refresh`, { queued: true })))}><Icon name="refresh" size={16} />Refresh</button>{/if}
       {#if session.me?.admin}<button class="tk-btn danger" disabled={!chosen.size || working} onclick={removeAll}><Icon name="trash" size={16} />Delete</button>{/if}
       {#if working}<span class="n">{working}</span>{/if}
       <button class="tk-btn tk-done" onclick={() => ((selecting = false), (chosen = new Set()))}>Done</button>

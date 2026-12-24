@@ -197,7 +197,7 @@ pub struct BigFile {
 impl Store {
     /// Kept files whose smaller side is above `res`, bigger than `min_bytes` and at least `min_seconds` long,
     /// biggest first (from the file details; files not read yet are not among them). Videos gone from YouTube are
-    /// left out: they cannot be downloaded again, and their file is the only copy.
+    /// left out: they cannot be downloaded again, and their file is the only copy. So are the user's own videos.
     pub fn big_files(&self, res: u32, min_bytes: u64, min_seconds: u64) -> Result<Vec<BigFile>, StoreError> {
         let gone = crate::browse::gone_list();
         let mut st = self.db.prepare(&format!(
@@ -224,7 +224,9 @@ impl Store {
                 })
             },
         )?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut files = rows.collect::<Result<Vec<_>, _>>()?;
+        files.retain(|f| f.id.parse::<tubekeep_core::YtVideoId>().is_ok());
+        Ok(files)
     }
 }
 

@@ -22,20 +22,29 @@ pub mod history;
 pub mod mediainfo;
 pub mod names;
 pub mod nfo;
+mod own;
 pub mod player;
 mod replace;
 pub mod subs;
 pub use history::{Change, Changes, Fresh, HistoryLine, SegmentsChange, Span};
+pub use own::Edit;
 
-/// Media containers yt-dlp may leave (merged or single-file formats).
 /// `<id>.probe.json` in a work directory: the metadata a download was started from (left out of the library).
 pub const PROBE_JSON: &str = "probe.json";
 /// What yt-dlp writes subtitles as (`--sub-format json3/srv3/vtt/best`).
 const SUB_EXTS: &[&str] = &["json3", "srv1", "srv2", "srv3", "vtt", "ttml", "srt", "ass"];
-pub const MEDIA_EXTS: &[&str] = &["mkv", "mp4", "webm", "m4a", "mka", "opus", "mov", "ogg", "mp3", "aac", "flac", "wav"];
+/// Media containers: what yt-dlp may leave (merged or single-file formats), and what people add from elsewhere.
+pub const MEDIA_EXTS: &[&str] = &[
+    "mkv", "mp4", "webm", "m4a", "mka", "opus", "mov", "ogg", "mp3", "aac", "flac", "wav", "m4v", "avi", "wmv", "flv", "ts", "m2ts", "mpg",
+    "mpeg", "3gp", "ogv",
+];
 /// Media files that are sound only (audio-only downloads).
 pub const AUDIO_EXTS: &[&str] = &["m4a", "mka", "opus", "ogg", "mp3", "aac", "flac", "wav"];
-const THUMB_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp"];
+/// The folder in the library where people put their own videos (docs/MANUAL.md).
+pub const ADD_DIR: &str = "Add videos here";
+/// `_tubekeep_source` of a video that did not come from YouTube.
+pub const OWN_SOURCE: &str = "own";
+pub const THUMB_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum FilesError {
@@ -370,7 +379,7 @@ impl Library {
         write_atomic(&at(".nfo"), nfo::episode(info).as_bytes())?;
         let show = dir.join("tvshow.nfo");
         if !show.exists() {
-            write_atomic(&show, nfo::show(&info.channel_name, info.channel_id.as_str(), "").as_bytes())?;
+            write_atomic(&show, nfo::show(&info.channel_name, &info.channel_id, "").as_bytes())?;
         }
         write_atomic(&at(".tubekeep.json"), &serde_json::to_vec_pretty(&state).unwrap_or_default())?;
 
@@ -402,6 +411,21 @@ impl Library {
         Ok(path)
     }
 
+    /// The names of every file of one video in its channel folder: `<stem>.…` and `<stem>-…`.
+    pub(crate) fn files_of(&self, channel_dir: &str, stem: &str) -> Result<Vec<String>, FilesError> {
+        let dir = self.root.join(channel_dir);
+        let mut mine = Vec::new();
+        for e in fs::read_dir(&dir).map_err(io_err(&dir))? {
+            let name = e.map_err(io_err(&dir))?.file_name().to_string_lossy().into_owned();
+            // With a dot before it: a copy that chapters.rs was making when it was stopped.
+            if name.strip_prefix('.').unwrap_or(&name).strip_prefix(stem).is_some_and(|rest| rest.starts_with('.') || rest.starts_with('-'))
+            {
+                mine.push(name);
+            }
+        }
+        Ok(mine)
+    }
+
     /// Removes every file of one video (media, sidecars, thumbnails, history, replaced versions): the files of
     /// `channel_dir` named `<stem>.…` or `<stem>-…`. The channel folder stays. Returns the removed names,
     /// sorted. Stops at the first file it cannot remove; the ones already gone are gone (deleting is what was
@@ -409,13 +433,7 @@ impl Library {
     pub fn delete_video(&self, channel_dir: &str, stem: &str) -> Result<Vec<String>, FilesError> {
         assert!(names::video_id_of_stem(stem).is_some() && !stem.contains('/'), "not a video stem: {stem:?}");
         let dir = self.root.join(channel_dir);
-        let mut mine = Vec::new();
-        for e in fs::read_dir(&dir).map_err(io_err(&dir))? {
-            let name = e.map_err(io_err(&dir))?.file_name().to_string_lossy().into_owned();
-            if name.strip_prefix(stem).is_some_and(|rest| rest.starts_with('.') || rest.starts_with('-')) {
-                mine.push(name);
-            }
-        }
+        let mut mine = self.files_of(channel_dir, stem)?;
         // The state sidecar last: if something cannot be removed, the video is still described on disk.
         mine.sort_by_key(|n| (n.ends_with(".tubekeep.json"), n.clone()));
         for name in &mine {
@@ -448,8 +466,8 @@ impl Library {
         dirs.sort();
         for channel_dir in dirs {
             if names::channel_id_of_dir(&channel_dir).is_none() {
-                if !channel_dir.starts_with('.') {
-                    notes.push(format!("{channel_dir}/: not a channel folder (no [UC…] at the end); skipped"));
+                if !channel_dir.starts_with('.') && channel_dir != ADD_DIR {
+                    notes.push(format!("{channel_dir}/: not a channel folder (no [UC…] or [ownc-…] at the end); skipped"));
                 }
                 continue;
             }
@@ -890,7 +908,7 @@ impl Library {
     }
 
     /// The channel's `tvshow.nfo` (name and description, for Jellyfin), rewritten when they changed.
-    pub fn update_channel_nfo(&self, channel_dir: &str, channel_id: &str, name: &str, description: &str) -> Result<bool, String> {
+    pub fn update_channel_nfo(&self, channel_dir: &str, channel_id: &ChannelId, name: &str, description: &str) -> Result<bool, String> {
         let path = self.root.join(channel_dir).join("tvshow.nfo");
         let text = nfo::show(name, channel_id, description);
         if fs::read_to_string(&path).is_ok_and(|old| old == text) {

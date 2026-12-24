@@ -5,14 +5,14 @@ use super::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use tubekeep_core::watch::SbCategory;
-use tubekeep_core::{Availability, Keep};
+use tubekeep_core::{Availability, Keep, YtVideoId};
 use tubekeep_ytdlp::{CookieReason, VideoInfo};
 
 const A: &str = "aaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbb";
 const C: &str = "ccccccccccc";
 
-fn vid(s: &str) -> VideoId {
+fn vid(s: &str) -> YtVideoId {
     s.parse().expect("id")
 }
 
@@ -84,7 +84,7 @@ impl Fake {
         self.metadata.borrow_mut().entry(id.into()).or_default().push(a);
         self
     }
-    fn next_error(map: &RefCell<HashMap<String, Vec<YtError>>>, id: &VideoId) -> Option<YtError> {
+    fn next_error(map: &RefCell<HashMap<String, Vec<YtError>>>, id: &YtVideoId) -> Option<YtError> {
         let mut m = map.borrow_mut();
         let list = m.get_mut(id.as_str())?;
         (!list.is_empty()).then(|| list.remove(0))
@@ -101,7 +101,7 @@ impl Sources for Fake {
         }
     }
 
-    fn probe(&self, id: &VideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
+    fn probe(&self, id: &YtVideoId, comments: Option<CommentPass<'_>>) -> Result<Probe, YtError> {
         self.probe_caps.borrow_mut().push(comments.map(|c| c.cap));
         if let Some(e) = Fake::next_error(&self.probe_errors, id) {
             return Err(e);
@@ -175,14 +175,14 @@ impl Sources for Fake {
         Ok(())
     }
 
-    fn sponsorblock(&self, _id: &VideoId) -> Result<Vec<Segment>, NetError> {
+    fn sponsorblock(&self, _id: &YtVideoId) -> Result<Vec<Segment>, NetError> {
         if self.community_down {
             return Err(NetError::Status { service: "SponsorBlock", code: 503 });
         }
         Ok(self.segments.clone().unwrap_or_else(|| vec![seg(SbCategory::Sponsor, 1.0, 2.0, 3)]))
     }
 
-    fn votes(&self, _id: &VideoId) -> Result<Option<Votes>, NetError> {
+    fn votes(&self, _id: &YtVideoId) -> Result<Option<Votes>, NetError> {
         if self.community_down {
             return Err(NetError::Http { service: "RYD", message: "timed out".into() });
         }
@@ -200,7 +200,7 @@ impl Sources for Fake {
         Ok(())
     }
 
-    fn metadata(&self, id: &VideoId, comments: Option<tubekeep_ytdlp::CommentPass<'_>>) -> Result<Probe, YtError> {
+    fn metadata(&self, id: &YtVideoId, comments: Option<tubekeep_ytdlp::CommentPass<'_>>) -> Result<Probe, YtError> {
         self.comment_caps.borrow_mut().push(comments.map(|c| c.cap));
         let scripted = self.metadata.borrow_mut().get_mut(id.as_str()).and_then(|l| (!l.is_empty()).then(|| l.remove(0)));
         let mut json = scripted.unwrap_or_else(|| Ok(info_json(id.as_str(), "not_live")))?;
@@ -277,7 +277,7 @@ impl World {
 
     fn refresh_as(&self, fake: &Fake, ids: &[&str], why: Reason) -> (RunEnd, Vec<Event>) {
         let mut events = Vec::new();
-        let ids: Vec<(VideoId, Reason)> = ids.iter().map(|i| (vid(i), why)).collect();
+        let ids: Vec<(YtVideoId, Reason)> = ids.iter().map(|i| (vid(i), why)).collect();
         let end = refresh(&self.store(), &Library::new(&self.root), fake, &self.config, &Stop::new(), &ids, &mut |e| events.push(e))
             .expect("refresh");
         (end, events)
@@ -1107,8 +1107,8 @@ fn transcripts_follow_the_files() {
 fn leftover_work_of_videos_no_longer_waiting_goes() {
     let tmp = tempfile::tempdir().expect("tmp");
     let store = Store::open_in_memory().expect("store");
-    let waiting: VideoId = "dQw4w9WgXcQ".parse().expect("id");
-    let failed: VideoId = "jNQXAC9IVRw".parse().expect("id");
+    let waiting: YtVideoId = "dQw4w9WgXcQ".parse().expect("id");
+    let failed: YtVideoId = "jNQXAC9IVRw".parse().expect("id");
     for id in [&waiting, &failed] {
         store.queue_add(&QueueItem::pending(id.clone(), Keep::Archive, false, "t".into(), None)).expect("add");
         std::fs::create_dir_all(tmp.path().join(id.as_str())).expect("dir");
@@ -1148,7 +1148,7 @@ fn channels_and_playlists_are_looked_at_again_once_per_interval() {
     // A day's share is interval-sized (two playlists over 90 days: one a day); a one-day interval takes all.
     w.config.refresh.interval_days = 1;
     let lib = Library::new(&w.root);
-    let channel: tubekeep_core::ChannelId = JAWED.parse().expect("channel");
+    let channel: tubekeep_core::YtChannelId = JAWED.parse().expect("channel");
     let old = tubekeep_core::Playlist {
         id: "PLaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
         title: "Old title".into(),

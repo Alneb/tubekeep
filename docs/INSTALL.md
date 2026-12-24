@@ -69,6 +69,7 @@ location / {
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_buffering off;               # live progress
+    client_max_body_size 32m;          # your own videos arrive in pieces and as pictures; smaller works, slower
 }
 ```
 

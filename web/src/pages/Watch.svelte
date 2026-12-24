@@ -13,6 +13,8 @@
   import Avatar from "../lib/Avatar.svelte";
   import Head from "../lib/Head.svelte";
   import Icon from "../lib/Icon.svelte";
+  import { editVideo } from "../lib/edit.svelte.js";
+  import { isOwn } from "../lib/own.js";
   import Menu from "../lib/Menu.svelte";
   import { shell } from "../lib/shell.svelte.js";
   import { myPlaylists, newPlaylist, removeVideo, setLater, setQueued, setWatched, shareLink, toggleInPlaylist } from "../lib/actions.js";
@@ -125,11 +127,12 @@
   ]);
   const moreRows = $derived(!v ? [] : [
     ...(v.media_url ? [{ icon: "download", label: "Download the file", href: v.media_url, download: true }] : []),
-    { icon: "external", label: "Open on YouTube", href: `https://www.youtube.com/watch?v=${v.id}`, out: true },
+    ...(isOwn(v.id) ? [] : [{ icon: "external", label: "Open on YouTube", href: `https://www.youtube.com/watch?v=${v.id}`, out: true }]),
     ...(session.me?.admin && !readonly ? [
       { icon: "share", label: "Share link…", on: share },
+      ...(isOwn(v.id) ? [{ icon: "edit", label: "Edit details", on: edit }] : [
       { icon: "refresh", label: v.refresh.queued ? "In the refresh queue" : "Refresh from YouTube", toggle: v.refresh.queued, on: toggleQueued },
-      { note: v.refresh.queued ? "Waits for the next nightly refresh." : "Looks at it again with the next nightly refresh: details, picture, subtitles, comments." },
+      { note: v.refresh.queued ? "Waits for the next nightly refresh." : "Looks at it again with the next nightly refresh: details, picture, subtitles, comments." }]),
       { line: true },
       { icon: "trash", label: "Delete…", danger: true, on: remove },
     ] : []),
@@ -152,6 +155,12 @@
     v.me.watched_at = watched ? new Date().toISOString() : null;
     if (!watched) v.me.position_s = 0;
   });
+
+  // Only the words change on the page: the player goes on.
+  const edit = () => editVideo(v, async () => {
+    const x = await get(`/videos/${id}`).catch(() => null);
+    if (x && v?.id === x.id) Object.assign(v, { title: x.title, description: x.description, upload_date: x.upload_date, channel_id: x.channel_id, channel_name: x.channel_name });
+  }, time);
 
   // The next nightly refresh takes queued videos first (administrators: it asks YouTube).
   const toggleQueued = safe(async function () {
@@ -244,7 +253,7 @@
         <p class="text"><Rich text={v.description || "No description."} max={v.duration_s ?? Infinity} onseek={seek} /></p>
         {#if open}
           {#if v.tags.length}<p class="tk-tags">{#each v.tags as t}<span>#{t}</span>{/each}</p>{/if}
-          {#if v.counts.comments != null || v.votes || !readonly}<p class="tk-sub">{[v.counts.comments != null && `${v.counts.comments.toLocaleString()} comments on YouTube`, v.votes && `${v.votes.dislikes.toLocaleString()} dislikes`, !readonly && (v.refresh.checked_at ? `looked at on YouTube ${ago(new Date(v.refresh.checked_at * 1000).toISOString())}` : "not looked at on YouTube since the download")].filter(Boolean).join(" · ")}</p>{/if}
+          {#if v.counts.comments != null || v.votes || (!readonly && !isOwn(v.id))}<p class="tk-sub">{[v.counts.comments != null && `${v.counts.comments.toLocaleString()} comments on YouTube`, v.votes && `${v.votes.dislikes.toLocaleString()} dislikes`, !readonly && !isOwn(v.id) && (v.refresh.checked_at ? `looked at on YouTube ${ago(new Date(v.refresh.checked_at * 1000).toISOString())}` : "not looked at on YouTube since the download")].filter(Boolean).join(" · ")}</p>{/if}
           {#if v.sponsorblock}<p class="tk-sub">SponsorBlock: {count(Array.isArray(v.sponsorblock.segments) ? v.sponsorblock.segments.length : 0, "segment")} (fetched {ago(v.sponsorblock.fetched_at)}){#if !readonly}{" · "}<a class="tk-link" href="/settings#sponsorblock">what each kind does</a>{/if}</p>{/if}
           {#if file}
             <h3>File</h3>

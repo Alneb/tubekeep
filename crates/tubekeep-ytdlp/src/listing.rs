@@ -4,14 +4,14 @@
 
 use crate::{YtDlp, YtError};
 use serde_json::Value;
-use tubekeep_core::{ChannelId, VideoId};
+use tubekeep_core::{YtChannelId, YtVideoId};
 
 /// What a flat listing said.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Listing {
     /// The playlist's title, or the channel tab's (`jawed - Videos`).
     pub title: String,
-    pub channel_id: Option<ChannelId>,
+    pub channel_id: Option<YtChannelId>,
     /// The channel's display name.
     pub channel: Option<String>,
     /// `@handle`, without the `@`.
@@ -28,7 +28,7 @@ pub struct Listing {
 /// One entry of a listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
-    pub id: VideoId,
+    pub id: YtVideoId,
     pub title: String,
     /// Upcoming or live right now: nothing final to download yet (the next scan sees it again).
     pub not_yet: bool,
@@ -46,7 +46,7 @@ impl Listing {
             .map(|a| {
                 a.iter()
                     .filter_map(|e| {
-                        let id: VideoId = e.get("id")?.as_str()?.parse().ok()?;
+                        let id: YtVideoId = e.get("id")?.as_str()?.parse().ok()?;
                         let title = s(e, "title").unwrap_or_default();
                         let live = s(e, "live_status");
                         let availability = s(e, "availability");
@@ -145,7 +145,7 @@ mod tests {
                 {"_type": "url", "id": "UCYO_jab_esuFRV4b17AJtAw", "title": "a nested tab, not a video"}
             ]
         }));
-        assert_eq!(l.channel_id.as_ref().map(ChannelId::as_str), Some("UC4QobU6STFB0P71PMvOGN5A"));
+        assert_eq!(l.channel_id.as_ref().map(|c| c.as_str()), Some("UC4QobU6STFB0P71PMvOGN5A"));
         assert_eq!((l.channel.as_deref(), l.handle.as_deref()), (Some("jawed"), Some("jawed")));
         assert_eq!(
             (l.avatar_url.as_deref(), l.banner_url.as_deref()),

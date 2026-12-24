@@ -12,6 +12,7 @@ rust-version.workspace = true
 tubekeep-core.workspace = true
 tubekeep-files.workspace = true
 tubekeep-store.workspace = true
+tubekeep-own.workspace = true
 tubekeep-jobs.workspace = true
 tubekeep-jellyfin.workspace = true
 tubekeep-ytdlp.workspace = true

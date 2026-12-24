@@ -20,7 +20,7 @@ use crate::control::{Jitter, Stop};
 use crate::{Config, Event, JobError, RunEnd, Sources, community, unix_now};
 use std::time::Duration;
 use tubekeep_core::CommentLimits;
-use tubekeep_core::{Availability, VideoId};
+use tubekeep_core::{Availability, YtVideoId};
 use tubekeep_files::Entry;
 use tubekeep_files::{Fresh, Library, now_rfc3339};
 use tubekeep_store::{RefreshCandidate, Store, Suspect};
@@ -114,15 +114,15 @@ pub enum Reason {
 
 /// The videos due at `now`, in the order they should run: the queue, rechecks, the gone, ladder steps, the
 /// missing, then the oldest slice.
-pub fn due(candidates: &[RefreshCandidate], now: i64, s: &Schedule) -> Vec<(VideoId, Reason)> {
+pub fn due(candidates: &[RefreshCandidate], now: i64, s: &Schedule) -> Vec<(YtVideoId, Reason)> {
     let recheck = i64::try_from(s.recheck.as_secs()).unwrap_or(i64::MAX / 2);
     let mut rechecks = Vec::new();
     let mut gone = Vec::new();
     let mut ladder = Vec::new();
-    let mut missing: Vec<(i64, &VideoId)> = Vec::new();
-    let mut slow: Vec<(i64, &VideoId)> = Vec::new();
-    let mut oldest: Vec<(i64, &VideoId)> = Vec::new();
-    let mut queued: Vec<(i64, &VideoId)> = Vec::new();
+    let mut missing: Vec<(i64, &YtVideoId)> = Vec::new();
+    let mut slow: Vec<(i64, &YtVideoId)> = Vec::new();
+    let mut oldest: Vec<(i64, &YtVideoId)> = Vec::new();
+    let mut queued: Vec<(i64, &YtVideoId)> = Vec::new();
     for c in candidates {
         // Someone asked for it: first, whatever else holds (a "gone" verdict waiting, a recent check).
         if let Some(at) = c.asked_at {
@@ -275,7 +275,7 @@ pub fn refresh(
     sources: &dyn Sources,
     config: &Config,
     stop: &Stop,
-    ids: &[(VideoId, Reason)],
+    ids: &[(YtVideoId, Reason)],
     emit: &mut dyn FnMut(Event),
 ) -> Result<RunEnd, JobError> {
     let mut jitter = Jitter::from_clock();
@@ -347,7 +347,7 @@ struct Visit<'a> {
     library: &'a Library,
     sources: &'a dyn Sources,
     config: &'a Config,
-    id: &'a VideoId,
+    id: &'a YtVideoId,
     why: Reason,
     now: i64,
 }
@@ -359,7 +359,7 @@ fn one(
     library: &Library,
     sources: &dyn Sources,
     config: &Config,
-    (id, why): (&VideoId, Reason),
+    (id, why): (&YtVideoId, Reason),
     budget: &mut Budget,
     emit: &mut dyn FnMut(Event),
 ) -> Result<Outcome, JobError> {
@@ -474,7 +474,7 @@ impl Visit<'_> {
         if deep {
             refreshed = self.merge_comments(refreshed, comments, emit)?;
         }
-        let plan = DownloadPlan::new(&probe.info, self.config.settings.clone());
+        let plan = DownloadPlan::new(id, &probe.info, self.config.settings.clone());
         let wanted = plan.wanted_tracks();
         let tried = match self.subtitles(&mut refreshed, &probe, plan, budget, emit) {
             Ok(tried) => tried,
@@ -670,7 +670,7 @@ fn commit(
     now: i64,
     emit: &mut dyn FnMut(Event),
 ) -> Result<tubekeep_files::Entry, JobError> {
-    let id = &entry.info.id;
+    let Some(id) = entry.info.id.youtube() else { return Ok(entry.clone()) }; // own videos are never asked about
     let (next, line, notes) = match library.apply_refresh(entry, &now_rfc3339(), fresh) {
         Ok(x) => x,
         Err(e) => {
@@ -682,7 +682,7 @@ fn commit(
         emit(Event::Note { id: id.clone(), text });
     }
     store.upsert(&next)?;
-    store.refresh_checked(id, now)?;
+    store.refresh_checked(&id, now)?;
     let changed = line.map(|l| l.changes.names().into_iter().map(str::to_owned).collect()).unwrap_or_default();
     emit(Event::Refreshed { id: id.clone(), changed });
     Ok(next)

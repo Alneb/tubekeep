@@ -149,7 +149,7 @@
       <label class="tk-check" title="Before everything else that waits"><input type="checkbox" bind:checked={first} /> Download first</label>
       <label class="tk-check" title="Only the sound: much smaller and faster to download (podcasts, music)"><input type="checkbox" bind:checked={audioOnly} /> Audio only</label>
     </div>
-    <div class="end"><span class="tk-sub">Channels and playlists: <a class="tk-link" href="/subscriptions">Subscriptions</a></span><button class="tk-btn primary" disabled={!text.trim()}><Icon name="plus" size={18} />Add</button></div>
+    <div class="end"><span class="tk-sub">Channels and playlists: <a class="tk-link" href="/subscriptions">Subscriptions</a><br />Not from YouTube: <a class="tk-link" href="/add">Add your own videos</a></span><button class="tk-btn primary" disabled={!text.trim()}><Icon name="plus" size={18} />Add</button></div>
     {#if result}
       <p class={result.queued.length ? "tk-ok" : "tk-sub"} role="status">
         {result.queued.length} queued{result.later ? ", on your Watch later list" : ""}.
