@@ -76,7 +76,7 @@ pub fn keep_in(file: &Path) {
     let kept: Vec<Problem> = std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut log = LOG.lock().unwrap_or_else(PoisonError::into_inner);
     let mut items: VecDeque<Problem> = kept.into_iter().collect();
-    items.extend(log.items.drain(..)); // reported before the file was named
+    items.append(&mut log.items); // reported before the file was named
     while items.len() > KEEP {
         items.pop_front();
     }
