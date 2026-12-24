@@ -88,28 +88,6 @@ pub enum SbAction {
     Ask,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn watched_rule() {
-        assert!(!is_watched(9.0, Some(19.0)) && is_watched(9.5, Some(19.0)), "short: half");
-        assert!(!is_watched(539.0, Some(600.0)) && is_watched(540.0, Some(600.0)), "medium: 90 %");
-        assert!(!is_watched(3419.0, Some(3600.0)) && is_watched(3420.0, Some(3600.0)), "long: 3 min before the end");
-        assert!(!is_watched(10_000.0, None), "unknown length: never");
-    }
-
-    #[test]
-    fn sponsorblock_names_round_trip() {
-        for c in SbCategory::ALL {
-            assert_eq!(SbCategory::from_api(c.api_name()), Some(c));
-        }
-        assert_eq!(SbCategory::Sponsor.default_action(), SbAction::Skip);
-        assert_eq!(SbCategory::Intro.default_action(), SbAction::Show);
-    }
-}
-
 /// Where a video stands in the download queue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -142,5 +120,27 @@ impl QueueState {
             "failed" => QueueState::Failed { message: message.unwrap_or_default() },
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watched_rule() {
+        assert!(!is_watched(9.0, Some(19.0)) && is_watched(9.5, Some(19.0)), "short: half");
+        assert!(!is_watched(539.0, Some(600.0)) && is_watched(540.0, Some(600.0)), "medium: 90 %");
+        assert!(!is_watched(3419.0, Some(3600.0)) && is_watched(3420.0, Some(3600.0)), "long: 3 min before the end");
+        assert!(!is_watched(10_000.0, None), "unknown length: never");
+    }
+
+    #[test]
+    fn sponsorblock_names_round_trip() {
+        for c in SbCategory::ALL {
+            assert_eq!(SbCategory::from_api(c.api_name()), Some(c));
+        }
+        assert_eq!(SbCategory::Sponsor.default_action(), SbAction::Skip);
+        assert_eq!(SbCategory::Intro.default_action(), SbAction::Show);
     }
 }
