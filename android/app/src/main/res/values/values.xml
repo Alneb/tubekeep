@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">tubekeep</string>
+  <string name="share_label">Download with tubekeep</string>
+  <color name="ground">#0A0C15</color>
+  <style name="Tubekeep" parent="android:Theme.Material.NoActionBar">
+    <item name="android:windowBackground">@color/ground</item>
+    <item name="android:windowLayoutInDisplayCutoutMode" xmlns:tools="http://schemas.android.com/tools" tools:targetApi="27">shortEdges</item>
+  </style>
+</resources>

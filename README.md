@@ -29,6 +29,8 @@ on a computer or a phone, alone or as a household.
   API or the command line. [Your own videos](docs/MANUAL.md), not from YouTube, too: drop a folder on
   the page and it becomes a channel.
 - **Subscribe** to channels and playlists, checked on a [schedule](docs/SUBSCRIPTIONS.md).
+- **On Android**, [an app](docs/ANDROID.md): share a video from YouTube to save it, watch in the background or in a
+  small window, and keep videos on the phone for when there is no network.
 - **Share** single videos or channels with people [outside](docs/SHARING.md).
 - **Several people**, each with their own progress, history and lists. Its own sign-in, or your
   single sign-on proxy.
@@ -59,6 +61,7 @@ source, HTTPS and backups are in [docs/INSTALL.md](docs/INSTALL.md).
 | [Subscriptions and schedule](docs/SUBSCRIPTIONS.md) | new videos, notifications |
 | [Your own videos](docs/MANUAL.md) | adding files that are not from YouTube |
 | [Browser extension and phone](docs/EXTENSION.md) | adding videos from YouTube itself |
+| [Android app](docs/ANDROID.md) | installing it, what it does, building it |
 | [Getting along with YouTube](docs/YOUTUBE.md) | what its errors mean, cookies, quality, comments |
 | [Sharing](docs/SHARING.md) | public pages and links |
 | [Jellyfin](docs/JELLYFIN.md) | the library in Jellyfin, watched sync |

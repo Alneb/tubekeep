@@ -39,7 +39,8 @@ started without arguments. No test contacts YouTube.
 A `v*` tag builds the image and attaches the extension to a GitHub release. The version in
 `Cargo.toml`, `web/package.json` and `extension/manifest.json` must match the tag. The Firefox file is
 signed by Mozilla when the repository has the secrets `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`
-(addons.mozilla.org, *Manage API Keys*); a fork without them gets only the zip.
+(addons.mozilla.org, *Manage API Keys*); a fork without them gets only the zip. The Android app is built and signed
+when the secrets of its key are there ([docs/ANDROID.md](docs/ANDROID.md)).
 
 ## Two rules
 
